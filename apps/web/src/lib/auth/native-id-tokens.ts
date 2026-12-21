@@ -8,6 +8,7 @@ import {
   GOOGLE_CLIENT_ID,
   GOOGLE_IOS_CLIENT_ID,
 } from '@kilocode/web-shared/lib/config.server';
+import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 
@@ -204,7 +205,7 @@ export async function verifyNativeAppleIdToken(
   // the configured bundle ID and fall back to the shipped default so
   // deployments that have not set APPLE_APP_BUNDLE_ID keep accepting tokens
   // from the current release.
-  const audience = APPLE_APP_BUNDLE_ID || 'com.kilocode.kiloapp';
+  const audience = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID);
   const payload = await verifyAppleJwtWithJwks(idToken, audience);
   assertTokenLifetimeBounded(payload, APPLE_TOKEN_LIFETIME_SECONDS, 'Apple');
 

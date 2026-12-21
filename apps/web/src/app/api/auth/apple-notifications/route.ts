@@ -8,6 +8,7 @@ import { captureException } from '@sentry/nextjs';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_APP_BUNDLE_ID, APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -294,7 +295,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const audiences = [APPLE_CLIENT_ID, APPLE_APP_BUNDLE_ID || 'com.kilocode.kiloapp'].filter(
+      const audiences = [APPLE_CLIENT_ID, resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID)].filter(
         value => value.trim().length > 0
       );
       const jwtPayload = await verifyAppleJwtWithJwks(payload, audiences);

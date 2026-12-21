@@ -1,4 +1,4 @@
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { APP_URL, DEFAULT_APPLE_APP_BUNDLE_ID } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
@@ -163,7 +163,8 @@ export const DISCORD_SERVER_ID = getEnvVariable('DISCORD_SERVER_ID');
 export const APPLE_CLIENT_ID = getEnvVariable('APPLE_CLIENT_ID');
 export const APPLE_TEAM_ID = getEnvVariable('APPLE_TEAM_ID');
 export const APPLE_KEY_ID = getEnvVariable('APPLE_KEY_ID');
-export const APPLE_APP_BUNDLE_ID = getEnvVariable('APPLE_APP_BUNDLE_ID');
+export const APPLE_APP_BUNDLE_ID =
+  getEnvVariable('APPLE_APP_BUNDLE_ID') || DEFAULT_APPLE_APP_BUNDLE_ID;
 
 // Native Google client is a separate OAuth client from the web GOOGLE_CLIENT_ID.
 export const GOOGLE_IOS_CLIENT_ID = getEnvVariable('GOOGLE_IOS_CLIENT_ID');

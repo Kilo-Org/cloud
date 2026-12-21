@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { AUTH_PROVIDER_IDS } from '@kilocode/app-shared/auth';
 import { OpenAILogo } from '@/components/auth/OpenAILogo';
 import {
   AccountLinkingProviders,
@@ -10,6 +11,19 @@ import {
   getProviderById,
   isAccountLinkingProvider,
 } from './provider-metadata';
+
+describe('canonical provider ids', () => {
+  test('validates and resolves metadata for every shared provider id', () => {
+    for (const provider of AUTH_PROVIDER_IDS) {
+      expect(AuthProviderIdSchema.parse(provider)).toBe(provider);
+      expect(getProviderById(provider).id).toBe(provider);
+    }
+  });
+
+  test('rejects provider ids outside the shared contract', () => {
+    expect(AuthProviderIdSchema.safeParse('not-a-provider').success).toBe(false);
+  });
+});
 
 describe('Anaconda provider metadata', () => {
   test('defines Anaconda as a linkable OAuth sign-in method', () => {

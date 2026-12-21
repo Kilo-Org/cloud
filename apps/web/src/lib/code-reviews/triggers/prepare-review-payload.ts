@@ -29,12 +29,17 @@ import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
-import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
+import type { SessionInput } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  BitbucketHeadShaSchema,
+  BitbucketRepositorySlugSchema,
+  BitbucketUuidSchema,
+  BitbucketWorkspaceSlugSchema,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import {
   CODE_REVIEW_SANDBOX_ALLOCATIONS,
@@ -109,9 +114,6 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
 import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
-const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
-const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
-const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const BitbucketCachedRepositoriesSchema = z.array(
   z
@@ -136,52 +138,7 @@ export type PreparePayloadParams = {
   platform?: CodeReviewPlatform;
 };
 
-export type SessionInput = {
-  /** GitHub repo in format "owner/repo" (for GitHub platform) */
-  githubRepo?: string;
-  /** Full git URL for cloning (for GitLab and other platforms) */
-  gitUrl?: string;
-  kilocodeOrganizationId?: string;
-  prompt: string;
-  mode: 'code';
-  model: string;
-  /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
-  variant?: string;
-  upstreamBranch: string;
-  /** GitHub installation token (for GitHub platform) */
-  githubToken?: string;
-  /** GitHub pull request number the review must publish its summary to. */
-  githubPullRequestNumber?: number;
-  /** Exact GitHub pull request head commit recorded for the review. */
-  githubExpectedHeadSha?: string;
-  /** GitHub integration the session must authorize through (delegated reviews). */
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  /** GitLab merge request IID the review must publish its summary to. */
-  gitlabMergeRequestIid?: number;
-  /** Generic git token for authentication (for GitLab and other platforms) */
-  gitToken?: string;
-  /** Git platform type for correct token/env var handling */
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
-  gateThreshold?: GateThreshold;
-  /** Council runs only: one inline sub-agent per specialist, each pinned to its own model. */
-  runtimeAgents?: RuntimeAgentInput[];
-  /** Session environment variables, e.g. the publication self-check opt-in. */
-  envVars?: Record<string, string>;
-  /**
-   * Organization only: the compute allocation this review runs on. Absent means
-   * the dedicated Kilo review container.
-   */
-  sandboxAllocation?: SandboxAllocation;
-};
+export type { SessionInput };
 
 /**
  * The organization setting this review dispatches with. Personal owners never
@@ -336,7 +293,7 @@ export async function prepareReviewPayload(
           );
         }
 
-        const workspaceUuid = z.string().uuid().safeParse(integration.platform_account_id);
+        const workspaceUuid = BitbucketUuidSchema.safeParse(integration.platform_account_id);
         const workspaceSlug = BitbucketWorkspaceSlugSchema.safeParse(
           integration.platform_account_login
         );
@@ -361,7 +318,7 @@ export async function prepareReviewPayload(
         const cachedRepository = cachedRepositories.data.find(
           repository => repository.full_name === review.repo_full_name
         );
-        const repositoryUuid = z.string().uuid().safeParse(cachedRepository?.id);
+        const repositoryUuid = BitbucketUuidSchema.safeParse(cachedRepository?.id);
         const repositorySegments = cachedRepository?.full_name.split('/') ?? [];
         const repositorySlug = BitbucketRepositorySlugSchema.safeParse(repositorySegments[1]);
         if (

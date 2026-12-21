@@ -4,9 +4,11 @@ import {
   createCloudAgentNextFetchClient,
   CloudAgentNextBillingError,
   CloudAgentNextError,
+  SessionInputSchema,
+  isBitbucketCloudReviewSessionInput,
   isCloudAgentNextBillingErrorBody,
 } from './cloud-agent-next-client.js';
-import type { CloudAgentPrepareSessionInput } from './cloud-agent-next-client.js';
+import type { CloudAgentPrepareSessionInput, SessionInput } from './cloud-agent-next-client.js';
 
 const BASE_URL = 'https://cloud-agent-next.test';
 
@@ -22,6 +24,50 @@ function mockFetch(status: number, body: unknown) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('shared code-review session input contract', () => {
+  const validBitbucketSession: SessionInput = {
+    gitUrl: 'https://bitbucket.org/acme/repo.git',
+    kilocodeOrganizationId: '123e4567-e89b-42d3-a456-426614174001',
+    prompt: 'review',
+    mode: 'code',
+    model: 'model',
+    upstreamBranch: 'main',
+    platform: 'bitbucket',
+    bitbucketWorkspaceUuid: '123e4567-e89b-42d3-a456-426614174002',
+    bitbucketWorkspaceSlug: 'acme',
+    bitbucketRepositoryUuid: '123e4567-e89b-42d3-a456-426614174003',
+    bitbucketRepositorySlug: 'repo',
+    bitbucketIntegrationId: '123e4567-e89b-42d3-a456-426614174004',
+    bitbucketPullRequestId: 12,
+    bitbucketExpectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+  };
+
+  it('validates mode while accepting forward-compatible extra fields', () => {
+    expect(
+      SessionInputSchema.safeParse({ ...validBitbucketSession, futureField: true }).success
+    ).toBe(true);
+    expect(SessionInputSchema.safeParse({ ...validBitbucketSession, mode: 'chat' }).success).toBe(
+      false
+    );
+  });
+
+  it('requires complete Bitbucket review identity', () => {
+    expect(isBitbucketCloudReviewSessionInput(validBitbucketSession)).toBe(true);
+    expect(
+      isBitbucketCloudReviewSessionInput({
+        ...validBitbucketSession,
+        bitbucketExpectedHeadSha: 'not-a-sha',
+      })
+    ).toBe(false);
+    expect(
+      isBitbucketCloudReviewSessionInput({
+        ...validBitbucketSession,
+        bitbucketPullRequestId: 0,
+      })
+    ).toBe(false);
+  });
 });
 
 describe('CloudAgentNextFetchClient getEgressAudit', () => {

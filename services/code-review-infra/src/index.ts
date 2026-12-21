@@ -43,10 +43,8 @@ import {
 } from './backend-auth';
 
 // Import base Durable Object
-import {
-  CodeReviewOrchestrator as CodeReviewOrchestratorBase,
-  isBitbucketCloudReviewSessionInput,
-} from './code-review-orchestrator';
+import { CodeReviewOrchestrator as CodeReviewOrchestratorBase } from './code-review-orchestrator';
+import { isBitbucketCloudReviewSessionInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
 

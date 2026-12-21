@@ -13,7 +13,6 @@ import {
   type CodeReviewTerminalReason as CloudAgentTerminalReason,
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
@@ -27,8 +26,23 @@ import {
   type GetEgressAuditInput,
   type GetEgressAuditResponse,
 } from './egress-audit';
+import type { RuntimeAgentInput, SessionInput } from './code-review-session-input';
 
 export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+export {
+  BitbucketHeadShaSchema,
+  BitbucketRepositorySlugSchema,
+  BitbucketUuidSchema,
+  BitbucketWorkspaceSlugSchema,
+  MCPServerConfigSchema,
+  RuntimeAgentInputSchema,
+  SessionInputSchema,
+  isBitbucketCloudReviewSessionInput,
+  type BitbucketCloudReviewSessionInput,
+  type MCPServerConfig,
+  type RuntimeAgentInput,
+  type SessionInput,
+} from './code-review-session-input';
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({
@@ -84,53 +98,17 @@ export type CallbackTarget = {
   headers?: Record<string, string>;
 };
 
-/**
- * One runtime (inline) agent for a single session, aligned with cloud-agent-next's
- * `RuntimeAgentSchema`. Used to pin a distinct model/effort per sub-agent in ONE session
- * (e.g. council specialists). `slug` must not collide with a built-in agent mode; if
- * `config.variant` is set, `config.model` must be set too.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: {
-    mode?: 'subagent' | 'primary' | 'all';
-    model?: string | null;
-    variant?: string;
-    prompt?: string;
-    description?: string;
-  };
-};
-
-export type CloudAgentPrepareSessionInput = {
+export type CloudAgentPrepareSessionInput = Omit<
+  Partial<SessionInput>,
+  'mode' | 'prompt' | 'model' | 'mcpServers' | 'sandboxAllocation'
+> & {
   prompt: string;
   mode: string;
   model: string;
-  variant?: string;
-  githubRepo?: string;
-  githubToken?: string;
-  gitUrl?: string;
-  gitToken?: string;
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  githubPullRequestNumber?: number;
-  githubExpectedHeadSha?: string;
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  gitlabMergeRequestIid?: number;
-  kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, unknown>;
-  upstreamBranch?: string;
   callbackTarget?: CallbackTarget;
   createdOnPlatform?: string;
-  gateThreshold?: GateThreshold;
   sandboxAllocation?: SandboxAllocationInput;
   egressMode?: EgressMode;
   egressAllowlist?: string[];

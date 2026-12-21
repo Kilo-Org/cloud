@@ -27,6 +27,7 @@ import { normalizeSandboxAllocation } from '@kilocode/worker-utils/sandbox-alloc
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
 import { buildPrepareSessionInput } from './prepare-session-input';
+import { isBitbucketCloudReviewSessionInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   createCloudAgentNextCaller,
   type CloudAgentNextCaller,
@@ -48,53 +49,6 @@ import {
   BITBUCKET_CLOUD_REVIEW_SKILL_VERSION,
   buildBitbucketCloudReviewSkillCue,
 } from './bitbucket-cloud-review-skill';
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9_.-]+$/;
-const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
-
-type BitbucketCloudReviewSessionInput = SessionInput &
-  Required<
-    Pick<
-      SessionInput,
-      | 'gitUrl'
-      | 'kilocodeOrganizationId'
-      | 'bitbucketWorkspaceUuid'
-      | 'bitbucketWorkspaceSlug'
-      | 'bitbucketRepositoryUuid'
-      | 'bitbucketRepositorySlug'
-      | 'bitbucketIntegrationId'
-      | 'bitbucketPullRequestId'
-      | 'bitbucketExpectedHeadSha'
-    >
-  > & { platform: 'bitbucket' };
-
-export function isBitbucketCloudReviewSessionInput(
-  sessionInput: SessionInput
-): sessionInput is BitbucketCloudReviewSessionInput {
-  return (
-    sessionInput.platform === 'bitbucket' &&
-    typeof sessionInput.gitUrl === 'string' &&
-    sessionInput.gitUrl.trim().length > 0 &&
-    typeof sessionInput.kilocodeOrganizationId === 'string' &&
-    UUID_PATTERN.test(sessionInput.kilocodeOrganizationId) &&
-    typeof sessionInput.bitbucketWorkspaceUuid === 'string' &&
-    UUID_PATTERN.test(sessionInput.bitbucketWorkspaceUuid) &&
-    typeof sessionInput.bitbucketWorkspaceSlug === 'string' &&
-    BITBUCKET_SLUG_PATTERN.test(sessionInput.bitbucketWorkspaceSlug) &&
-    typeof sessionInput.bitbucketRepositoryUuid === 'string' &&
-    UUID_PATTERN.test(sessionInput.bitbucketRepositoryUuid) &&
-    typeof sessionInput.bitbucketRepositorySlug === 'string' &&
-    BITBUCKET_SLUG_PATTERN.test(sessionInput.bitbucketRepositorySlug) &&
-    typeof sessionInput.bitbucketIntegrationId === 'string' &&
-    UUID_PATTERN.test(sessionInput.bitbucketIntegrationId) &&
-    typeof sessionInput.bitbucketPullRequestId === 'number' &&
-    Number.isSafeInteger(sessionInput.bitbucketPullRequestId) &&
-    sessionInput.bitbucketPullRequestId > 0 &&
-    typeof sessionInput.bitbucketExpectedHeadSha === 'string' &&
-    GIT_SHA_PATTERN.test(sessionInput.bitbucketExpectedHeadSha)
-  );
-}
 
 function callbackUrlForAttempt(apiUrl: string, reviewId: string, attemptId?: string): string {
   const url = new URL(`/api/internal/code-review-status/${reviewId}`, apiUrl);

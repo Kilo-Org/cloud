@@ -13,7 +13,7 @@ import {
   getDynamicRequestLoggingMode,
   type RequestLoggingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';

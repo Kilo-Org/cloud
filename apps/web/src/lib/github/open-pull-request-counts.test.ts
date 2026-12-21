@@ -29,7 +29,7 @@ function mockedCreateGitHubEgressFetch(): jest.Mock {
     .createGitHubEgressFetch;
 }
 
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pull-request-counts';
 
 const originalEnv = process.env;

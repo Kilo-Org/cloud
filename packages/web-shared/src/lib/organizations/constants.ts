@@ -35,5 +35,3 @@ export const ENTERPRISE_SEAT_PRICE_MONTHLY_BILLED_ANNUALLY_USD = SEAT_PRICING.en
 export const ENTERPRISE_SEAT_PRICE_YEARLY_BILLED_ANNUALLY_USD = SEAT_PRICING.enterprise.annual * 12;
 export const TEAM_SEAT_PRICE_MONTHLY_USD = SEAT_PRICING.teams.annual;
 export const ENTERPRISE_SEAT_PRICE_MONTHLY_USD = SEAT_PRICING.enterprise.annual;
-
-export { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';

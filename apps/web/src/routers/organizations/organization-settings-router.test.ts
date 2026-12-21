@@ -7,7 +7,7 @@ import {
   mutateOrganizationSettings,
   getOrganizationById,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import type {
   OpenRouterCatalogModel,
   OpenRouterModelsResponse,
@@ -55,8 +55,8 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
 
 // The experimental-settings procedure only admits a fixed allowlist of organization
 // ids. Point that allowlist at a throwaway organization so the procedure is testable.
-jest.mock('@kilocode/web-shared/lib/organizations/constants', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/organizations/constants'),
+jest.mock('@kilocode/app-shared/organizations', () => ({
+  ...jest.requireActual('@kilocode/app-shared/organizations'),
   KILO_ORGANIZATION_ID: '3f1d8f7e-6a2b-4f0d-9a3c-0b6e5d4c2a10',
 }));
 

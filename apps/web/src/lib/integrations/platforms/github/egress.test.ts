@@ -1,5 +1,5 @@
 import type { ServiceTokens } from '@kilocode/service-token-client';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   clearGitHubEgressRouteCacheForTest,
   type GitHubEgressRouteDb,

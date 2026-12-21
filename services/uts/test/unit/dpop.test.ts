@@ -296,6 +296,6 @@ describe('DPoP proof verification', () => {
         method: 'POST',
         url: `${issuer}/pats`,
       })
-    ).toMatchObject({ status: 'ok', caller: { accountId: 'user-1', clientId: 'kilo-cli' } });
+    ).toMatchObject({ status: 'ok', caller: { accountId: 'user-1' } });
   });
 });

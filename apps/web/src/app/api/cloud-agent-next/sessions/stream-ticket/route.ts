@@ -14,9 +14,12 @@ import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  streamTicketRequestSchema,
+} from '@kilocode/cloud-agent-sdk';
 
-const streamTicketSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
+const streamTicketSchema = streamTicketRequestSchema.extend({
   // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
   organizationId: z
     .string()
@@ -220,7 +223,4 @@ async function postStreamTicketHandler(request: Request) {
   }
 }
 
-export const POST = withRestTiming(
-  '/api/cloud-agent-next/sessions/stream-ticket',
-  postStreamTicketHandler
-);
+export const POST = withRestTiming(CLOUD_AGENT_STREAM_TICKET_PATH, postStreamTicketHandler);

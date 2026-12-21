@@ -1,16 +1,9 @@
-import * as z from 'zod';
-
-const streamTicketEnvelopeSchema = z.object({
-  ticket: z.unknown().optional(),
-  expiresAt: z.unknown().optional(),
-});
-
-const streamTicketValueSchema = z.string().min(1);
-const streamTicketExpiresAtSchema = z.number().finite();
-
-const streamTicketErrorSchema = z.object({
-  error: z.string().min(1).optional(),
-});
+import {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+} from '@kilocode/cloud-agent-sdk';
 
 const MAX_RETRY_AFTER_MS = 60_000;
 const STREAM_TICKET_TIMEOUT_MS = 15_000;
@@ -55,18 +48,12 @@ export async function fetchStreamTicket(
   }
   const timeoutSignal = AbortSignal.timeout(STREAM_TICKET_TIMEOUT_MS);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
-  const body: { cloudAgentSessionId: string; organizationId?: string } = {
-    cloudAgentSessionId: sessionId,
-  };
-  if (organizationId) {
-    body.organizationId = organizationId;
-  }
   let response: Response;
   try {
-    response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
+    response = await fetch(CLOUD_AGENT_STREAM_TICKET_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildStreamTicketRequestBody(sessionId, organizationId)),
       signal,
     });
   } catch {
@@ -80,11 +67,8 @@ export async function fetchStreamTicket(
     const retryAfterMs = retryable
       ? parseRetryAfterMs(response.headers?.get('retry-after') ?? null)
       : undefined;
-    const rawError: unknown = await response.json().catch(() => null);
-    const parsedError = streamTicketErrorSchema.safeParse(rawError);
-    const message = parsedError.success
-      ? (parsedError.data.error ?? 'Failed to get stream ticket')
-      : 'Failed to get stream ticket';
+    const message =
+      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket';
     throw new StreamTicketFetchError(message, retryable, retryAfterMs);
   }
   let rawText: string;
@@ -102,17 +86,14 @@ export async function fetchStreamTicket(
   } catch {
     rawPayload = null;
   }
-  const envelope = streamTicketEnvelopeSchema.safeParse(rawPayload);
-  if (!envelope.success) {
-    throw new StreamTicketFetchError('Missing ticket in stream-ticket response', false);
+  const parsed = parseStreamTicketResponse(rawPayload);
+  if (!parsed.ok) {
+    throw new StreamTicketFetchError(
+      parsed.reason === 'ticket'
+        ? 'Missing ticket in stream-ticket response'
+        : 'Missing expiresAt in stream-ticket response',
+      false
+    );
   }
-  const ticket = streamTicketValueSchema.safeParse(envelope.data.ticket);
-  if (!ticket.success) {
-    throw new StreamTicketFetchError('Missing ticket in stream-ticket response', false);
-  }
-  const expiresAt = streamTicketExpiresAtSchema.safeParse(envelope.data.expiresAt);
-  if (!expiresAt.success) {
-    throw new StreamTicketFetchError('Missing expiresAt in stream-ticket response', false);
-  }
-  return { ticket: ticket.data, expiresAt: expiresAt.data };
+  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }

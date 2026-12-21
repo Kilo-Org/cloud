@@ -1,4 +1,10 @@
 import { atom, useAtomValue } from 'jotai';
+import {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+} from '@kilocode/cloud-agent-sdk';
 
 /**
  * The cloud agent session whose ticket request was last refused as
@@ -57,14 +63,12 @@ export async function requestChatStreamTicket({
   /** The request got no HTTP answer, so the server has no log line for it. */
   onRequestFailed: () => void;
 }): Promise<{ ticket: string; expiresAt: number }> {
-  const body: Record<string, string> = { cloudAgentSessionId };
-  if (organizationId) body.organizationId = organizationId;
   let response: Response;
   try {
-    response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
+    response = await fetch(CLOUD_AGENT_STREAM_TICKET_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildStreamTicketRequestBody(cloudAgentSessionId, organizationId)),
     });
   } catch (error) {
     onRequestFailed();
@@ -72,20 +76,15 @@ export async function requestChatStreamTicket({
   }
   if (!response.ok) {
     if (response.status === 401) onAuthenticationRequired(true);
-    const errorData = (await response.json()) as { error?: string };
-    throw new Error(errorData.error ?? 'Failed to get stream ticket');
+    const message = await readStreamTicketRefusalMessage(response);
+    throw new Error(message ?? 'Failed to get stream ticket');
   }
-  const data: unknown = await response.json();
+  const parsed = parseStreamTicketResponse(await response.json());
   // Clear the notice only after a usable ticket arrived: a truncated or
   // malformed 200 leaves the stream without a ticket and must not hide it.
-  if (
-    typeof data !== 'object' ||
-    data === null ||
-    typeof (data as { ticket?: unknown }).ticket !== 'string' ||
-    typeof (data as { expiresAt?: unknown }).expiresAt !== 'number'
-  ) {
+  if (!parsed.ok) {
     throw new Error('Invalid stream ticket response');
   }
   onAuthenticationRequired(false);
-  return data as { ticket: string; expiresAt: number };
+  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }

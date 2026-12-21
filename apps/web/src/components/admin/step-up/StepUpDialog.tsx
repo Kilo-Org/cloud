@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
@@ -139,6 +140,7 @@ export function StepUpCeremonyContent({
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const pathname = usePathname();
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -206,8 +208,7 @@ export function StepUpCeremonyContent({
   async function runCeremony(options?: { preferUts?: boolean }) {
     if (isRunning) return;
     if (utsStepUp !== null) {
-      const currentPathname =
-        typeof window !== 'undefined' ? (window.location?.pathname ?? '') : '';
+      const currentPathname = pathname ?? '';
       if (options?.preferUts || isUtsStepUpAdminPath(currentPathname)) {
         setIsRunning(true);
         setError(null);
@@ -359,11 +360,7 @@ export function StepUpCeremonyContent({
               {utsStepUp !== null &&
               statusKnown &&
               !unavailable &&
-              (!enrolled ||
-                (error !== null &&
-                  !isUtsStepUpAdminPath(
-                    typeof window !== 'undefined' ? (window.location?.pathname ?? '') : ''
-                  ))) ? (
+              (!enrolled || (error !== null && !isUtsStepUpAdminPath(pathname ?? ''))) ? (
                 <Button
                   variant="outline"
                   onClick={() => void runCeremony({ preferUts: true })}

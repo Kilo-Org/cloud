@@ -43,8 +43,19 @@ const config: Config = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',
   },
-  roots: ['<rootDir>', '<rootDir>/../../packages/web-shared', '<rootDir>/../ai-gateway'],
-  testMatch: ['**/src/**/*.test.ts', '<rootDir>/../../packages/db/src/**/*.test.ts'],
+  // The client-browser-globals rule suite is a node:test suite in the root check
+  // flow, and it registers with Jest when targeted by --runTestsByPath.
+  roots: [
+    '<rootDir>',
+    '<rootDir>/../../packages/web-shared',
+    '<rootDir>/../ai-gateway',
+    '<rootDir>/../../tools/oxlint',
+  ],
+  testMatch: [
+    '**/src/**/*.test.ts',
+    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    '<rootDir>/../../tools/oxlint/client-browser-globals/test/*.test.ts',
+  ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
     '<rootDir>/../../services/cloud-agent-next/',

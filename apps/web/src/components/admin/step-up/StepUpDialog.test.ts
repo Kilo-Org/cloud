@@ -3,6 +3,11 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+let mockPathname = '/admin';
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => mockPathname,
+}));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     stepUp: { getStatus: { queryOptions: () => ({ queryKey: ['step-up-status'] }) } },
@@ -196,6 +201,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockPathname = '/admin';
   mockStatus.enrolled = true;
   mockStatus.utsStepUp = null;
   mockFetch.mockReset();
@@ -488,6 +494,7 @@ describe('StepUpDialog', () => {
 
   it('redirects session-class step-up on UTS-backed admin pages directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockPathname = '/admin/read-proxy';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
@@ -507,6 +514,7 @@ describe('StepUpDialog', () => {
 
   it('redirects session-class step-up on /admin/signing-keys directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockPathname = '/admin/signing-keys';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
@@ -526,6 +534,7 @@ describe('StepUpDialog', () => {
 
   it('redirects session-class step-up on /admin/secrets with query directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockPathname = '/admin/secrets';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
@@ -545,6 +554,7 @@ describe('StepUpDialog', () => {
 
   it('still redirects to UTS on UTS-backed pages when the query fails return-path sanitization', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockPathname = '/admin/read-proxy';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
@@ -576,6 +586,7 @@ describe('StepUpDialog', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
+    mockPathname = '/admin/users';
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
     Object.defineProperty(window, 'location', {
@@ -601,6 +612,7 @@ describe('StepUpDialog', () => {
     const cancelled = new Error('cancelled');
     cancelled.name = 'NotAllowedError';
     mockStartAuthentication.mockRejectedValueOnce(cancelled);
+    mockPathname = '/admin/users';
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
     Object.defineProperty(window, 'location', {
@@ -639,6 +651,7 @@ describe('StepUpDialog', () => {
         mockStatus.enrolled = Boolean(next?.enrolled);
       }
     });
+    mockPathname = '/admin/users';
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
     Object.defineProperty(window, 'location', {
@@ -673,6 +686,7 @@ describe('StepUpDialog', () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.enrolled = false;
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockPathname = '/admin/users';
     mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
     const assign = jest.fn();
     Object.defineProperty(window, 'location', {
@@ -701,6 +715,7 @@ describe('StepUpDialog', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
+    mockPathname = '/admin/read-proxy';
     mount({
       code: 'MFA_REQUIRED',
       actionClass: 'support_write',

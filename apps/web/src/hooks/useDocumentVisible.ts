@@ -7,10 +7,11 @@ import { useEffect, useState } from 'react';
  * SSR-safe: returns `true` when `document` is undefined.
  */
 export function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(typeof document === 'undefined' ? true : !document.hidden);
+  const [visible, setVisible] = useState(true);
 
   useEffect(() => {
     const onChange = () => setVisible(!document.hidden);
+    onChange();
     document.addEventListener('visibilitychange', onChange);
     return () => document.removeEventListener('visibilitychange', onChange);
   }, []);

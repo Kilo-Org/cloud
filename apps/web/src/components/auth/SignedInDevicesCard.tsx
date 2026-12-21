@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
@@ -206,8 +207,7 @@ export function SignedInDevicesCard({
     }
   }
 
-  const pathname =
-    typeof window === 'undefined' ? '/profile' : (window.location?.pathname ?? '/profile');
+  const pathname = usePathname() ?? '/profile';
   const signInHref = credentialSignInPath(false, sessionRef, pathname);
   const pending = disconnect.status === 'pending';
   const orphanDisconnectFailure =

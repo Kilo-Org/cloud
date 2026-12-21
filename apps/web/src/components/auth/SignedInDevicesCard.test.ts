@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as CardModule from './SignedInDevicesCard';
 
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/profile',
+}));
+
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockQueryClient = { removeQueries: jest.fn() };

@@ -1,7 +1,13 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "nextjs"],
-  "jsPlugins": [{ "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" }],
+  "jsPlugins": [
+    { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
+    {
+      "name": "client-browser-globals",
+      "specifier": "./tools/oxlint/client-browser-globals/index.ts"
+    }
+  ],
   "options": {
     "typeAware": true
   },
@@ -228,6 +234,20 @@
       }
     },
     {
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "rules": {
+        "client-browser-globals/no-render-browser-globals": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/app/(app)/claw/**/*.ts", "apps/web/src/app/(app)/claw/**/*.tsx"],
+      // The claw tree is end-of-life and kept read-only, so its existing render-time
+      // browser reads are excluded from the new guard rather than edited.
+      "rules": {
+        "client-browser-globals/no-render-browser-globals": "off"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"],
       // Tests assert on untyped fixtures, so this override turns off only the
       // checks that fixture typing trips: the `any` annotation and `any`-flow
@@ -251,7 +271,9 @@
         "@typescript-eslint/no-unsafe-call": "off",
         "@typescript-eslint/no-unsafe-member-access": "off",
         "@typescript-eslint/no-unsafe-return": "off",
-        "@typescript-eslint/unbound-method": "off"
+        "@typescript-eslint/unbound-method": "off",
+        // Tests mount client components in DOM environments and assert on their browser reads.
+        "client-browser-globals/no-render-browser-globals": "off"
       }
     },
     {

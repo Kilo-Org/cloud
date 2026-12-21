@@ -1,0 +1,8 @@
+{
+  "plugins": ["typescript"],
+  "jsPlugins": [{ "name": "client-browser-globals", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "client-browser-globals/no-render-browser-globals": "error"
+  }
+}

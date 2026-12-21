@@ -108,6 +108,11 @@ export function GitLabIntegrationDetails({
   const [patValidation, setPATValidation] = useState<PATValidationState>({
     status: 'idle',
   });
+  const [appOrigin, setAppOrigin] = useState('https://app.kilo.ai');
+
+  useEffect(() => {
+    setAppOrigin(window.location.origin);
+  }, []);
 
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -749,9 +754,7 @@ export function GitLabIntegrationDetails({
                                     <li>
                                       Redirect URI:{' '}
                                       <code className="bg-muted rounded px-1">
-                                        {typeof window !== 'undefined'
-                                          ? `${window.location.origin}${gitLabOAuthCallbackPath}`
-                                          : `https://app.kilo.ai${gitLabOAuthCallbackPath}`}
+                                        {`${appOrigin}${gitLabOAuthCallbackPath}`}
                                       </code>
                                     </li>
                                     <li>

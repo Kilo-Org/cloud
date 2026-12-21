@@ -1,4 +1,4 @@
-import  { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
+import { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, SshError } from './errors';
 
@@ -85,7 +85,9 @@ async function transfer(
   const signal = options.signal;
   const transferId = `transfer-${(transfers += 1)}`;
   const subscription = options.onProgress ? listen(transferId, options.onProgress) : undefined;
-  const abort = () =>{  ReactNativeSsh.cancelTransfer(transferId); };
+  const abort = () => {
+    ReactNativeSsh.cancelTransfer(transferId);
+  };
   signal?.addEventListener('abort', abort);
 
   try {

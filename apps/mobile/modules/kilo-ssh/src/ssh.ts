@@ -1,6 +1,6 @@
-import  { type EventSubscription } from 'expo';
+import { type EventSubscription } from 'expo';
 
-import  {
+import {
   type BackgroundSessionTexts,
   type ConnectOptions,
   type ExecOutput,

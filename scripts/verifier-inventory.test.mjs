@@ -321,6 +321,10 @@ const EXCEPTIONS = {
       'export async function signGitCommitSshSigWithRawSigner(',
     ],
   },
+  'packages/verify/src/dpop.ts': {
+    reason: 'The shared verification library of design section 7 (RFC 9449 DPoP proof verification)',
+    signals: { primitive: 2 },
+  },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
     signals: { primitive: 1 },
@@ -612,6 +616,12 @@ const EXCEPTIONS = {
       'STS secret CRUD (Step 14): STS verifies its own scoped service token (audience sts, scope sts:secret-crud, subject service:web) against its own token key set; the issuer checking its own tokens, not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['STS_SECRET_CRUD.scope', "serviceSubject('web')"],
+  },
+  'services/sts/src/http.ts': {
+    reason:
+      'STS, the issuer: verifies an optional RFC 9449 DPoP proof header on POST /v1/token via @kilocode/verify to bind cnf.jkt on newly minted STS service tokens; not a phase 4 resource verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["import { verifyDpopProof } from '@kilocode/verify';", 'STS_TOKEN_HTTP_PATH'],
   },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:

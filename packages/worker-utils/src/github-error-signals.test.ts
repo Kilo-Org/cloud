@@ -13,6 +13,10 @@ describe('classifyGitHubRateLimitPhrase', () => {
     ['You have exceeded a secondary rate limit.', 'secondary_limit'],
     ['Secondary rate-limit reached', 'secondary_limit'],
     ['secondary_rate_limit', 'secondary_limit'],
+    ['You have exceeded a secondary rate limits.', 'secondary_limit'],
+    ['Secondary rate limits reached', 'secondary_limit'],
+    ['secondary_rate_limits', 'secondary_limit'],
+    ['secondary-rate-limits', 'secondary_limit'],
     ['You have triggered an abuse detection mechanism.', 'abuse_detection'],
     ['Abuse detected', 'abuse_detection'],
     ['abuse_detection', 'abuse_detection'],
@@ -40,6 +44,7 @@ describe('isGitHubRateLimitPhrase', () => {
   it.each([
     ['API rate limit exceeded', true],
     ['You have exceeded a secondary rate limit.', true],
+    ['You have exceeded a secondary rate limits.', true],
     ['You have triggered an abuse detection mechanism.', true],
     ['Too Many Requests', true],
     ['The upstream service is unavailable.', false],

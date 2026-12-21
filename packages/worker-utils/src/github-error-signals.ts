@@ -23,7 +23,7 @@ function normalizeGitHubErrorText(body: string): string {
 export function classifyGitHubRateLimitPhrase(body: string): GitHubRateLimitPhraseSignal {
   const normalized = normalizeGitHubErrorText(body);
 
-  if (/\bsecondary[ _-]?rate[ _-]?limit\b/.test(normalized)) return 'secondary_limit';
+  if (/\bsecondary[ _-]?rate[ _-]?limits?\b/.test(normalized)) return 'secondary_limit';
   if (/\babuse[ _-]?detect(?:ion|ed)\b/.test(normalized)) {
     return 'abuse_detection';
   }

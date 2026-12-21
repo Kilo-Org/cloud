@@ -43,6 +43,7 @@ const {
 const {
   buildAutoChangeMessage,
   computeRelevantChangesForOrg,
+  isEligibleOrganizationForAutoModelAudit,
   logAutoModelChangesForAllOrgs,
   relevantChangesIsEmpty,
 } = require('@/lib/organizations/auto-model-change-log') as typeof Subject;
@@ -112,6 +113,24 @@ function buildEnterpriseOrg(overrides: Partial<Organization> = {}): Organization
     organization_numeric_id: 1,
     ...overrides,
   } satisfies Organization;
+}
+
+type CandidateRow = {
+  organization: Organization;
+  billingOrganization: Organization | null;
+  latestSeatPurchaseStatus: string | null;
+};
+
+function toCandidateRow(
+  organization: Organization,
+  overrides: Partial<Omit<CandidateRow, 'organization'>> = {}
+): CandidateRow {
+  return {
+    organization,
+    billingOrganization: organization,
+    latestSeatPurchaseStatus: null,
+    ...overrides,
+  };
 }
 
 describe('computeRelevantChangesForOrg', () => {
@@ -536,6 +555,170 @@ describe('buildAutoChangeMessage', () => {
   });
 });
 
+describe('isEligibleOrganizationForAutoModelAudit', () => {
+  const now = new Date('2026-06-15T12:00:00.000Z');
+
+  function restrictedOrg(overrides: Partial<Organization> = {}) {
+    return buildEnterpriseOrg({
+      require_seats: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-01T00:00:00.000Z',
+      settings: { provider_allow_list: ['z-ai'] },
+      ...overrides,
+    });
+  }
+
+  test('uses the billing parent resolved for entitlement instead of the child organization', () => {
+    const child = restrictedOrg();
+    const parent = buildEnterpriseOrg({
+      id: 'billing-parent',
+      require_seats: false,
+      settings: {},
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parent }),
+        now
+      )
+    ).toBe(true);
+  });
+
+  test('treats a missing or deleted billing organization as lacking entitlement', () => {
+    const entitledChild = buildEnterpriseOrg({
+      require_seats: false,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+    const deletedBillingOrg = buildEnterpriseOrg({
+      deleted_at: '2026-06-01T00:00:00.000Z',
+      require_seats: false,
+      settings: {},
+    });
+
+    for (const billingOrg of [null, deletedBillingOrg]) {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(entitledChild, { billingOrganization: billingOrg }),
+          now
+        )
+      ).toBe(false);
+    }
+  });
+
+  test.each(['canceled', 'unpaid'] as const)(
+    'does not treat %s seat status as paying entitlement',
+    latestSeatPurchaseStatus => {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(restrictedOrg(), { latestSeatPurchaseStatus }),
+          now
+        )
+      ).toBe(false);
+    }
+  );
+
+  test.each(['active', 'trialing', 'past_due'] as const)(
+    'treats %s seat status as paying entitlement',
+    latestSeatPurchaseStatus => {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(restrictedOrg(), { latestSeatPurchaseStatus }),
+          now
+        )
+      ).toBe(true);
+    }
+  );
+
+  test('applies trial grace from the billing organization', () => {
+    const child = restrictedOrg({ free_trial_end_at: '2026-05-01T00:00:00.000Z' });
+    const parentInGrace = buildEnterpriseOrg({
+      id: 'grace-parent',
+      created_at: '2026-06-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-13T12:00:00.000Z',
+      require_seats: true,
+      settings: {},
+    });
+    const parentHardExpired = buildEnterpriseOrg({
+      id: 'expired-parent',
+      created_at: '2026-06-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-11T12:00:00.000Z',
+      require_seats: true,
+      settings: {},
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parentInGrace }),
+        now
+      )
+    ).toBe(true);
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parentHardExpired }),
+        now
+      )
+    ).toBe(false);
+  });
+
+  test('uses provider restrictions as an active model policy', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(true);
+  });
+
+  test('treats an explicit deny-all allow list as an active model policy', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: { model_allow_list: [] },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(true);
+  });
+
+  test('ignores denials fully overridden by allow-list approvals when deciding policy activity', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: {
+        model_allow_list: ['z-ai/glm-5'],
+        model_deny_list: ['z-ai/glm-5:free'],
+      },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(false);
+  });
+
+  test('always includes disable_new_models organizations regardless of entitlement', () => {
+    const org = restrictedOrg({
+      free_trial_end_at: '2020-01-01T00:00:00.000Z',
+      settings: { disable_new_models: true },
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(org, { billingOrganization: null }),
+        now
+      )
+    ).toBe(true);
+  });
+
+  test('excludes non-enterprise and soft-deleted organizations', () => {
+    const org = restrictedOrg({ require_seats: false });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(toCandidateRow({ ...org, plan: 'teams' }), now)
+    ).toBe(false);
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow({ ...org, deleted_at: '2026-06-01T00:00:00.000Z' }),
+        now
+      )
+    ).toBe(false);
+  });
+});
+
 describe('logAutoModelChangesForAllOrgs batching', () => {
   const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
   const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
@@ -546,12 +729,14 @@ describe('logAutoModelChangesForAllOrgs batching', () => {
   const createAuditLogsMock = createAuditLogs;
   const captureExceptionMock = captureException;
 
-  function mockOrganizationPages(pages: Organization[][]) {
+  function mockOrganizationPages(pages: Array<Array<Organization | CandidateRow>>) {
     let call = 0;
     selectMock.mockImplementation(() => {
-      const page = pages[call++] ?? [];
+      const rawPage = pages[call++] ?? [];
+      const page = rawPage.map(row => ('organization' in row ? row : toCandidateRow(row)));
       const chain = {
         from: () => chain,
+        leftJoin: () => chain,
         where: () => chain,
         orderBy: () => chain,
         limit: jest.fn(async () => page),
@@ -645,8 +830,10 @@ describe('logAutoModelChangesForAllOrgs batching', () => {
         const tx = {
           select: () => ({
             from: () => ({
-              where: () => ({
-                for: async () => [guardedTemplate],
+              leftJoin: () => ({
+                where: () => ({
+                  for: async () => [toCandidateRow(guardedTemplate)],
+                }),
               }),
             }),
           }),
@@ -667,6 +854,27 @@ describe('logAutoModelChangesForAllOrgs batching', () => {
     expect(maxActive).toBeLessThan(orgs.length);
   });
 
+  test('counts only eligible organizations and pages past ineligible rows', async () => {
+    const expiredOrg = buildEnterpriseOrg({
+      id: 'org-expired',
+      require_seats: true,
+      free_trial_end_at: '2020-01-01T00:00:00.000Z',
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+    const denyAllOrg = buildEnterpriseOrg({
+      id: 'org-deny-all',
+      require_seats: false,
+      settings: { model_allow_list: [] },
+    });
+    mockOrganizationPages([[expiredOrg, denyAllOrg], [simpleOrg('org-eligible')]]);
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 1 });
+    const entries = createAuditLogsMock.mock.calls[0][0];
+    expect(entries.map(entry => entry.organization_id)).toEqual(['org-eligible']);
+  });
+
   test('accounts for mixed simple and guarded organizations on the same page', async () => {
     mockOrganizationPages([[simpleOrg('org-mixed-simple'), guardedOrg('org-mixed-guarded')]]);
     const guardedTemplate = guardedOrg('org-recheck');
@@ -674,8 +882,10 @@ describe('logAutoModelChangesForAllOrgs batching', () => {
       const tx = {
         select: () => ({
           from: () => ({
-            where: () => ({
-              for: async () => [guardedTemplate],
+            leftJoin: () => ({
+              where: () => ({
+                for: async () => [toCandidateRow(guardedTemplate)],
+              }),
             }),
           }),
         }),

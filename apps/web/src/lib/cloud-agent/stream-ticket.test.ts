@@ -25,11 +25,11 @@ describe('dedicated stream ticket secret', () => {
     const { ticket } = await signStreamTicket({ userId: 'u', cloudAgentSessionId: 's' });
 
     expect(() =>
-      jwt.verify(ticket, dedicated, { algorithms: ['HS256'], audience: 'cloud-agent-stream' })
+      jwt.verify(ticket, dedicated, { algorithms: ['HS384'], audience: 'cloud-agent-stream' })
     ).not.toThrow();
     expect(() =>
       jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
-        algorithms: ['HS256'],
+        algorithms: ['HS384'],
         audience: 'cloud-agent-stream',
       })
     ).toThrow();
@@ -40,7 +40,7 @@ describe('dedicated stream ticket secret', () => {
 
     expect(() =>
       jwt.verify(ticket, getEnvVariable('NEXTAUTH_SECRET'), {
-        algorithms: ['HS256'],
+        algorithms: ['HS384'],
         audience: 'cloud-agent-stream',
       })
     ).not.toThrow();

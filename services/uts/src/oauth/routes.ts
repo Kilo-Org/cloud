@@ -721,6 +721,8 @@ async function handleOtherOAuthRequest(
     signIn: signIn.signIn,
     methods: signIn.methods,
     attestation: secret.attestation,
+    ...(signIn.withStoreScope === undefined ? {} : { withStoreScope: signIn.withStoreScope }),
+    ...(signIn.releaseStore === undefined ? {} : { releaseStore: signIn.releaseStore }),
   });
   if (native !== null) return native;
   const signInMethod =

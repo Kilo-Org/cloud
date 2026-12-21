@@ -1,3 +1,9 @@
+import * as z from 'zod';
+import {
+  ModelValidationRequestSchema,
+  ModelValidationResponseSchema,
+} from './model-validation-contract';
+
 const OPENAPI_VERSION = '3.1.0';
 const JSON_SCHEMA_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
 const OPENAPI_CACHE_CONTROL = 'public, max-age=3600';
@@ -5,6 +11,14 @@ const OPENAPI_CACHE_CONTROL = 'public, max-age=3600';
 type JsonSchema = Record<string, unknown>;
 
 const schemaRef = (name: string): JsonSchema => ({ $ref: `#/components/schemas/${name}` });
+
+function componentSchema(schema: z.ZodType, io: 'input' | 'output'): JsonSchema {
+  const jsonSchema = {
+    ...(z.toJSONSchema(schema, { target: 'draft-2020-12', io }) as JsonSchema),
+  };
+  delete jsonSchema.$schema;
+  return jsonSchema;
+}
 
 function jsonResponse(description: string, schema: JsonSchema = { type: 'object' }): JsonSchema {
   return {
@@ -764,23 +778,8 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
-        ModelValidationRequest: {
-          type: 'object',
-          required: ['modelId'],
-          properties: {
-            modelId: { type: 'string', minLength: 1 },
-          },
-          additionalProperties: false,
-        },
-        ModelValidationResponse: {
-          type: 'object',
-          required: ['valid'],
-          properties: {
-            valid: { type: 'boolean' },
-            reason: { type: 'string', enum: ['unavailable'] },
-          },
-          additionalProperties: false,
-        },
+        ModelValidationRequest: componentSchema(ModelValidationRequestSchema, 'input'),
+        ModelValidationResponse: componentSchema(ModelValidationResponseSchema, 'output'),
         OrganizationModelsResponse: {
           type: 'object',
           required: ['data'],

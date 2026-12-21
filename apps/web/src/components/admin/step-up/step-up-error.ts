@@ -1,34 +1,29 @@
 import * as z from 'zod';
 import {
   PRIVILEGED_ACTION_CLASSES,
+  STEP_UP_ERROR_CODES,
+  STEP_UP_PURPOSES,
   type PrivilegedActionClass,
   type PrivilegedTargetKind,
   type StepUpErrorCode,
   type StepUpOperationBinding,
+  type StepUpProofPurpose,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
 
 export type StepUpRequirement = {
   code: StepUpErrorCode;
   actionClass?: PrivilegedActionClass;
-  purpose?: 'session' | 'operation';
+  purpose?: StepUpProofPurpose;
   maxAgeSeconds?: number;
   /** The operation an operation-class proof must be minted for. */
   binding?: StepUpOperationBinding;
 };
 
 const stepUpRequirementSchema = z.object({
-  code: z.enum([
-    'MFA_REQUIRED',
-    'MFA_EXPIRED',
-    'NOT_ENROLLED',
-    'SESSION_UNBOUND',
-    'BEARER_NOT_ALLOWED',
-    'REAUTH_REQUIRED',
-    'STEP_UP_UNAVAILABLE',
-  ]),
+  code: z.enum(STEP_UP_ERROR_CODES),
   actionClass: z.enum(PRIVILEGED_ACTION_CLASSES).optional(),
-  purpose: z.enum(['session', 'operation']).optional(),
+  purpose: z.enum(STEP_UP_PURPOSES).optional(),
   maxAgeSeconds: z.number().optional(),
   binding: stepUpOperationSchema.nullish(),
 });

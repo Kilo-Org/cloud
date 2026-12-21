@@ -30,21 +30,32 @@ export type StreamUsageStats = Pick<MicrodollarUsageStats, 'inference_provider'>
 /**
  * The effective status and stream outcome for one response. An HTTP 200 SSE stream can still
  * carry an in-stream error: usage parsing overwrites `status_code` with the numeric error code,
- * so a stats `status_code >= 400` wins over the initial HTTP status.
+ * so a stats `status_code >= 400` wins over the initial HTTP status. The upstream code is
+ * unvalidated, so only an integer in 400..599 may replace the HTTP status (o11y rejects a
+ * metric whose `statusCode` falls outside 100..599); an out-of-range code still classifies
+ * the stream as `upstream_error` under the initial HTTP status. Non-streamed responses
+ * (embeddings, transcriptions) carry no stream outcome at all.
  */
 export function deriveStreamOutcome(
   stats: StreamUsageStats | null,
-  httpStatusCode: number
+  httpStatusCode: number,
+  isStreaming: boolean
 ): { statusCode: number; streamOutcome?: StreamOutcome } {
   if (!stats) return { statusCode: httpStatusCode };
+  const rawStatus = stats.status_code;
+  const hasInStreamErrorStatus = typeof rawStatus === 'number' && rawStatus >= 400;
   const inStreamStatus =
-    typeof stats.status_code === 'number' && stats.status_code >= 400
-      ? stats.status_code
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 400 &&
+    rawStatus <= 599
+      ? rawStatus
       : undefined;
   const statusCode = inStreamStatus ?? httpStatusCode;
+  if (!isStreaming) return { statusCode };
   if (stats.wasAborted === true || stats.cancelled === true)
     return { statusCode, streamOutcome: 'aborted' };
-  if (inStreamStatus !== undefined) return { statusCode, streamOutcome: 'upstream_error' };
+  if (hasInStreamErrorStatus) return { statusCode, streamOutcome: 'upstream_error' };
   if (isErrorFinishReason(stats.finish_reason))
     return { statusCode, streamOutcome: 'error_finish' };
   if (stats.hasError) return { statusCode, streamOutcome: 'upstream_error' };
@@ -380,7 +391,7 @@ export function emitApiMetricsForResponse(
       .then(async stats => {
         const completeRequestMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
 
-        const derived = deriveStreamOutcome(stats, params.statusCode);
+        const derived = deriveStreamOutcome(stats, params.statusCode, params.isStreaming);
         await sendApiMetrics({
           ...params,
           statusCode: derived.statusCode,

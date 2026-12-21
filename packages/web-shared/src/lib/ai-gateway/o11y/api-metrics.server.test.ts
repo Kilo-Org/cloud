@@ -457,6 +457,29 @@ describe('emitApiMetricsForResponse', () => {
       expected: { statusCode: 502, streamOutcome: 'upstream_error' },
     },
     {
+      name: 'out-of-range in-stream 999 keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 999,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'non-integer in-stream status keeps the HTTP status but flags upstream_error',
+      stats: {
+        status_code: 502.5,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+
+    {
       name: 'error finish reason keeps the HTTP status',
       stats: {
         status_code: 200,
@@ -527,7 +550,7 @@ describe('emitApiMetricsForResponse', () => {
     },
   ])('stream outcome: $name', async ({ stats, expected }) => {
     const fullStats: StreamUsageStats = { inference_provider: 'Fireworks', ...stats };
-    expect(deriveStreamOutcome(fullStats, params.statusCode)).toEqual(expected);
+    expect(deriveStreamOutcome(fullStats, params.statusCode, params.isStreaming)).toEqual(expected);
 
     emitApiMetricsForResponse(params, Promise.resolve(fullStats), performance.now());
     await jest.mocked(after).mock.calls[0]?.[0];
@@ -537,7 +560,32 @@ describe('emitApiMetricsForResponse', () => {
   });
 
   test('stream outcome: missing stats keep the HTTP status and omit the outcome', () => {
-    expect(deriveStreamOutcome(null, 429)).toEqual({ statusCode: 429 });
+    expect(deriveStreamOutcome(null, 429, true)).toEqual({ statusCode: 429 });
+  });
+
+  test('stream outcome: non-streamed responses omit the outcome instead of reporting empty', async () => {
+    // Embeddings/transcriptions succeed with no response text and no finish reason.
+    const stats: StreamUsageStats = {
+      inference_provider: 'Fireworks',
+      status_code: 200,
+      hasError: false,
+      finish_reason: null,
+      responseContent: '',
+      cancelled: null,
+    };
+    expect(deriveStreamOutcome(stats, params.statusCode, false)).toEqual({ statusCode: 200 });
+
+    emitApiMetricsForResponse(
+      { ...params, isStreaming: false },
+      Promise.resolve(stats),
+      performance.now()
+    );
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(mockedFetch.mock.calls[0][1]?.body as string);
+    expect(body).toMatchObject({ statusCode: 200, isStreaming: false });
+    expect(body).not.toHaveProperty('streamOutcome');
   });
 
   test('emits metrics for a missing body without a provider', async () => {

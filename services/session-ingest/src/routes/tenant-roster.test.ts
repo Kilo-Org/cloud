@@ -38,7 +38,7 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
 } as unknown as Env;
 
-function decision(ssoOrg?: string) {
+function decision(ssoOrg?: string, claimOverrides: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000);
   return {
     kind: 'uts',
@@ -54,12 +54,16 @@ function decision(ssoOrg?: string) {
       iat: now,
       exp: now + 3600,
       ...(ssoOrg === undefined ? {} : { sso_org: ssoOrg }),
+      ...claimOverrides,
     },
   };
 }
 
-async function roster(ssoOrg?: string): Promise<Response> {
-  decide.mockImplementation(async () => decision(ssoOrg));
+async function roster(
+  ssoOrg?: string,
+  claimOverrides: Record<string, unknown> = {}
+): Promise<Response> {
+  decide.mockImplementation(async () => decision(ssoOrg, claimOverrides));
   return app.request(
     '/api/user/cli/roster',
     {
@@ -117,5 +121,42 @@ describe('tenant roster organization SSO policy', () => {
       amr: ['sso'],
       tokenOrganizationId: ORGANIZATION,
     });
+  });
+
+  it('checks effective membership for a non-interactive organization grant', async () => {
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    const refused = await roster(undefined, { req: 'request_1' });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Unauthorized' });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'user_1',
+      organizationId: ORGANIZATION,
+    });
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+
+    hasEffectiveOrganizationAccess.mockResolvedValue(true);
+    const admitted = await roster(undefined, { req: 'request_1' });
+    expect(admitted.status).toBe(200);
+  });
+
+  it('refuses an expired token with 401 and a lookup failure with a retryable 503', async () => {
+    const expired = await roster(undefined, { exp: Math.floor(Date.now() / 1000) - 1 });
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toEqual({ error: 'Unauthorized' });
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+
+    findKiloUserPepper.mockRejectedValue(new Error('connection refused'));
+    const unavailable = await roster();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+    expect(await unavailable.json()).toEqual({ error: 'Roster unavailable' });
+  });
+
+  it('refuses a blocked account before the organization lookup result', async () => {
+    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    readInteractiveOrganizationAccess.mockRejectedValue(new Error('sso unavailable'));
+    const refused = await roster();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'Unauthorized' });
   });
 });

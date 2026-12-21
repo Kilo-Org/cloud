@@ -1,5 +1,4 @@
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
-import { getWorkerDb } from '@kilocode/db/client';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import {
@@ -16,7 +15,6 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
@@ -25,7 +23,6 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
-  isInteractiveUserUtsGrant,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -34,6 +31,7 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { readKiloUserPepper } from '../services/kilo-user-pepper';
+import { admitVerifiedUtsUser } from '../services/uts-user-admission';
 import { isDbFailureReported } from '../util/db-failure';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
@@ -467,66 +465,38 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
 
       const userId = decision.caller.userId;
-      // The account read and the organization SSO check are independent; start the SSO check
-      // alongside the account read, then evaluate the account first so its refusals keep
-      // precedence over any SSO lookup outcome.
-      const accountPromise = readKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-      let ssoAdmission: Promise<boolean> | null = null;
-      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
-        try {
-          ssoAdmission = admitsInteractiveOrganizationCredential(
-            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-            {
-              organizationId: decision.caller.org,
-              amr: decision.claims.amr,
-              ...(decision.claims.org !== undefined && {
-                tokenOrganizationId: decision.claims.org,
-              }),
-              ...(decision.claims.sso_org !== undefined && {
-                ssoOrganizationId: decision.claims.sso_org,
-              }),
-            }
-          );
-        } catch {
-          ssoAdmission = Promise.reject(new Error('organization SSO lookup unavailable'));
-        }
-      }
-      // An early account refusal can return before the SSO lookup settles; keep its rejection
-      // observed so it can never surface as an unhandled rejection.
-      if (ssoAdmission) void ssoAdmission.catch(() => {});
-      let account;
-      try {
-        account = await accountPromise;
-      } catch {
+      const admission = await admitVerifiedUtsUser({
+        connectionString: c.env.HYPERDRIVE.connectionString,
+        userId,
+        organizationId: decision.caller.org,
+        claims: decision.claims,
+      });
+      if (admission.kind === 'unavailable') {
         return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
           'cache-control': 'no-store',
           'retry-after': '5',
         });
       }
-      if (!account || account.blocked) {
+      if (admission.kind === 'account_refused' || admission.kind === 'expired') {
         if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
         return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
           'cache-control': 'no-store',
         });
       }
-      // An interactive user token acting for an organization answers to that organization's
-      // live SSO policy. A runtime or delegated token carries none of the interactive claims
-      // and keeps its grant-based admission.
-      if (ssoAdmission) {
-        let admitted: boolean;
-        try {
-          admitted = await ssoAdmission;
-        } catch {
-          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-            'cache-control': 'no-store',
-            'retry-after': '5',
-          });
-        }
-        if (!admitted) {
-          return c.json({ success: false, error: 'sso_required' }, 403, {
+      if (admission.kind === 'organization_refused') {
+        // The ingest handler resolves session access inside the token's tenant itself and
+        // answers 404 for a revoked membership, preserving that route's not-found contract.
+        if (route !== 'ingest') {
+          if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
+          return c.json({ success: false, error: 'Forbidden' }, 403, {
             'cache-control': 'no-store',
           });
         }
+      }
+      if (admission.kind === 'sso_required') {
+        return c.json({ success: false, error: 'sso_required' }, 403, {
+          'cache-control': 'no-store',
+        });
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');

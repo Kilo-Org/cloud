@@ -143,7 +143,11 @@ export const UNRELAYED_AGE = `SELECT watermark.shard,
 const MAINTAIN_AUDIT_PARTITIONS =
   'SELECT action, partition_name FROM uts.maintain_audit_partitions()';
 
-/** Today's partition and the following UTC days maintenance keeps ready. */
+/**
+ * Today's partition and the following UTC days maintenance keeps ready.
+ * Migration 0002 hardcodes the matching lead (`audit_partition_maintenance_at(now(), 7)`);
+ * changing this constant needs a follow-up migration that recreates `uts.maintain_audit_partitions`.
+ */
 export const PARTITION_RUNWAY_DAYS = 8;
 
 /** How many of the partitions for today and the following `PARTITION_RUNWAY_DAYS - 1` UTC days exist. */

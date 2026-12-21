@@ -204,7 +204,7 @@ export function delegationRefusalResponse(
 
 export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Response | null {
   const { pathname } = new URL(request.url);
-  if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
+  if (pathname === `${AUTH_PATHS.protectedResource}/mcp` && request.method === 'GET') {
     return utsMetadata(request, env);
   }
   // UTS owns authorization: every legacy consent UI route, including the

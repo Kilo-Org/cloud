@@ -111,6 +111,8 @@ describe('claudeBillingConnectionState', () => {
     await expect(claudeBillingConnectionState(ORGANIZATION, connectedRow)).resolves.toBe(
       'reconnect_required'
     );
-    expect(resolveConnectionConnector).toHaveBeenCalledWith('connector-1', db);
+    const [createdBy, fromDb] = jest.mocked(resolveConnectionConnector).mock.calls[0];
+    expect(createdBy).toBe('connector-1');
+    expect(fromDb).toBe(db);
   });
 });

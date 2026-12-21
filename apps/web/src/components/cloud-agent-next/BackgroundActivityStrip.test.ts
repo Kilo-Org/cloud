@@ -159,4 +159,47 @@ describe('BackgroundActivityStrip shell rows', () => {
     expect(label.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
     expect(summary.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
   });
+
+  it('memoizes selection by inventory identity and recomputes for a new inventory', () => {
+    const select = jest.mocked(selectBackgroundActivity);
+    select.mockClear();
+    const inventory = shellInventory([shellJob('shell-1')]);
+    const props = {
+      onRetry: jest.fn(),
+      onOpenChildSession: jest.fn(),
+    };
+
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory },
+        })
+      );
+    });
+    act(() => jest.advanceTimersByTime(150));
+    expect(select).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory },
+        })
+      );
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+
+    const nextInventory = shellInventory([shellJob('shell-2'), shellJob('shell-3')]);
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory: nextInventory },
+        })
+      );
+    });
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll('section[aria-label="Shells"] li')).toHaveLength(2);
+  });
 });

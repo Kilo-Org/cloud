@@ -63,19 +63,18 @@ function createWithin(sessions: Map<string, BackgroundSession>) {
   for (const start of all) {
     if (state.has(start)) continue;
     const path: string[] = [];
-    const index = new Map<string, number>();
     let current: string | undefined = start;
     while (current && !state.has(current)) {
       state.set(current, 1);
-      index.set(current, path.length);
       path.push(current);
       current = parent.get(current);
     }
     if (current && state.get(current) === 1) {
-      const cycleStart = index.get(current);
-      if (cycleStart !== undefined) {
-        const id = nextCycleId++;
-        for (let i = cycleStart; i < path.length; i++) cycleId.set(path[i], id);
+      const id = nextCycleId++;
+      let inCycle = false;
+      for (const node of path) {
+        if (node === current) inCycle = true;
+        if (inCycle) cycleId.set(node, id);
       }
     }
     for (const node of path) state.set(node, 2);
@@ -101,8 +100,7 @@ function createWithin(sessions: Map<string, BackgroundSession>) {
       const inheritedCycle = cycleId.get(node);
       const kids = children.get(node);
       if (!kids) continue;
-      for (let i = kids.length - 1; i >= 0; i--) {
-        const child = kids[i];
+      for (const child of kids) {
         if (cycleNodes.has(child)) continue;
         if (inheritedCycle !== undefined && !cycleId.has(child)) {
           cycleId.set(child, inheritedCycle);
@@ -113,7 +111,7 @@ function createWithin(sessions: Map<string, BackgroundSession>) {
   }
 
   return function within(id: string, ancestor: string): boolean {
-    if (!ancestor) return false;
+    if (!id || !ancestor) return false;
     if (id === ancestor) return true;
     if (cycleNodes.has(ancestor)) return cycleId.get(id) === cycleId.get(ancestor);
     const ancestorTin = tin.get(ancestor);

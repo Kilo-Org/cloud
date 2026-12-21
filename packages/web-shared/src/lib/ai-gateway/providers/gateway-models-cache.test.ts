@@ -182,6 +182,10 @@ describe('getOpenRouterChatModelIds', () => {
         }),
         'vendor/decide': gatewayModel({ id: 'vendor/decide', ...outputs(['decisions']) }),
         'vendor/embed': gatewayModel({ id: 'vendor/embed', ...outputs(['embeddings']) }),
+        'vendor/transcribe': gatewayModel({
+          id: 'vendor/transcribe',
+          ...outputs(['transcription']),
+        }),
         'vendor/image': gatewayModel({ id: 'vendor/image', ...outputs(['image']) }),
       })
     ).toEqual(['vendor/text', 'vendor/image-text', 'vendor/image']);

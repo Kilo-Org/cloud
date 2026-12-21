@@ -28,9 +28,10 @@ vi.mock('./services/user-data-export', () => serviceMocks);
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: dbMocks.getWorkerDb }));
 
 import { getTableName } from 'drizzle-orm';
+import type * as UserDataExportService from './services/user-data-export';
 import { UserDataExportRPC } from './user-data-export-rpc';
 
-const actualService = await vi.importActual<typeof import('./services/user-data-export')>(
+const actualService = await vi.importActual<typeof UserDataExportService>(
   './services/user-data-export'
 );
 
@@ -241,9 +242,9 @@ function evaluateCondition(condition: unknown, row: FakeRow): boolean {
     const comparable =
       typeof l === 'number' && typeof r === 'number'
         ? l - r
-        : String(l) < String(r)
+        : comparableString(l) < comparableString(r)
           ? -1
-          : String(l) > String(r)
+          : comparableString(l) > comparableString(r)
             ? 1
             : 0;
     return operator.value === '>' ? comparable > 0 : comparable < 0;
@@ -302,12 +303,19 @@ function collectOrderColumns(node: unknown, columns: string[] = []): string[] {
   return columns;
 }
 
+function comparableString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  if (value === null || value === undefined) return '';
+  return JSON.stringify(value);
+}
+
 function compareFakeValues(a: unknown, b: unknown): number {
   if (a === b) return 0;
   if (a === null || a === undefined) return -1;
   if (b === null || b === undefined) return 1;
   if (typeof a === 'number' && typeof b === 'number') return a - b;
-  return String(a) < String(b) ? -1 : 1;
+  return comparableString(a) < comparableString(b) ? -1 : 1;
 }
 
 function createFakeDb(tables: Record<string, FakeRow[]>) {

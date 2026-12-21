@@ -36,7 +36,7 @@ function canMint(binding: unknown): binding is MintBindingForRead {
     typeof binding === 'object' &&
     binding !== null &&
     'mintTokens' in binding &&
-    typeof (binding as { mintTokens?: unknown }).mintTokens === 'function'
+    typeof binding.mintTokens === 'function'
   );
 }
 

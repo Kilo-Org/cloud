@@ -82,7 +82,7 @@ export async function listCliSessionsV2Page(
 ): Promise<CliSessionsV2ExportPage> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const [afterSessionId, afterOwner] = cursorKey(params.cursor, 2);
-  const conditions: SQL[] = [cliSessionsV2SubjectCondition(params.subject)];
+  const conditions: (SQL | undefined)[] = [cliSessionsV2SubjectCondition(params.subject)];
   if (afterSessionId !== null && afterOwner !== null) {
     conditions.push(
       or(
@@ -91,7 +91,7 @@ export async function listCliSessionsV2Page(
           eq(cli_sessions_v2.session_id, afterSessionId),
           gt(cli_sessions_v2.kilo_user_id, afterOwner)
         )
-      )!
+      )
     );
   }
   const rows = await db
@@ -133,7 +133,7 @@ export async function listSessionClosedTurnsPage(
 ): Promise<SessionClosedTurnExportPage> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const [afterUser, afterSession, afterTurn] = cursorKey(params.cursor, 3);
-  const conditions: SQL[] = [closedTurnsSubjectCondition(params.subject)];
+  const conditions: (SQL | undefined)[] = [closedTurnsSubjectCondition(params.subject)];
   if (afterUser !== null && afterSession !== null && afterTurn !== null) {
     conditions.push(
       or(
@@ -147,7 +147,7 @@ export async function listSessionClosedTurnsPage(
           eq(session_closed_turns.session_id, afterSession),
           gt(session_closed_turns.turn_message_id, afterTurn)
         )
-      )!
+      )
     );
   }
   const rows = await db
@@ -234,7 +234,7 @@ async function findNextTranscriptSession(
             eq(cli_sessions_v2.session_id, after.session_id),
             gt(cli_sessions_v2.kilo_user_id, after.kilo_user_id)
           )
-        )!
+        )
       )
     )
     .orderBy(asc(cli_sessions_v2.session_id), asc(cli_sessions_v2.kilo_user_id))

@@ -381,6 +381,10 @@ class HostSideContainerAudit(unittest.TestCase):
 
     def test_canonical_isolation_contract_matches_cli_creation_and_resource_limits(self):
         contract = study.CONTAINER_ISOLATION
+        self.assertEqual(contract["memory_bytes"], 6 * 1024 ** 3)
+        self.assertEqual(contract["memory"], "6g")
+        self.assertEqual(contract["cpus"], 2)
+        self.assertEqual(contract["nano_cpus"], contract["cpus"] * 10 ** 9)
         self.assertEqual(study.ISOLATION, ["--rm", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=6g", "--cpus=2"])
         self.assertEqual(study.container_create_kwargs(), {"user": contract["user"], "network_mode": contract["network_mode"], "cap_drop": list(contract["cap_drop"]), "cap_add": list(contract["cap_add"]), "security_opt": list(contract["security_opt"]), "pids_limit": contract["pids_limit"], "mem_limit": contract["memory"], "nano_cpus": contract["nano_cpus"]})
         context = SimpleNamespace(config=lambda: {"evaluator_timeout_seconds": 60})

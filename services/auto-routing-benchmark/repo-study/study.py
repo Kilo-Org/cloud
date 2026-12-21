@@ -23,6 +23,8 @@ import text_tariffs
 os.environ["MSWEA_SILENT_STARTUP"] = "1"
 
 HERE = Path(__file__).resolve().parent
+CONTAINER_MEMORY_BYTES = 6 * 1024 ** 3
+CONTAINER_CPUS = 2
 CONTAINER_ISOLATION = {
     "user": "root",
     "network_mode": "none",
@@ -31,10 +33,10 @@ CONTAINER_ISOLATION = {
     "cap_add": [],
     "security_opt": ["no-new-privileges"],
     "pids_limit": 256,
-    "memory": "6g",
-    "memory_bytes": 6 * 1024 ** 3,
-    "cpus": 2,
-    "nano_cpus": 2000000000,
+    "memory": f"{CONTAINER_MEMORY_BYTES // 1024 ** 3}g",
+    "memory_bytes": CONTAINER_MEMORY_BYTES,
+    "cpus": CONTAINER_CPUS,
+    "nano_cpus": CONTAINER_CPUS * 10 ** 9,
 }
 ISOLATION = [
     "--rm",

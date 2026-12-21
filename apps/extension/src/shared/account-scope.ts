@@ -5,14 +5,21 @@
  */
 export const ACCOUNT_STORE_KEYS = {
   agentConversation: 'local:kiloAgentConversation',
-  agentConversations: 'local:kiloAgentConversations',
   agentConversationItem: 'local:kiloAgentConversationItem',
+  agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
   remoteMcpServers: 'local:kiloRemoteMcpServers',
   remoteMcpTools: 'local:kiloRemoteMcpTools',
 } as const;
 export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS];
-export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(Object.values(ACCOUNT_STORE_KEYS));
+export const ACCOUNT_SCOPED_STORE_KEYS = [
+  ACCOUNT_STORE_KEYS.agentConversation,
+  ACCOUNT_STORE_KEYS.agentConversations,
+  ACCOUNT_STORE_KEYS.agentConversationItem,
+  ACCOUNT_STORE_KEYS.agentDrafts,
+  ACCOUNT_STORE_KEYS.remoteMcpServers,
+  ACCOUNT_STORE_KEYS.remoteMcpTools,
+] as const;
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 
 /** One account's per-conversation events key; unscoped keys use an empty account slot. */

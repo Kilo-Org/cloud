@@ -27,6 +27,18 @@ export type ClosedTurnInput = {
   auto: boolean | null;
   /** Later user messages the turn continued under. */
   continuationMessageIds: readonly string[];
+  /**
+   * ISO time from which this turn's usage may begin, when that is earlier than the period start
+   * minus `usageLookbackMs`, such as one lookback before its earliest continuation's close. It is
+   * ignored when it does not parse or is not earlier.
+   */
+  usageStartAt?: string;
+  /**
+   * Internal: some of the turn's usage is older than its read could reach, so it is not in the
+   * usage input and the turn's cost and requests are partly or fully missing. Counted in
+   * `coverage.turnsWithUsageCutOff`; it changes nothing else.
+   */
+  usageCutOff?: boolean;
 };
 
 export type UsageAttemptInput = {
@@ -112,7 +124,8 @@ export type TurnGroupingInput = {
   period: { start: string; end: string };
   /**
    * How long before the period start a matched turn's usage may begin. Usage in the lookback
-   * counts only when it matches a turn closed in the period.
+   * counts only when it matches a turn closed in the period. A turn's `usageStartAt` widens its
+   * own window further back; usage there matches only the turns whose window holds it.
    */
   usageLookbackMs: number;
   closedTurns: readonly ClosedTurnInput[];
@@ -191,6 +204,11 @@ export type TurnGroupingCoverage = {
   };
   /** Closed turns with no verified spend and no shared usage. They are in no group. */
   unmatchedTurns: number;
+  /**
+   * Internal: closed turns with `usageCutOff`, whose cost and requests are partly or fully
+   * missing. Each turn counts once, whether it is also grouped, unmatched or partially matched.
+   */
+  turnsWithUsageCutOff: number;
   /** Unmatched turns that matched only errored attempts, under the `reportSeparately` rule. */
   errorOnlyTurns: number;
   /**
@@ -278,6 +296,7 @@ type TurnAttempt = {
 
 type TurnState = {
   turn: ClosedTurnInput;
+  usageStartMs: number;
   attempts: TurnAttempt[];
   sharesUsage: boolean;
 };
@@ -391,6 +410,7 @@ function emptyCoverage(): TurnGroupingCoverage {
       usageWithInvalidCost: 0,
     },
     unmatchedTurns: 0,
+    turnsWithUsageCutOff: 0,
     errorOnlyTurns: 0,
     errorOnlyUsage: emptyUnmatched(),
     partiallyMatchedTurns: { turns: 0, requests: 0, costMicrodollars: 0 },
@@ -425,6 +445,7 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
   if (!(input.usageLookbackMs >= 0)) throw new Error('usage lookback must not be negative');
   const rules = resolveRules(input.rules);
   const usageStartMs = startMs - input.usageLookbackMs;
+  let earliestUsageStartMs = usageStartMs;
   const coverage = emptyCoverage();
 
   const turns = new Map<string, TurnState>();
@@ -443,7 +464,15 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
       coverage.duplicateTurnRows += 1;
       continue;
     }
-    const state: TurnState = { turn, attempts: [], sharesUsage: false };
+    const ownStartMs = turn.usageStartAt === undefined ? NaN : Date.parse(turn.usageStartAt);
+    const turnUsageStartMs = ownStartMs < usageStartMs ? ownStartMs : usageStartMs;
+    earliestUsageStartMs = Math.min(earliestUsageStartMs, turnUsageStartMs);
+    const state: TurnState = {
+      turn,
+      usageStartMs: turnUsageStartMs,
+      attempts: [],
+      sharesUsage: false,
+    };
     turns.set(turnKey, state);
     sessionsWithTurns.add(key(turn.kiloUserId, turn.sessionId));
     for (const messageId of new Set([turn.turnMessageId, ...turn.continuationMessageIds])) {
@@ -469,6 +498,14 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
     return labels.get(key(row.kiloUserId, attempt.requestClaim));
   };
 
+  /** The turns whose message the row names and whose usage window holds it. */
+  const messageMatches = (row: UsageAttemptInput, createdMs: number): TurnState[] =>
+    row.sessionId !== null && row.clientRequestId !== null
+      ? (turnsByMessage.get(key(row.kiloUserId, row.sessionId, row.clientRequestId)) ?? []).filter(
+          state => createdMs >= state.usageStartMs
+        )
+      : [];
+
   const seenUsage = new Set<string>();
   for (const row of input.usage) {
     if (row.organizationId !== input.organizationId) continue;
@@ -479,7 +516,9 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
       coverage.invalidRows.usageWithInvalidCreationTime += 1;
       continue;
     }
-    if (createdMs < usageStartMs || createdMs >= endMs) continue;
+    if (createdMs < earliestUsageStartMs || createdMs >= endMs) continue;
+    const matches = messageMatches(row, createdMs);
+    if (createdMs < usageStartMs && matches.length === 0) continue;
     if (seenUsage.has(row.id)) continue;
     seenUsage.add(row.id);
     if (!Number.isInteger(row.costMicrodollars)) {
@@ -493,10 +532,6 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
       continue;
     }
 
-    const matches =
-      row.sessionId !== null && row.clientRequestId !== null
-        ? (turnsByMessage.get(key(row.kiloUserId, row.sessionId, row.clientRequestId)) ?? [])
-        : [];
     if (matches.length > 1) for (const shared of matches) shared.sharesUsage = true;
     const [state] = matches;
     if (matches.length !== 1 || state === undefined) {
@@ -542,6 +577,7 @@ export function groupClosedTurns(input: TurnGroupingInput): TurnGrouping {
     const completed = state.turn.reason === 'completed';
     coverage.closedTurns += 1;
     if (completed) coverage.completedTurns += 1;
+    if (state.turn.usageCutOff === true) coverage.turnsWithUsageCutOff += 1;
     const answers = state.attempts.filter(attempt => !attempt.hasError);
     const errors = state.attempts.filter(attempt => attempt.hasError);
     const evidence = rules.errorAttempts === 'includeInCost' ? state.attempts : answers;

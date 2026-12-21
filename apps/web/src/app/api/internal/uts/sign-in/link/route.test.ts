@@ -64,7 +64,7 @@ beforeEach(() => {
     deployment: { environment: 'production' },
   });
   mockFindUserById.mockResolvedValue(USER);
-  mockAuthorizeSignInMethodChange.mockResolvedValue(null);
+  mockAuthorizeSignInMethodChange.mockResolvedValue({ refusal: null, ssoAuthority: null });
   mockIsEmailBlacklisted.mockResolvedValue(false);
   mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
   mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
@@ -357,7 +357,10 @@ describe('POST /api/internal/uts/sign-in/link', () => {
   });
 
   it('returns sso_required when organization SSO policy forbids linking the provider', async () => {
-    mockAuthorizeSignInMethodChange.mockResolvedValue('ssoLinkNotAllowed');
+    mockAuthorizeSignInMethodChange.mockResolvedValue({
+      refusal: 'ssoLinkNotAllowed',
+      ssoAuthority: null,
+    });
     const res = await POST(
       makeRequest({
         accountId: USER.id,

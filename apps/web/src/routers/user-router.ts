@@ -98,6 +98,7 @@ import {
   recordSignInMethodChange,
   type SignInMethodChange,
 } from '@/lib/auth/sign-in-method-change';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
@@ -923,7 +924,10 @@ async function signInMethodChangeBinding(
   ctx: TRPCContext,
   change: SignInMethodChange,
   provider: AuthProviderId
-): Promise<SignInMethodChangeCodeBinding> {
+): Promise<{
+  binding: SignInMethodChangeCodeBinding;
+  ssoAuthority: SsoDomainAuthority | null;
+}> {
   if (!isBrowserSessionCredential(ctx.credential)) {
     throw signInMethodChangeRefused('browserSessionRequired');
   }
@@ -948,16 +952,23 @@ async function signInMethodChangeBinding(
   ) {
     throw signInMethodChangeRefused('sessionReauthRequired');
   }
-  const refusal = await authorizeSignInMethodChange({ user: session.user, change, provider });
+  const { refusal, ssoAuthority } = await authorizeSignInMethodChange({
+    user: session.user,
+    change,
+    provider,
+  });
   if (refusal) {
     throw signInMethodChangeRefused(refusal);
   }
   return {
-    userId: session.user.id,
-    email: session.user.google_user_email,
-    change,
-    provider,
-    webSessionId: session.webSessionId,
+    binding: {
+      userId: session.user.id,
+      email: session.user.google_user_email,
+      change,
+      provider,
+      webSessionId: session.webSessionId,
+    },
+    ssoAuthority,
   };
 }
 
@@ -1384,7 +1395,7 @@ export const userRouter = createTRPCRouter({
             });
           }
 
-          const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
+          const { binding } = await signInMethodChangeBinding(ctx, 'link', input.provider);
           await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
 
           // A UTS browser session links through UTS: the issuer opens the Tier A pass of this
@@ -1477,7 +1488,11 @@ export const userRouter = createTRPCRouter({
           skipSuccessRow: true,
         },
         async () => {
-          const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
+          const { binding, ssoAuthority } = await signInMethodChangeBinding(
+            ctx,
+            'unlink',
+            input.provider
+          );
           // A refused unlink must not spend the code.
           assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
           const unlinked = assertNoTrpcError(
@@ -1493,6 +1508,7 @@ export const userRouter = createTRPCRouter({
             change: 'unlink',
             provider: input.provider,
             request: { ip: ctx.ip, route: ctx.trpcPath },
+            ssoAuthority,
           });
           return unlinked;
         }
@@ -1525,7 +1541,7 @@ export const userRouter = createTRPCRouter({
           message: 'This sign-in method cannot be added to an account.',
         });
       }
-      const binding = await signInMethodChangeBinding(ctx, input.change, input.provider);
+      const { binding } = await signInMethodChangeBinding(ctx, input.change, input.provider);
       if (input.change === 'link') {
         await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
       }

@@ -57,7 +57,10 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
   getAccountLinkingSession,
@@ -78,7 +81,7 @@ import {
   pendingLinkPageUrl,
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
-import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
@@ -1423,6 +1426,7 @@ const baseAuthOptions = {
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
+      let linkSsoAuthority: SsoDomainAuthority | null | undefined;
       let connectSession: OpenAiConnectSessionProof | undefined;
       // Every return below sets the decision that the `finally` records.
       let decision: SignInDecision | null = null;
@@ -1549,11 +1553,16 @@ const baseAuthOptions = {
           // the policy applied, can not add a method SSO forbids.
           const linkTarget = await findUserById(linkingSession.existingUserId);
           auditLinkEmail = linkTarget?.google_user_email ?? null;
-          const linkRefusal: AuthErrorType | null = !linkTarget
-            ? 'LINKING-FAILED'
-            : (await isSignInMethodLinkAllowed(linkTarget, accountInfo.provider))
-              ? null
-              : 'SIGN-IN-METHOD-SSO-REQUIRED';
+          let linkRefusal: AuthErrorType | null = 'LINKING-FAILED';
+          if (linkTarget) {
+            const authorization = await authorizeSignInMethodChange({
+              user: linkTarget,
+              change: 'link',
+              provider: accountInfo.provider,
+            });
+            linkRefusal = authorization.refusal ? 'SIGN-IN-METHOD-SSO-REQUIRED' : null;
+            linkSsoAuthority = authorization.ssoAuthority;
+          }
           if (linkRefusal) {
             if (account.provider === 'openai' && linkingSession.organizationId) {
               return openAiConnectRefusal(linkingSession.organizationId, linkRefusal);
@@ -2115,6 +2124,8 @@ const baseAuthOptions = {
               },
             }
           : undefined;
+        const linkOptions =
+          linkSsoAuthority === undefined ? undefined : { ssoAuthority: linkSsoAuthority };
         let result;
         try {
           result =
@@ -2124,9 +2135,15 @@ const baseAuthOptions = {
                     ? await linkAccountToExistingUser(
                         linkingSession.existingUserId,
                         accountInfo,
-                        linkTxHooks
+                        linkTxHooks,
+                        linkOptions
                       )
-                    : await linkAccountToExistingUser(linkingSession.existingUserId, accountInfo),
+                    : await linkAccountToExistingUser(
+                        linkingSession.existingUserId,
+                        accountInfo,
+                        undefined,
+                        linkOptions
+                      ),
                   v => ({ ...v, isNew: false })
                 )
               : await createOrUpdateUser(

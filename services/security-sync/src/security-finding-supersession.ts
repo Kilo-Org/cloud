@@ -14,13 +14,15 @@ import {
   type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { securitySeveritySchema } from '@kilocode/worker-utils/security-severity';
+
+export { securitySeveritySchema };
 
 export type SecurityFindingSupersessionOwner =
   | { organizationId: string; userId?: never }
   | { userId: string; organizationId?: never };
 
 const securityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored']);
-export const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 
 export const dbTimestampSchema = z
   .union([z.string(), z.date()])

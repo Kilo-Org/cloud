@@ -13,6 +13,10 @@ import {
   meetsSecurityNotificationSeverityMinimum,
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
+import {
+  SECURITY_SEVERITIES,
+  SECURITY_SEVERITY_RANKS,
+} from '@kilocode/worker-utils/security-severity';
 import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH } from '@kilocode/sts-contracts';
@@ -612,13 +616,13 @@ async function materializeSlaNotifications(
           AND ${security_findings.status} = 'open'
           AND ${security_findings.sla_due_at} IS NOT NULL
           AND COALESCE(${security_findings.ignored_reason}, '') NOT LIKE 'superseded:%'
-          AND CASE
-            WHEN ${security_findings.severity} = 'critical' THEN 0
-            WHEN ${security_findings.severity} = 'high' THEN 1
-            WHEN ${security_findings.severity} = 'medium' THEN 2
-            WHEN ${security_findings.severity} = 'low' THEN 3
-            ELSE 4
-          END <= ${minimumSeverityRank}
+          AND CASE ${sql.join(
+            SECURITY_SEVERITIES.map(
+              severity =>
+                sql`WHEN ${security_findings.severity} = ${sql.raw(`'${severity}'`)} THEN ${sql.raw(String(SECURITY_SEVERITY_RANKS[severity]))}`
+            ),
+            sql` `
+          )} ELSE 4 END <= ${minimumSeverityRank}
           AND ${security_findings.sla_due_at} <= (${nowIso}::timestamptz + (${state.policy.sla_notification_warning_days} * interval '1 day'))
           AND (n.id IS NULL OR n.status = 'cancelled')
         ORDER BY

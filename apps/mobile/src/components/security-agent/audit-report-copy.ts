@@ -1,8 +1,11 @@
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
 
+import { type SecuritySeverity, SEVERITY_ORDER } from '@kilocode/app-shared/security-agent';
 import { DISMISSAL_REASON_LABEL_KEYS } from '@/components/security-agent/dismissal-reason-keys';
 import { i18n } from '@/i18n';
+
+export { SEVERITY_ORDER };
 
 // The report keeps only the evidence fields a reader can act on
 // (ACTION_EVIDENCE_FIELDS in the API), so each action is described by the
@@ -37,10 +40,9 @@ const CONFIDENCE_LABEL_KEYS = {
   low: 'securityAgent.sla.low',
 } as const;
 
-export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
-
 // Literal keys, never a template: the catalog check scans the source for the
-// keys a lookup passes on, and a computed key is invisible to it.
+// keys a lookup passes on, and a computed key is invisible to it. Typed against
+// the shared severity union so a new canonical severity cannot lack a label.
 export const SEVERITY_LABEL_KEYS = {
   critical: 'common.critical',
   high: 'securityAgent.sla.high',
@@ -49,7 +51,7 @@ export const SEVERITY_LABEL_KEYS = {
   // A finding whose severity the scanner never reported. The SLA policy has no
   // row for it, so reuse the finding-details word.
   unknown: 'common.unknown',
-} as const;
+} as const satisfies Record<SecuritySeverity | 'unknown', string>;
 
 // The status words the finding surfaces already use for a stored status code,
 // so the audit row and the finding detail name the same state with one word.

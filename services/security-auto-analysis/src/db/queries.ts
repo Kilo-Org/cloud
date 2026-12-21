@@ -17,6 +17,10 @@ import {
   SECURITY_ANALYSIS_OWNER_CAP,
   safeParseSecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  LOWEST_SECURITY_SEVERITY_RANK,
+  getSecuritySeverityRank,
+} from '@kilocode/worker-utils/security-severity';
 
 export type ClaimedQueueRow = {
   id: string;
@@ -416,13 +420,7 @@ export async function ensureManualAnalysisQueueRow(
   params: { finding: SecurityFindingRecord; claimToken: string; jobId: string }
 ): Promise<boolean> {
   const severityRank =
-    params.finding.severity === 'critical'
-      ? 0
-      : params.finding.severity === 'high'
-        ? 1
-        : params.finding.severity === 'medium'
-          ? 2
-          : 3;
+    getSecuritySeverityRank(params.finding.severity) ?? LOWEST_SECURITY_SEVERITY_RANK;
   // Insert a fresh manual-analysis claim, revive a terminal row, let an
   // explicit user retry supersede an unclaimed scheduled retry, or let a
   // re-delivered command take back the pending row its earlier delivery

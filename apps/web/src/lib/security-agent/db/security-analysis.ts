@@ -37,11 +37,16 @@ import {
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
-  SecuritySeverity,
   SecurityReviewOwner,
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
 } from '../core/types';
+import {
+  LOWEST_SECURITY_SEVERITY_RANK,
+  SECURITY_SEVERITIES,
+  SECURITY_SEVERITY_RANKS,
+  getSecuritySeverityThresholdRank,
+} from '@kilocode/app-shared/security-agent';
 import {
   AUTO_ANALYSIS_MAX_ATTEMPTS,
   AUTO_ANALYSIS_OWNER_CAP,
@@ -107,24 +112,12 @@ export type AutoAnalysisFailureCode =
   | 'START_CALL_AMBIGUOUS'
   | 'RUN_LOST';
 
-const severityRankBySeverity = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-} satisfies Record<SecuritySeverity, number>;
-
-function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
-  switch (minSeverity) {
-    case 'critical':
-      return severityRankBySeverity.critical;
-    case 'high':
-      return severityRankBySeverity.high;
-    case 'medium':
-      return severityRankBySeverity.medium;
-    case 'all':
-      return severityRankBySeverity.low;
-  }
+function securityFindingSeverityRankSql() {
+  return sql`CASE ${security_findings.severity} ${sql.raw(
+    SECURITY_SEVERITIES.map(
+      severity => `WHEN '${severity}' THEN ${SECURITY_SEVERITY_RANKS[severity]}`
+    ).join(' ')
+  )} ELSE ${sql.raw(String(LOWEST_SECURITY_SEVERITY_RANK))} END`;
 }
 
 /**
@@ -821,7 +814,8 @@ export async function enqueueBacklogFindings(params: {
   admittedConfigRevision: number;
 }): Promise<number> {
   const ownerConverted = toOwner(params.owner);
-  const maxRank = minSeverityToMaxRank(params.autoAnalysisMinSeverity);
+  const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
+  const severityRankSql = securityFindingSeverityRankSql();
 
   const ownerCondition =
     ownerConverted.type === 'org'
@@ -847,26 +841,14 @@ export async function enqueueBacklogFindings(params: {
       ${security_findings.owned_by_organization_id},
       ${security_findings.owned_by_user_id},
       'queued',
-      CASE ${security_findings.severity}
-        WHEN 'critical' THEN 0
-        WHEN 'high' THEN 1
-        WHEN 'medium' THEN 2
-        WHEN 'low' THEN 3
-        ELSE 3
-      END,
+      ${severityRankSql},
       ${params.admittedConfigRevision},
       now(),
       now()
     FROM ${security_findings}
     WHERE ${ownerCondition}
       AND ${security_findings.status} = 'open'
-      AND CASE ${security_findings.severity}
-            WHEN 'critical' THEN 0
-            WHEN 'high' THEN 1
-            WHEN 'medium' THEN 2
-            WHEN 'low' THEN 3
-            ELSE 3
-          END <= ${maxRank}
+      AND ${severityRankSql} <= ${maxRank}
       AND (
         ${security_findings.analysis_status} IS NULL
         OR ${security_findings.analysis_status} IN ('completed', 'failed')

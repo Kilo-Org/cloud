@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { SEVERITY_ORDER, type DismissReason } from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -111,7 +112,14 @@ type AuditReportControlsAction =
       type: 'clear-filters';
     };
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
+const DISMISSAL_REASON_CODE_LABELS = {
+  fix_started: 'Fix started',
+  no_bandwidth: 'Deferred due to capacity',
+  tolerable_risk: 'Risk accepted',
+  inaccurate: 'Finding is inaccurate',
+  not_used: 'Vulnerable code is not used',
+  superseded: 'Superseded by another finding',
+} satisfies Record<DismissReason | 'superseded', string>;
 const FINDING_SUPERSEDED_ACTION = 'security.finding.superseded';
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
@@ -1600,13 +1608,7 @@ const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
     auto_policy: 'Automatically by policy',
     bulk_existing: 'Automatically for existing findings',
   },
-  reason_code: {
-    not_used: 'Vulnerable code is not used',
-    tolerable_risk: 'Risk accepted',
-    inaccurate: 'Finding is inaccurate',
-    no_bandwidth: 'Deferred due to capacity',
-    superseded: 'Superseded by another finding',
-  },
+  reason_code: DISMISSAL_REASON_CODE_LABELS,
   remediation_status: {
     queued: 'Requested',
     launching: 'Starting',

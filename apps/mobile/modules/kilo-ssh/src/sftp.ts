@@ -1,4 +1,4 @@
-import type { SftpEntry, TransferOptions } from './ReactNativeSsh.types';
+import  { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, SshError } from './errors';
 
@@ -46,6 +46,7 @@ export function removeDirectory(sftpId: string, path: string): Promise<void> {
  * Resolves with the number of bytes written once the file is complete: an
  * interrupted transfer leaves nothing at `localFileUrl`.
  */
+// oxlint-disable-next-line max-params -- the session, the two paths and the transfer options are separate inputs every caller already holds
 export function download(
   sftpId: string,
   remotePath: string,
@@ -62,6 +63,7 @@ export function download(
  * Copies a `file://` URL from the app sandbox to `remotePath`. Resolves with
  * the number of bytes read once the server has the complete file.
  */
+// oxlint-disable-next-line max-params -- the session, the two paths and the transfer options are separate inputs every caller already holds
 export function upload(
   sftpId: string,
   localFileUrl: string,
@@ -83,7 +85,7 @@ async function transfer(
   const signal = options.signal;
   const transferId = `transfer-${(transfers += 1)}`;
   const subscription = options.onProgress ? listen(transferId, options.onProgress) : undefined;
-  const abort = () => ReactNativeSsh.cancelTransfer(transferId);
+  const abort = () =>{  ReactNativeSsh.cancelTransfer(transferId); };
   signal?.addEventListener('abort', abort);
 
   try {

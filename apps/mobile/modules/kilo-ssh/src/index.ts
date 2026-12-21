@@ -1,4 +1,5 @@
 export * from './terminal';
+// oxlint-disable-next-line import/no-default-export -- re-exports the native module as the package default, the Expo module idiom
 export { default } from './ReactNativeSshModule';
 export type { GeneratedKey } from './ReactNativeSsh.types';
 export { SshError, isRetryableError } from './errors';

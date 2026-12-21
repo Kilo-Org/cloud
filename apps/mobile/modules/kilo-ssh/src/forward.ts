@@ -1,4 +1,4 @@
-import type { NativeForwardConfig, NativeForwardStart } from './ReactNativeSsh.types';
+import  { type NativeForwardConfig, type NativeForwardStart } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard } from './errors';
 

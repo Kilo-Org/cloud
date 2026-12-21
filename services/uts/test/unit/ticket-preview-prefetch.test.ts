@@ -409,7 +409,7 @@ describe('ticket and preview-session authority prefetch', () => {
     expect(sqlText).toContain('refresh_grants.expires_at > now()');
     expect(sqlText).toContain('refresh_grants.idle_expires_at > now()');
     expect(sqlText).toContain('refresh_grants.parent_grant_id is null');
-    expect(sqlText).not.toContain('accounts.status');
+    expect(sqlText).toContain('accounts.status =');
   });
 
   it('rejects disallowed scoped ticket targets before queries or transactions', async () => {
@@ -431,9 +431,21 @@ describe('ticket and preview-session authority prefetch', () => {
       orgId: null,
     };
 
-    await expect(
-      ticketStore.issueForScope({ ...base, scope: 'kilo-api:other', clientId: 'other-client' })
-    ).resolves.toEqual({ outcome: 'invalid_target' });
+    const valid = {
+      ...base,
+      scope: 'kilo-api:cloud-agent.sessions.read',
+    };
+    const invalidTargets = [
+      { ...valid, clientId: 'other-client' },
+      { ...valid, audience: 'other-audience' },
+      { ...valid, purpose: 'preview' as const },
+      { ...valid, scope: 'kilo-api:other' },
+    ];
+    for (const target of invalidTargets) {
+      await expect(ticketStore.issueForScope(target)).resolves.toEqual({
+        outcome: 'invalid_target',
+      });
+    }
 
     expect(queries).toHaveLength(0);
     expect(txCalls()).toBe(0);

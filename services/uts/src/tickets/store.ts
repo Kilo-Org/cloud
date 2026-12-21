@@ -1,5 +1,5 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
@@ -15,7 +15,8 @@ import {
   ssoAuthorityForConnection,
   type AuthorityPorts,
 } from '../sso-authority/ports';
-import { issueGrantTicket, issueScopedGrantTicket, scopedTicketTargetAllowed } from './issue';
+import { issueGrantTicket, issueScopedGrantTicket } from './issue';
+import { refreshGrantLiveness, scopedTicketTargetAllowed, ticketEligibility } from './predicates';
 import { redeemTicket } from './redeem';
 
 /** One-time tickets and their audit rows are committed in the same transaction. */
@@ -108,12 +109,7 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
       and(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
         eq(refreshGrants.id, input.grantId),
-        eq(refreshGrants.clientId, input.clientId),
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`),
-        isNull(refreshGrants.parentGrantId)
+        refreshGrantLiveness(input.clientId)
       )
     );
   return row ?? null;
@@ -164,13 +160,9 @@ export function identityStoreTickets(
     async redeem(environment, ticketHash, audience, purpose, resource) {
       const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
       if (target === null) return { outcome: 'unknown' };
-      if (target.status !== 'consumed' && !target.unexpired) return { outcome: 'unknown' };
-      const needsAuthority =
-        target.status !== 'consumed' &&
-        target.unexpired &&
-        target.audience === audience &&
-        target.purpose === purpose &&
-        target.resource === resource;
+      const eligibility = ticketEligibility(target, { audience, purpose, resource });
+      if (eligibility.outcome === 'expired') return { outcome: 'unknown' };
+      const needsAuthority = eligibility.outcome === 'eligible';
       let authority: Awaited<ReturnType<typeof resolveOrgAuthorityOrNull>> = null;
       let sessionSso: Awaited<ReturnType<typeof ssoAuthorityForConnection>> | null = null;
       if (needsAuthority) {

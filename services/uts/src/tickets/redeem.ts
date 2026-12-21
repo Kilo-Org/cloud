@@ -18,6 +18,7 @@ import {
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { refreshGrantLiveness, ticketEligibility } from './predicates';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
@@ -35,6 +36,7 @@ async function liveSourceExpiry(
   if (ticket.orgId !== null) authorityForBoundRow(ticket.orgId, authority);
   await lockSelectedOrgAuthority(tx, ticket.accountId, authority);
   if (ticket.grantId !== null) {
+    if (ticket.clientId === null) return null;
     const [live] = await tx
       .select({
         connection: refreshGrants.selectedSsoConnection,
@@ -45,16 +47,7 @@ async function liveSourceExpiry(
       .from(refreshGrants)
       .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
       .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-      .where(
-        and(
-          eq(refreshGrants.id, ticket.grantId),
-          eq(refreshGrants.status, 'active'),
-          gt(refreshGrants.expiresAt, sql`now()`),
-          gt(refreshGrants.idleExpiresAt, sql`now()`),
-          eq(deviceSessions.status, 'active'),
-          eq(accounts.status, 'active')
-        )
-      );
+      .where(and(eq(refreshGrants.id, ticket.grantId), refreshGrantLiveness(ticket.clientId)));
     return live &&
       selectedOrgAuthorityIsCurrent(authority, live) &&
       originalConnectionLive(sessionSso, {
@@ -145,7 +138,8 @@ export async function redeemTicket(
       },
     });
   }
-  if (ticket.status === 'consumed') {
+  const eligibility = ticketEligibility({ ...ticket, unexpired }, { audience, purpose, resource });
+  if (eligibility.outcome === 'consumed') {
     const [updated] = await tx
       .update(tickets)
       .set({ deniedAuditedAt: sql`now()` })
@@ -159,16 +153,8 @@ export async function redeemTicket(
     if (updated) await audit('reused', 'ticket used before');
     return { outcome: 'unknown' };
   }
-  if (!unexpired) return { outcome: 'unknown' };
-  const mismatch =
-    ticket.audience !== audience
-      ? 'audience mismatch'
-      : ticket.purpose !== purpose
-        ? 'purpose mismatch'
-        : ticket.resource !== resource
-          ? 'resource mismatch'
-          : null;
-  if (mismatch !== null) {
+  if (eligibility.outcome === 'expired') return { outcome: 'unknown' };
+  if (eligibility.outcome === 'mismatch') {
     const [updated] = await tx
       .update(tickets)
       .set({ deniedAuditedAt: sql`now()` })
@@ -182,7 +168,7 @@ export async function redeemTicket(
         )
       )
       .returning({ status: tickets.status });
-    if (updated) await audit('denied', mismatch);
+    if (updated) await audit('denied', eligibility.detail);
     return { outcome: 'unknown' };
   }
   const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority, sessionSso);

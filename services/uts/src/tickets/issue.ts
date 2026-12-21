@@ -1,5 +1,5 @@
 import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import { byteaParameter } from '../bff/session-queries';
@@ -14,6 +14,7 @@ import {
   orgAuthorityRole,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { refreshGrantLiveness, scopedTicketTargetAllowed } from './predicates';
 import type {
   IssueTicketInput,
   IssueScopeTicketInput,
@@ -25,15 +26,6 @@ const issued = z.object({ expires_at: z.string() });
 
 /** The one ticket lifetime in SQL. */
 export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
-
-/** The only client/audience/purpose/scope tuple a scoped ticket may target. */
-export const scopedTicketTargetAllowed = (
-  input: Pick<IssueScopeTicketInput, 'clientId' | 'audience' | 'purpose' | 'scope'>
-): boolean =>
-  input.clientId === 'kilo-mobile' &&
-  input.audience === 'cloud-agent-stream' &&
-  input.purpose === 'stream' &&
-  input.scope === 'kilo-api:cloud-agent.sessions.read';
 
 export function issueGrantTicket(
   tx: UtsDb,
@@ -88,13 +80,7 @@ async function issue(
       and(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
         eq(refreshGrants.id, input.grantId),
-        eq(refreshGrants.clientId, input.clientId),
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`),
-        isNull(refreshGrants.parentGrantId)
+        refreshGrantLiveness(input.clientId)
       )
     );
   if (!row) return { outcome: 'invalid_grant' };

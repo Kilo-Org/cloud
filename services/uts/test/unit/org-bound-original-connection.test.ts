@@ -18,10 +18,11 @@ import {
   type IssueCodeInput,
   type ThirdPartyRefreshInput,
 } from '../../src/grants/store';
+import type * as GrantsLimits from '../../src/grants/limits';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 
 vi.mock('../../src/grants/limits', async importOriginal => ({
-  ...(await importOriginal<typeof import('../../src/grants/limits')>()),
+  ...(await importOriginal<typeof GrantsLimits>()),
   codeIssuanceAllowed: vi.fn(async () => true),
   grantIssuanceAllowed: vi.fn(async () => true),
 }));

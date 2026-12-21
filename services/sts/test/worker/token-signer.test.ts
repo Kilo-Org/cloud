@@ -552,16 +552,9 @@ describe('service-token key set route', () => {
 
   it('mints cnf.jkt sender-constrained STS service tokens when dpopJkt is supplied', async () => {
     const jkt = 'A'.repeat(43);
-    const result = await signer().mint({
-      environment: config.environment,
-      workload: 'web',
-      identity: 'worker-binding',
-      attestationExp: null,
-      request: {
-        tokens: [{ audience: 'kilo-gateway', scope: 'kilo-gateway:inference' }],
-        dpopJkt: jkt,
-      },
-    });
+    const result = await signer().mint(
+      signRequest({ request: { tokens: entries(1), dpopJkt: jkt } })
+    );
     expect(result.status).toBe('signed');
     if (result.status !== 'signed') return;
     const [, payloadB64] = result.tokens[0].token.split('.');

@@ -384,17 +384,17 @@ describe('POST /par', () => {
     const deps = parDeps(grants.access);
     const network = { 'CF-Connecting-IP': '198.51.100.23' };
     const pushFrom = async (ip: string) => {
-      const response = await call(
-        formRequest('/par', cliPush, { 'CF-Connecting-IP': ip }),
-        deps
-      );
+      const response = await call(formRequest('/par', cliPush, { 'CF-Connecting-IP': ip }), deps);
       expect(response.status).toBe(201);
       const body = (await response.json()) as { request_uri: string };
       return body.request_uri;
     };
     const resolve = async () =>
       await call(
-        authorizeWith({ client_id: 'kilo-cli', request_uri: await pushFrom('198.51.100.90') }, network),
+        authorizeWith(
+          { client_id: 'kilo-cli', request_uri: await pushFrom('198.51.100.90') },
+          network
+        ),
         deps
       );
     for (let index = 0; index < 60; index += 1) expect((await resolve()).status).toBe(302);
@@ -453,7 +453,10 @@ describe('POST /par', () => {
     // Opaque POST /par works even with no seal key configured.
     const noSealDeps = parDeps(grants.access, {}, null);
     const opaqueUri = await push(noSealDeps);
-    expect((await call(authorizeWith({ client_id: 'kilo-cli', request_uri: opaqueUri }), noSealDeps)).status).toBe(302);
+    expect(
+      (await call(authorizeWith({ client_id: 'kilo-cli', request_uri: opaqueUri }), noSealDeps))
+        .status
+    ).toBe(302);
 
     // Legacy sealed request_uri still resolves cleanly when sealKey is available and answers 503 if unavailable.
     const legacyUri = await sealPushedRequest(

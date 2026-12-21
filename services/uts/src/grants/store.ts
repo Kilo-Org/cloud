@@ -327,7 +327,10 @@ export type GrantStore = {
    */
   consumeJti(use: JtiUse): Promise<boolean>;
   storePushedRequest(input: StorePushedRequestInput): Promise<boolean>;
-  consumePushedRequest(input: { requestHash: Uint8Array; clientId: string }): Promise<string | null>;
+  consumePushedRequest(input: {
+    requestHash: Uint8Array;
+    clientId: string;
+  }): Promise<string | null>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */

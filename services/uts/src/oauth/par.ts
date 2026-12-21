@@ -107,7 +107,9 @@ export async function handlePushedAuthorization(
     const firstParty =
       rawClientId.status === 'present' ? firstPartyClient(rawClientId.value) : null;
     if (authenticatedWeb || firstParty === null || firstParty.kind === 'confidential_web') {
-      return invalidDpopProof('DPoP header on /par is only supported for first-party public clients');
+      return invalidDpopProof(
+        'DPoP header on /par is only supported for first-party public clients'
+      );
     }
     const nowSeconds = Math.floor(Date.now() / 1000);
     const nonceState =
@@ -157,9 +159,14 @@ export async function handlePushedAuthorization(
     if (!authenticatedWeb) {
       const retryAfter = pushedRequestWriteRetryAfter(requestNetwork(request).clientIp, nowMs);
       if (retryAfter !== null) {
-        return oauthError('temporarily_unavailable', 429, 'too many pushed requests from this network', {
-          'Retry-After': String(retryAfter),
-        });
+        return oauthError(
+          'temporarily_unavailable',
+          429,
+          'too many pushed requests from this network',
+          {
+            'Retry-After': String(retryAfter),
+          }
+        );
       }
       const attestationRefused = await clientAttestationRefusal(
         request,

@@ -77,9 +77,7 @@ export class UtsKeySetDO extends DurableObject<Env> {
           ctx.storage.get(HELD_FEED_KEYS_KEY),
         ]);
         const storedSigners =
-          slotMap.size > 0
-            ? slotKeys.map(key => slotMap.get(key) ?? null)
-            : legacySigners;
+          slotMap.size > 0 ? slotKeys.map(key => slotMap.get(key) ?? null) : legacySigners;
         // Each kind loads and baselines independently, at its persisted keys' earliest read
         // time, never now, so this instance does not rewrite identical unchanged records; a
         // read that refreshes a read time still stores. One kind's invalid or absent blob

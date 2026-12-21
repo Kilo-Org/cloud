@@ -1,8 +1,4 @@
-import {
-  isKiloPassSubscriptionEndedStatus,
-  KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
-  KILO_PASS_TITLE,
-} from '@kilocode/app-shared/commerce';
+import { isKiloPassSubscriptionEndedStatus, KILO_PASS_TITLE } from '@kilocode/app-shared/commerce';
 
 import { i18n } from '@/i18n';
 import { formatDate, formatPrefixedMoney } from '@/lib/format';
@@ -34,12 +30,6 @@ export type KiloPassSubscription = {
     projectedAmountUsd: number | null;
   } | null;
 };
-
-/**
- * Provider statuses a pass can no longer bill from, derived from the shared
- * canonical ended-status list.
- */
-export const ENDED_STATUSES: ReadonlySet<string> = new Set(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES);
 
 /** The plan's tier name, keyed by the tier the server stores. */
 const TIER_LABEL_KEYS = {

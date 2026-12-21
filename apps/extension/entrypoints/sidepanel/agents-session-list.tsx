@@ -5,10 +5,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
-import {
-  CLOUD_AGENT_CONNECTION_ID,
-  type ActiveSessionListRow,
-} from '@kilocode/cloud-agent-sdk/active-session-wire';
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/cloud-agent-sdk/schemas';
+import type { ActiveSessionListRow } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   AlertTriangle,
   Bot,

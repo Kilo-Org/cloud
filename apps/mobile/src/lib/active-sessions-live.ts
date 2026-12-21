@@ -25,15 +25,13 @@
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
   type ActiveSessionData,
-  CLOUD_AGENT_CONNECTION_ID,
-  isAttentionSessionStatus,
-  resolveActiveSessionStatus,
-} from '@kilocode/cloud-agent-sdk/active-session-wire';
-import {
   type CliConnectionData,
   cliConnectionDataSchema,
+  CLOUD_AGENT_CONNECTION_ID,
   type HeartbeatData,
   heartbeatDataSchema,
+  isAttentionSessionStatus,
+  resolveActiveSessionStatus,
   sessionRowEventPayloadSchema,
   type SessionsListData,
   sessionsListDataSchema,
@@ -44,7 +42,7 @@ import {
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
-export { CLOUD_AGENT_CONNECTION_ID, isAttentionSessionStatus };
+export { CLOUD_AGENT_CONNECTION_ID };
 
 /**
  * Tray list input: the org context plus the cloud-merge opt-in. The live-sync

@@ -5,12 +5,12 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { type ActiveSessionListRow } from '@kilocode/cloud-agent-sdk/active-session-wire';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
   sessionEventPayloadSchema,
   sessionsListDataSchema,
+  type ActiveSessionListRow,
   type SessionEventPayload,
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';

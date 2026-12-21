@@ -1,6 +1,5 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import type { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
@@ -30,11 +29,13 @@ import {
 } from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
-import { sessionAssociatedPr } from '@/lib/session-associated-pr';
+import {
+  formatAssociatedPr,
+  sessionAssociatedPr,
+  type AssociatedPr,
+} from '@/lib/session-associated-pr';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
-import { formatAssociatedPr } from '@/lib/session-associated-pr';
-import type { associatedPrSchema } from '@/lib/session-associated-pr';
 import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { hostedSummariesConfigured } from '@/lib/cloud-agent/session-sync-summaries';
 import {
@@ -47,7 +48,7 @@ import {
   CLOUD_AGENT_CONNECTION_ID,
   resolveActiveSessionStatus,
   type ActiveSessionListRow,
-} from '@kilocode/cloud-agent-sdk/active-session-wire';
+} from '@kilocode/cloud-agent-sdk/schemas';
 
 export {
   activeSessionListRowSchema as activeSessionSchema,
@@ -157,7 +158,7 @@ type CloudCandidateRow = EnrichmentRow & {
  * Returns `null` when there is no cache PR and no stored session link, so
  * callers can omit the key entirely instead of emitting `associatedPr: null`.
  */
-function associatedPrFromRow(row: EnrichmentRow): z.infer<typeof associatedPrSchema> | null {
+function associatedPrFromRow(row: EnrichmentRow): AssociatedPr | null {
   return formatAssociatedPr(
     {
       platform: row.session_pr_platform,

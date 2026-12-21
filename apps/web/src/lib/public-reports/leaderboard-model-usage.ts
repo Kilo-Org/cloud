@@ -58,8 +58,10 @@ export const leaderboardModelUsageReport: PublicReport<ModelUsage[]> = {
   loader: createPublicReportLoader({
     load: async () => {
       const { modelUsageRows } = await loadLeaderboardWindowUsage();
-      // An empty window means no day in it is complete yet; failing keeps the
-      // last good report in the in-process cache instead of caching nothing.
+      // `loadLeaderboardWindowUsage` already throws when the window has no built
+      // days at all, so an empty modelUsageRows slice means built days exist but
+      // no public-model rows in them have input tokens. Failing keeps the last
+      // good report in the in-process cache instead of caching an empty one.
       if (modelUsageRows.length === 0) {
         throw new Error('usage_daily has no built days in the leaderboard window');
       }

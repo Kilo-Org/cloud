@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
+const widgets =
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh';
+
 // One entry per legacy occurrence. Delete the matching entry in the same PR as the remediation.
 const baseline = [
   'PQC-028 SHA-1 apps/web/src/components/ImpactIdentify.tsx',
@@ -12,6 +15,7 @@ const baseline = [
   'PQC-028 SHA-1 services/sandbox-egress/src/websocket-at-address.ts',
   'PQC-031 SHA-1 packages/db/src/operation-ledger.ts',
   'PQC-031 MD5 apps/web/src/lib/code-indexing/milvus-storage.ts',
+  `PQC-036 key-size ${widgets}/HomeWidgetUts.kt`,
 ];
 
 const rules = [

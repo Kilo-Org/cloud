@@ -12,10 +12,12 @@
  */
 import 'server-only';
 
-import type {
-  ProviderReviewCapabilities,
-  ProviderReviewInlineAnchor,
-  ProviderReviewInlineComment,
+import {
+  GITLAB_REVIEW_CAPABILITIES,
+  type ProviderReviewCapabilities,
+  type ProviderReviewEvent,
+  type ProviderReviewInlineAnchor,
+  type ProviderReviewInlineComment,
 } from '@kilocode/app-shared/provider-review';
 import {
   createMRNote,
@@ -74,20 +76,11 @@ export const GITLAB_AUTO_MERGE_NO_PIPELINE_REASON =
   'GitLab arms auto-merge only while a pipeline is running. This merge request has no running pipeline. Start a pipeline, then try again.';
 
 /**
- * The GitLab capability list for review surfaces. It excludes
- * `request_changes` from `reviewEvents` (the provider has no such event);
- * the app-shared GITLAB_REVIEW_CAPABILITIES constant still lists it, so the
- * s4 router must surface this list for GitLab, not the generic one.
+ * The GitLab capability list for review surfaces. The shared constant already
+ * excludes `request_changes` from `reviewEvents` (the provider has no such
+ * event), so this route and the mobile fixture stay aligned with it.
  */
-export const GITLAB_MR_REVIEW_CAPABILITIES: ProviderReviewCapabilities = {
-  canComment: { supported: true, reason: '' },
-  reviewEvents: ['approve', 'comment'],
-  canResolveThreads: { supported: true, reason: '' },
-  canMerge: { supported: true, reason: '' },
-  autoMerge: { supported: true, reason: '' },
-  reactions: { supported: true, reason: '' },
-  reviewStatus: { supported: true, reason: '' },
-};
+export const GITLAB_MR_REVIEW_CAPABILITIES: ProviderReviewCapabilities = GITLAB_REVIEW_CAPABILITIES;
 
 /**
  * Pipeline states that can still succeed. Any other state (no pipeline, a
@@ -296,7 +289,7 @@ export async function replyToDiscussion(
  */
 export async function submitReview(
   target: GitLabMrTarget & {
-    event: 'approve' | 'comment' | 'request_changes';
+    event: ProviderReviewEvent;
     body?: string;
     comments?: ProviderReviewInlineComment[];
   } & GitLabMutationInput

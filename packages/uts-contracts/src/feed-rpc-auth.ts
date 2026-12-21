@@ -76,13 +76,13 @@ const CACHE_DIGEST_PREFIX = 'uts-feed-rpc-cache-v1\n';
 // Store only completed imports: a rejection cannot poison the cache or cross a request boundary.
 const importedKeys = new Map<string, CryptoKey>();
 
-/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-256 key. */
+/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-384 key. */
 export async function importFeedRpcKey(key: string): Promise<CryptoKey> {
   const parsedKey = FeedRpcKeySchema.parse(key);
   return crypto.subtle.importKey(
     'raw',
     encoder.encode(parsedKey),
-    { name: 'HMAC', hash: 'SHA-256' },
+    { name: 'HMAC', hash: 'SHA-384' },
     false,
     ['sign']
   );
@@ -144,7 +144,7 @@ export async function mintFeedRpcProofWithKey(
   target: FeedRpcTarget,
   nowMs = Date.now()
 ): Promise<string> {
-  return mintWithKey('v1', key, target, nowMs);
+  return mintWithKey('v2', key, target, nowMs);
 }
 
 async function mintWithKey(
@@ -162,8 +162,8 @@ async function mintWithKey(
 }
 
 /** Mints a proof for a single RPC target in the current time bucket. */
-// Keep production writers on v1 until all rollback targets accept both versions.
-export const mintFeedRpcProof = mint.bind(null, 'v1');
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintFeedRpcProof = mint.bind(null, 'v2');
 export const mintFeedRpcProofV2 = mint.bind(null, 'v2');
 
 async function mint(

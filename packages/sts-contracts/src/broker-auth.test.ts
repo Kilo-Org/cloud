@@ -58,12 +58,12 @@ describe('broker caller proof', () => {
     }
   });
 
-  it('matches the known-answer canonical message', async () => {
+  it('matches the known-answer canonical v2 HMAC-SHA-384 message', async () => {
     const proof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
       new TextEncoder().encode(KEY),
-      { name: 'HMAC', hash: 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     );
@@ -71,10 +71,10 @@ describe('broker caller proof', () => {
       await crypto.subtle.sign(
         'HMAC',
         cryptoKey,
-        new TextEncoder().encode('v1\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
+        new TextEncoder().encode('v2\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
       )
     );
-    expect(proof).toBe(toBase64url(expected));
+    expect(proof).toBe(`v2.${toBase64url(expected)}`);
     expect(BrokerCallerProofSchema.safeParse(proof).success).toBe(true);
   });
 

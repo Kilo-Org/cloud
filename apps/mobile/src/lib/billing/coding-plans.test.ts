@@ -162,6 +162,74 @@ describe('partitionCodingPlanSubscriptions', () => {
       'sub-past-due',
     ]);
   });
+
+  it('orders live plans by status rank before billing date and id', () => {
+    const active = subscription({
+      id: 'sub-a',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+    const cancelling = subscription({
+      id: 'sub-cancelling',
+      cancelAtPeriodEnd: true,
+      currentPeriodEnd: '2026-02-15T00:00:00.000Z',
+    });
+    const pastDue = subscription({
+      id: 'sub-past-due',
+      status: 'past_due',
+      paymentGraceExpiresAt: '2026-03-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([active, cancelling, pastDue]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-past-due', 'sub-cancelling', 'sub-a']);
+  });
+
+  it('orders live plans sharing a status by billing date ascending before id', () => {
+    const later = subscription({
+      id: 'sub-a-date',
+      creditRenewalAt: '2026-02-10T00:00:00.000Z',
+    });
+    const earlier = subscription({
+      id: 'sub-z-date',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([later, earlier]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-z-date', 'sub-a-date']);
+  });
+
+  it('tie-breaks live plans sharing status and billing date by id ascending', () => {
+    const second = subscription({
+      id: 'sub-b',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+    const first = subscription({
+      id: 'sub-a',
+      creditRenewalAt: '2026-02-01T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([second, first]);
+
+    expect(groups.live.map(item => item.id)).toEqual(['sub-a', 'sub-b']);
+  });
+
+  it('tie-breaks ended plans sharing a billing date by id ascending', () => {
+    const second = subscription({
+      id: 'sub-ended-b',
+      status: 'canceled',
+      canceledAt: '2026-01-05T00:00:00.000Z',
+    });
+    const first = subscription({
+      id: 'sub-ended-a',
+      status: 'canceled',
+      canceledAt: '2026-01-05T00:00:00.000Z',
+    });
+
+    const groups = partitionCodingPlanSubscriptions([second, first]);
+
+    expect(groups.ended.map(item => item.id)).toEqual(['sub-ended-a', 'sub-ended-b']);
+  });
 });
 
 describe('deriveCodingPlansListState', () => {

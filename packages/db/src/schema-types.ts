@@ -3359,7 +3359,12 @@ export const EnkryptSyncCountsSchema = z.object({
 });
 
 export type EnkryptSyncCounts = z.infer<typeof EnkryptSyncCountsSchema>;
-
+/** Completed counters must match at least one benchmark and reconcile across all fetched ones. */
+export const areEnkryptSyncCountsConsistent = (counts: EnkryptSyncCounts): boolean =>
+  counts.matchedCount > 0 &&
+  counts.updatedCount <= counts.matchedCount &&
+  counts.fetchedCount ===
+    counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount;
 export const EnkryptFailureCategorySchema = z.enum([
   'configuration',
   'authentication',
@@ -3375,6 +3380,24 @@ export const EnkryptFailureCategorySchema = z.enum([
 ]);
 
 export type EnkryptFailureCategory = z.infer<typeof EnkryptFailureCategorySchema>;
+export const ENKRYPT_SYNC_OUTCOMES = ['running', 'succeeded', 'failed'] as const;
+export type EnkryptSyncOutcome = (typeof ENKRYPT_SYNC_OUTCOMES)[number];
+const EnkryptSyncTimestampSchema = z
+  .string()
+  .refine(value => Number.isFinite(Date.parse(value)))
+  .transform(value => new Date(value).toISOString())
+  .nullable();
+/** Persisted `enkrypt_sync_state` snapshot read by the sync health monitor. */
+export const EnkryptSyncStateSnapshotSchema = z.object({
+  last_attempt_at: EnkryptSyncTimestampSchema,
+  last_completed_at: EnkryptSyncTimestampSchema,
+  last_success_at: EnkryptSyncTimestampSchema,
+  last_outcome: z.enum(ENKRYPT_SYNC_OUTCOMES).nullable(),
+  last_failure_category: EnkryptFailureCategorySchema.nullable(),
+  last_counts: EnkryptSyncCountsSchema.nullable(),
+  last_success_counts: EnkryptSyncCountsSchema.nullable(),
+  baseline_matched_count: z.number().int().nonnegative().nullable(),
+});
 
 export const OpenCodePromptSchema = z.enum([
   'codex',

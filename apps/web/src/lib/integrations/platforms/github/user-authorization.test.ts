@@ -129,7 +129,9 @@ describe('GitHub user authorization', () => {
   it('stores access and refresh tokens as owner-scoped keyed envelopes', async () => {
     const user = await insertTestUser();
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
-    mockGetAuthenticated.mockResolvedValue({ data: { id: 101, login: 'octocat' } });
+    mockGetAuthenticated.mockResolvedValue({
+      data: { id: 101, login: 'octocat', site_admin: false },
+    });
 
     await expect(
       exchangeAndStoreGitHubUserAuthorization({
@@ -160,10 +162,46 @@ describe('GitHub user authorization', () => {
       .select()
       .from(user_github_app_tokens)
       .where(eq(user_github_app_tokens.kilo_user_id, user.id));
+    expect(authorization?.github_user_id).toBe('101');
+    expect(authorization?.github_login).toBe('octocat');
     expect(authorization?.access_token_encrypted).toBe(`envelope:new-access-token:${accessAad}`);
     expect(authorization?.refresh_token_encrypted).toBe(`envelope:new-refresh-token:${refreshAad}`);
     expect(mockGetAuthenticated).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { id: 0, login: 'octocat' },
+    { id: -1, login: 'octocat' },
+    { id: 1.5, login: 'octocat' },
+    { id: Number.MAX_SAFE_INTEGER + 1, login: 'octocat' },
+    { id: '101', login: 'octocat' },
+    { id: 101, login: '' },
+    { id: 101, login: 'x'.repeat(101) },
+  ])(
+    'rejects an invalid authenticated GitHub user identity %p without storing credentials',
+    async data => {
+      const user = await insertTestUser();
+      jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
+      mockGetAuthenticated.mockResolvedValueOnce({ data });
+
+      await expect(
+        exchangeAndStoreGitHubUserAuthorization({
+          kiloUserId: user.id,
+          code: 'authorization-code',
+          codeVerifier: 'code-verifier',
+          expected: await getGitHubUserAuthorizationStatus(user.id),
+        })
+      ).rejects.toThrow('GitHub user authorization returned invalid user identity');
+
+      expect(mockEncryptKeyedEnvelope).not.toHaveBeenCalled();
+      await expect(
+        db
+          .select()
+          .from(user_github_app_tokens)
+          .where(eq(user_github_app_tokens.kilo_user_id, user.id))
+      ).resolves.toHaveLength(0);
+    }
+  );
 
   it('does not store a callback grant when token encryption configuration is missing', async () => {
     const user = await insertTestUser();

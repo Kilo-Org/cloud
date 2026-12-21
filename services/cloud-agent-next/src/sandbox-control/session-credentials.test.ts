@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE } from '@kilocode/worker-utils/github-authorization';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import {
@@ -614,7 +615,11 @@ describe('hosted multi-repository grants', () => {
     }
   });
 
-  it.each(['access_denied', 'repository_unavailable'] as const)(
+  it.each([
+    'access_denied',
+    'repository_unavailable',
+    GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  ] as const)(
     'preserves the hosted authorization failure reason %s in diagnostics',
     async reason => {
       const { input, resolve } = hostedPreparation();

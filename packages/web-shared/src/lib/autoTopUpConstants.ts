@@ -47,3 +47,10 @@ export const AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS = 60 * 60 * 2; // 2 hours
 export const AUTO_TOP_UP_IN_FLIGHT_WINDOW_SECONDS = 15 * 60; // 15 minutes
 
 export const SYSTEM_AUTO_TOP_UP_USER_ID = 'system-auto-topup';
+
+// Canonical Stripe metadata `type` tags for auto top-up and top-up checkout flows.
+export const STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE = 'stripe-checkout-topup';
+export const AUTO_TOP_UP_SETUP_METADATA_TYPE = 'auto-topup-setup';
+export const ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE = 'org-auto-topup-setup';
+export const AUTO_TOP_UP_METADATA_TYPE = 'auto-topup';
+export const ORG_AUTO_TOP_UP_METADATA_TYPE = 'org-auto-topup';

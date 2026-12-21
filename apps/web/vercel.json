@@ -107,6 +107,11 @@
       "path": "/api/cron/cleanup-mcp-connect-events",
       "requestMethod": "GET"
     },
+    "cleanup-bot-requests": {
+      "schedule": "50 3 * * *",
+      "path": "/api/cron/cleanup-bot-requests",
+      "requestMethod": "GET"
+    },
     "prune-sign-in-contexts": {
       "schedule": "25 * * * *",
       "path": "/api/cron/prune-sign-in-contexts",

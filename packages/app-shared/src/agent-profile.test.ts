@@ -8,12 +8,12 @@ import {
   MAX_AGENT_SLUG_LENGTH,
   MAX_SKILL_COMPANION_FILES,
   MAX_SKILL_MARKDOWN_LENGTH,
-  parseSkillFrontmatter,
-  SKILL_NAME_PATTERN,
   mergePermissions,
+  parseSkillFrontmatter,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  SKILL_NAME_PATTERN,
   type PermissionTool,
 } from './agent-profile';
 

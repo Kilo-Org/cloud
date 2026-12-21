@@ -16,7 +16,6 @@ import {
 import { foldForSearch } from '@/i18n/fold-for-search';
 
 export { parseSkillFrontmatter };
-export type SkillFrontmatter = ReturnType<typeof parseSkillFrontmatter>;
 
 /** Server bound: `agent-profiles-router.ts`'s `name: z.string().min(1).max(100)`. */
 export const PROFILE_NAME_MAX_LENGTH = 100;

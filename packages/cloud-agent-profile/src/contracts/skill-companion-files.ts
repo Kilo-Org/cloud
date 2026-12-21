@@ -1,7 +1,5 @@
 import { SKILL_FILE_PATH_PATTERN } from '@kilocode/app-shared/agent-profile';
 
-export { SKILL_FILE_PATH_PATTERN };
-
 /** Limits and wording for one caller's companion-file rules. */
 export type SkillCompanionFileSpec = {
   maxFiles: number;

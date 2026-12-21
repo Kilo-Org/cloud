@@ -1,5 +1,5 @@
 import { jsonResponse } from '../responses';
-import { type Window, windowRetryAfter } from '../windows';
+import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../windows';
 import { anonymousWriter } from './network';
 
 /**
@@ -125,9 +125,14 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_step_up_page: 'passkey_step_up_page',
 };
 
-/** The token-exchange refusal window of one writer; a null address shares the `unknown` bucket. */
-function tokenExchangeWindowKey(address: string | null): string {
-  return `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
+/** One writer's window key; a null address shares the `unknown` bucket. */
+function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite): string {
+  const allowance = WINDOW_OF[action];
+  const writer =
+    action === 'client_metadata_fetch' && address !== null && !address.includes(':')
+      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
+      : (anonymousWriter(address) ?? 'unknown');
+  return `${allowance}:${writer}`;
 }
 
 /** One writer's reserved slot, bound to the exact window object it was charged to. */
@@ -156,7 +161,7 @@ export function reserveTokenExchangeRefusal(
 ): TokenExchangeReservation {
   const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
   if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
-  const key = tokenExchangeWindowKey(address);
+  const key = anonymousWriteWindowKey(address, 'token_exchange');
   const window = windows.get(key);
   // The synchronous charge above just created or incremented this window, so it stands.
   if (window === undefined) throw new Error('token-exchange window missing after reservation');
@@ -182,11 +187,8 @@ export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalRes
  * a minute per writer refuses the next exchange before any grant statement runs.
  */
 export function tokenExchangeRetryAfter(address: string | null, now = Date.now()): number | null {
-  const key = tokenExchangeWindowKey(address);
-  const current = windows.get(key);
-  if (current === undefined || now - current.startedAt >= 60_000) return null;
-  if (current.count < ALLOWANCES.token_exchange) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + 60_000 - now) / 1000)));
+  const key = anonymousWriteWindowKey(address, 'token_exchange');
+  return peekWindowRetryAfter(windows, ALLOWANCES.token_exchange, key, now);
 }
 
 /**
@@ -200,11 +202,7 @@ export function anonymousWriteRetryAfter(
   now = Date.now()
 ): number | null {
   const allowance = WINDOW_OF[action];
-  const writer =
-    action === 'client_metadata_fetch' && address !== null && !address.includes(':')
-      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
-      : (anonymousWriter(address) ?? 'unknown');
-  const key = `${allowance}:${writer}`;
+  const key = anonymousWriteWindowKey(address, action);
   const retryAfter = windowRetryAfter(windows, ALLOWANCES[allowance], key, now);
   if (retryAfter === null) return null;
   console.log(

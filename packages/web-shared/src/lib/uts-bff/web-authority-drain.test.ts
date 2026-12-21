@@ -1,10 +1,32 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { UTS_AUTHORITY_SCOPE } from '@kilocode/uts-contracts';
-import { createWebAuthoritySender } from './web-authority-drain';
+import {
+  createWebAuthoritySender,
+  RETIRED_WEB_AUTHORITY_ALIASES,
+  retiredWebAuthorityRow,
+} from './web-authority-drain';
 import { credentialResetAuthorityEvent, workosRelinkAuthorityEvent } from './web-authority-outbox';
 
 const issuer = 'http://127.0.0.1:8800';
+
+describe('the retired web-authority predicate', () => {
+  it('accepts the leased reclaim alias alongside the claim aliases', () => {
+    expect(RETIRED_WEB_AUTHORITY_ALIASES).toEqual(['leased', 'q', 'previous', 'retired', 'w']);
+  });
+
+  it.each(RETIRED_WEB_AUTHORITY_ALIASES)(
+    'qualifies both the stream and kind filters with the %s alias',
+    alias => {
+      const { params, sql: statement } = new PgDialect().sqlToQuery(retiredWebAuthorityRow(alias));
+      expect(statement).toBe(
+        `("${alias}".stream = 'organization' OR "${alias}".kind IN ('membership', 'sso-organization'))`
+      );
+      expect(params).toEqual([]);
+    }
+  );
+});
 
 describe('the credential-reset sender', () => {
   afterEach(() => {

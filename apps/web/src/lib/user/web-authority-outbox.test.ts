@@ -914,7 +914,7 @@ describe('Web lifecycle authority outbox', () => {
       operation_id: randomUUID(),
       subject,
     }));
-    const urgentOperations = new Set(otherUrgentRows.map(row => row.operation_id));
+    const urgentOperations = new Set<string>(otherUrgentRows.map(row => row.operation_id));
     await db.insert(uts_web_authority_versions).values(
       [heavy, ...otherUrgents, ...backlog].map(subject => ({
         stream: 'user',

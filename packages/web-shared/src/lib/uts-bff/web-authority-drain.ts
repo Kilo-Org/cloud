@@ -61,7 +61,10 @@ export type WebAuthorityScope =
  * decides whether an older row still holds its subject back: a straggler is
  * written after the discard ran, so it must never gate a later event.
  */
-export function retiredWebAuthorityRow(alias: 'q' | 'previous' | 'retired' | 'w') {
+export const RETIRED_WEB_AUTHORITY_ALIASES = ['leased', 'q', 'previous', 'retired', 'w'] as const;
+export type RetiredWebAuthorityAlias = (typeof RETIRED_WEB_AUTHORITY_ALIASES)[number];
+
+export function retiredWebAuthorityRow(alias: RetiredWebAuthorityAlias) {
   return sql`(${sql.identifier(alias)}.stream = 'organization' OR ${sql.identifier(alias)}.kind IN ('membership', 'sso-organization'))`;
 }
 

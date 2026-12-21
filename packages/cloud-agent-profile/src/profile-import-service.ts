@@ -6,7 +6,7 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { MAX_PROFILE_AGENTS } from './contracts/agents';
@@ -290,7 +290,11 @@ function importedAgentToPostImport(agent: ImportedAgent): PostImportAgent {
 }
 
 function storedAgentToPostImport(agent: ProfileAgentResponse): PostImportAgent {
-  return { slug: agent.slug, name: agent.name, config: AgentConfigSchema.parse(agent.config) };
+  return {
+    slug: agent.slug,
+    name: agent.name,
+    config: StoredAgentConfigSchema.parse(agent.config),
+  };
 }
 
 function importedCommandToPostImport(command: ImportedKiloCommand): PostImportKiloCommand {

@@ -1,4 +1,17 @@
 import * as z from 'zod';
+import {
+  agentOptionsLimitError,
+  MAX_AGENT_OPTIONS_DEPTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_TOTAL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_PERMISSION_JSON_BYTES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERNS,
+  MAX_PERMISSION_TOOLS,
+  BoundedPermissionConfigSchema,
+} from '@kilocode/db/schema-types';
 import { BUILTIN_AGENT_SLUGS } from '../contracts/agents';
 import { overLimitMessage, overTotalMessage } from '../contracts/limit-copy';
 import { skillCompanionFileIssues } from '../contracts/skill-companion-files';
@@ -29,6 +42,15 @@ export const RUNTIME_LIMITS = {
   MAX_RUNTIME_AGENT_PROMPT: 50_000,
   MAX_RUNTIME_AGENT_DESCRIPTION: 2_000,
   MAX_RUNTIME_AGENT_MODEL_LENGTH: 200,
+  MAX_RUNTIME_AGENT_PERMISSION_TOOLS: MAX_PERMISSION_TOOLS,
+  MAX_RUNTIME_AGENT_PERMISSION_PATTERNS: MAX_PERMISSION_PATTERNS,
+  MAX_RUNTIME_AGENT_PERMISSION_KEY_LENGTH: MAX_PERMISSION_KEY_LENGTH,
+  MAX_RUNTIME_AGENT_PERMISSION_JSON_BYTES: MAX_PERMISSION_JSON_BYTES,
+  MAX_RUNTIME_AGENT_OPTIONS_DEPTH: MAX_AGENT_OPTIONS_DEPTH,
+  MAX_RUNTIME_AGENT_OPTIONS_TOTAL_KEYS: MAX_AGENT_OPTIONS_TOTAL_KEYS,
+  MAX_RUNTIME_AGENT_OPTIONS_TOTAL_NODES: MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_RUNTIME_AGENT_OPTIONS_KEY_LENGTH: MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_RUNTIME_AGENT_OPTIONS_JSON_BYTES: MAX_AGENT_OPTIONS_JSON_BYTES,
   MAX_RUNTIME_KILO_COMMANDS: 50,
   MAX_RUNTIME_KILO_COMMAND_NAME_LENGTH: 100,
   MAX_RUNTIME_KILO_COMMAND_TEMPLATE: 100_000,
@@ -84,12 +106,6 @@ export const RuntimeSkillContractSchema = z.object({
   files: RuntimeSkillFilesContractSchema.optional(),
 });
 
-const PermissionActionContractSchema = z.enum(['allow', 'ask', 'deny']);
-const PermissionConfigContractSchema = z.union([
-  PermissionActionContractSchema,
-  z.record(z.string(), z.unknown()),
-]);
-
 /**
  * Every agent config field the runtime contract accepts. The schema below is
  * built from this map, and the import derives its allowed field sets from the
@@ -107,7 +123,7 @@ const RUNTIME_AGENT_CONFIG_SHAPE = {
   hidden: z.boolean().optional(),
   disable: z.boolean().optional(),
   color: z.string().max(50).optional(),
-  permission: PermissionConfigContractSchema.optional(),
+  permission: BoundedPermissionConfigSchema.optional(),
   options: z.record(z.string(), z.unknown()).optional(),
 } satisfies z.ZodRawShape;
 
@@ -124,12 +140,21 @@ export const RuntimeAgentContractSchema = z.object({
       message: 'Slug conflicts with a built-in agent; choose a different slug',
     }),
   name: z.string().min(1).max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_NAME_LENGTH),
-  config: z
-    .object(RUNTIME_AGENT_CONFIG_SHAPE)
-    .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-      message: 'variant requires a model — variants are model-specific',
-      path: ['variant'],
-    }),
+  config: z.object(RUNTIME_AGENT_CONFIG_SHAPE).superRefine((config, ctx) => {
+    if (config.variant && !(typeof config.model === 'string' && config.model.length > 0)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'variant requires a model — variants are model-specific',
+        path: ['variant'],
+      });
+    }
+    if (config.options !== undefined) {
+      const optionsError = agentOptionsLimitError(config.options);
+      if (optionsError !== null) {
+        ctx.addIssue({ code: 'custom', message: optionsError, path: ['options'] });
+      }
+    }
+  }),
 });
 
 /** Every kilo command field the runtime contract accepts. */

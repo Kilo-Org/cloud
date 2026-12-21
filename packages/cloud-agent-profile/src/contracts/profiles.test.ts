@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { MAX_AGENT_OPTIONS_JSON_BYTES, MAX_PERMISSION_TOOLS } from '@kilocode/db/schema-types';
 import {
   combinedProfilesResultSchema,
   profileAgentResponseSchema,
@@ -177,6 +178,32 @@ describe('profileAgentResponseSchema', () => {
     expect(
       profileAgentResponseSchema.safeParse({ ...base, config: { variant: 'fast' } }).success
     ).toBe(false);
+  });
+
+  test('projects over-limit legacy config maps instead of failing the response', () => {
+    const permission = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOLS + 1 }, (_, index) => [`tool_${index}`, 'allow'])
+    );
+    const base = {
+      id: ID,
+      slug: 'legacy',
+      name: 'Legacy',
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+    };
+
+    const parsed = profileAgentResponseSchema.parse({
+      ...base,
+      config: {
+        permission,
+        options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) },
+      },
+    });
+
+    expect(Object.keys(parsed.config.permission as Record<string, unknown>)).toHaveLength(
+      MAX_PERMISSION_TOOLS
+    );
+    expect(parsed.config.options).toBeUndefined();
   });
 });
 

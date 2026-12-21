@@ -2140,6 +2140,20 @@ const PermissionPatternMapSchema = z
 
 const PermissionRuleSchema = z.union([PermissionActionOrNullSchema, PermissionPatternMapSchema]);
 
+function permissionConfigMapLimitError(permission: Record<string, unknown>): string | null {
+  const toolKeys = Object.keys(permission);
+  if (toolKeys.length > MAX_PERMISSION_TOOLS) {
+    return `Permission config may contain at most ${MAX_PERMISSION_TOOLS} tools`;
+  }
+  if (toolKeys.some(key => key.length > MAX_PERMISSION_KEY_LENGTH)) {
+    return `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`;
+  }
+  if (jsonByteLength(permission) > MAX_PERMISSION_JSON_BYTES) {
+    return `Permission config must be at most ${MAX_PERMISSION_JSON_BYTES} bytes of JSON`;
+  }
+  return null;
+}
+
 const PermissionConfigObjectSchema = z
   .object({
     read: PermissionRuleSchema.optional(),
@@ -2163,27 +2177,8 @@ const PermissionConfigObjectSchema = z
   })
   .catchall(PermissionRuleSchema)
   .superRefine((permission, ctx) => {
-    const toolKeys = Object.keys(permission);
-    if (toolKeys.length > MAX_PERMISSION_TOOLS) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Permission config may contain at most ${MAX_PERMISSION_TOOLS} tools`,
-      });
-      return;
-    }
-    if (toolKeys.some(key => key.length > MAX_PERMISSION_KEY_LENGTH)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
-      });
-      return;
-    }
-    if (jsonByteLength(permission) > MAX_PERMISSION_JSON_BYTES) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Permission config must be at most ${MAX_PERMISSION_JSON_BYTES} bytes of JSON`,
-      });
-    }
+    const error = permissionConfigMapLimitError(permission);
+    if (error !== null) ctx.addIssue({ code: 'custom', message: error });
   });
 
 /**
@@ -2196,9 +2191,24 @@ export const PermissionConfigSchema = z.union([
   PermissionConfigObjectSchema,
 ]);
 
+/**
+ * Flat permission map schema for runtime agent payloads. It accepts any
+ * tool key and applies the same map bounds as `PermissionConfigSchema`.
+ */
+export const BoundedPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z
+    .record(z.string().max(MAX_PERMISSION_KEY_LENGTH), PermissionRuleSchema)
+    .superRefine((permission, ctx) => {
+      const error = permissionConfigMapLimitError(permission);
+      if (error !== null) ctx.addIssue({ code: 'custom', message: error });
+    }),
+]);
+
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
+export type BoundedPermissionConfig = z.infer<typeof BoundedPermissionConfigSchema>;
 
 const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
 
@@ -2250,7 +2260,7 @@ function jsonPrimitiveByteLength(value: unknown, max: number): number {
 }
 
 /** Bounds `options` before anything serializes it, without recursive descent. */
-function agentOptionsLimitError(options: Record<string, unknown>): string | null {
+export function agentOptionsLimitError(options: Record<string, unknown>): string | null {
   let nodes = 0;
   let totalKeys = 0;
   let bytes = 0;
@@ -2349,6 +2359,113 @@ export const AgentConfigSchema = z
 
 export type AgentVisibility = z.infer<typeof AgentVisibilitySchema>;
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
+
+function isPlainConfigObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function permissionActionByteLength(value: unknown): number {
+  if (value === null) return 4;
+  if (typeof value === 'string') {
+    return jsonEncodedStringByteLength(value, MAX_PERMISSION_JSON_BYTES);
+  }
+  return jsonPrimitiveByteLength(value, MAX_PERMISSION_JSON_BYTES);
+}
+
+function projectStoredPermissionRule(rule: unknown): unknown {
+  if (!isPlainConfigObject(rule)) return rule;
+  const kept: Array<[string, unknown]> = [];
+  let changed = false;
+  for (const [pattern, action] of Object.entries(rule)) {
+    if (kept.length >= MAX_PERMISSION_PATTERNS) {
+      changed = true;
+      break;
+    }
+    if (pattern.length > MAX_PERMISSION_KEY_LENGTH) {
+      changed = true;
+      continue;
+    }
+    kept.push([pattern, action]);
+  }
+  return changed ? Object.fromEntries(kept) : rule;
+}
+
+function permissionRuleByteLength(rule: unknown): number {
+  if (!isPlainConfigObject(rule)) return permissionActionByteLength(rule);
+  let bytes = 2 + Math.max(0, Object.keys(rule).length - 1);
+  for (const [pattern, action] of Object.entries(rule)) {
+    bytes +=
+      jsonEncodedStringByteLength(pattern, MAX_PERMISSION_JSON_BYTES) +
+      1 +
+      permissionActionByteLength(action);
+  }
+  return bytes;
+}
+
+/** Trim a stored permission map to the current tool, pattern, key, and byte bounds. */
+function projectStoredPermissionConfig(permission: unknown): unknown {
+  if (!isPlainConfigObject(permission)) return permission;
+  const kept: Array<[string, unknown]> = [];
+  let bytes = 2;
+  let changed = false;
+  for (const [tool, rule] of Object.entries(permission)) {
+    if (kept.length >= MAX_PERMISSION_TOOLS) {
+      changed = true;
+      break;
+    }
+    if (tool.length > MAX_PERMISSION_KEY_LENGTH) {
+      changed = true;
+      continue;
+    }
+    const projectedRule = projectStoredPermissionRule(rule);
+    if (projectedRule !== rule) changed = true;
+    const entryBytes =
+      jsonEncodedStringByteLength(tool, MAX_PERMISSION_JSON_BYTES) +
+      1 +
+      permissionRuleByteLength(projectedRule) +
+      (kept.length > 0 ? 1 : 0);
+    if (bytes + entryBytes > MAX_PERMISSION_JSON_BYTES) {
+      changed = true;
+      break;
+    }
+    bytes += entryBytes;
+    kept.push([tool, projectedRule]);
+  }
+  return changed ? Object.fromEntries(kept) : permission;
+}
+
+/**
+ * Project a stored agent config onto the current map bounds. Payloads written
+ * before these bounds trim their permission maps and ignore over-limit options
+ * instead of failing a stored row read.
+ */
+function projectStoredAgentConfig(value: unknown): unknown {
+  if (!isPlainConfigObject(value)) return value;
+  let projected = value;
+  if ('permission' in value) {
+    const permission = projectStoredPermissionConfig(value.permission);
+    if (permission !== value.permission) {
+      projected = { ...projected, permission };
+    }
+  }
+  if (
+    'options' in value &&
+    isPlainConfigObject(value.options) &&
+    agentOptionsLimitError(value.options) !== null
+  ) {
+    const withoutOptions = { ...projected };
+    delete withoutOptions.options;
+    projected = withoutOptions;
+  }
+  return projected;
+}
+
+/**
+ * Parse-on-read schema for a profile agent's stored config. New writes and
+ * runtime inputs still validate with `AgentConfigSchema`.
+ */
+export const StoredAgentConfigSchema = z.preprocess(projectStoredAgentConfig, AgentConfigSchema);
+export type StoredAgentConfig = z.infer<typeof StoredAgentConfigSchema>;
 
 export { OrganizationSettingsSchema };
 

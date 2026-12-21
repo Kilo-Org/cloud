@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_AGENT_OPTIONS_DEPTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERNS,
+  MAX_PERMISSION_TOOLS,
+} from '@kilocode/db/schema-types';
+import {
   RuntimeAgentSchema,
   RuntimeAgentsSchema,
   RuntimeKiloCommandSchema,
@@ -63,6 +71,12 @@ function fileMap(count: number, content = 'x'): Record<string, string> {
   );
 }
 
+function nestedOptions(depth: number): Record<string, unknown> {
+  let value: Record<string, unknown> = { leaf: true };
+  for (let index = 0; index < depth; index += 1) value = { nested: value };
+  return value;
+}
+
 describe('runtime contract mirror parity', () => {
   it('matches RuntimeAgentSchema across boundary probes', () => {
     const probes: unknown[] = [
@@ -105,7 +119,37 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { permission: 'allow' } }),
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: MAX_PERMISSION_TOOLS + 1 }, (_, index) => [
+              `tool_${index}`,
+              'allow',
+            ])
+          ),
+        },
+      }),
+      agent({
+        config: {
+          permission: {
+            bash: Object.fromEntries(
+              Array.from({ length: MAX_PERMISSION_PATTERNS + 1 }, (_, index) => [
+                `cmd_${index}`,
+                'allow',
+              ])
+            ),
+          },
+        },
+      }),
+      agent({
+        config: {
+          permission: { bash: { ['x'.repeat(MAX_PERMISSION_KEY_LENGTH + 1)]: 'allow' } },
+        },
+      }),
       agent({ config: { options: { foo: 'bar' } } }),
+      agent({ config: { options: nestedOptions(MAX_AGENT_OPTIONS_DEPTH + 1) } }),
+      agent({ config: { options: { ['k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH + 1)]: true } } }),
+      agent({ config: { options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) } } }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

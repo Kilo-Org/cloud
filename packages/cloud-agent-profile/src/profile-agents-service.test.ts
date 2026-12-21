@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
+import { MAX_AGENT_OPTIONS_JSON_BYTES, MAX_PERMISSION_TOOLS } from '@kilocode/db/schema-types';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import {
   MAX_PROFILE_AGENTS,
@@ -92,5 +93,56 @@ describe('getAgentsForSession', () => {
       { slug: 'explore', config: { prompt: 'x' } },
       { slug: 'general', config: {} },
     ]);
+  });
+});
+
+describe('stored legacy agent configs', () => {
+  const permission = Object.fromEntries(
+    Array.from({ length: MAX_PERMISSION_TOOLS + 4 }, (_, index) => [`tool_${index}`, 'allow'])
+  );
+  const legacyRow = {
+    id: 'agent_legacy',
+    profile_id: TEST_PROFILE_ID,
+    slug: 'legacy',
+    name: 'Legacy',
+    config: {
+      model: 'anthropic/claude-sonnet-4',
+      permission,
+      options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) },
+    },
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          orderBy: () => Promise.resolve([legacyRow]),
+        }),
+      }),
+    }),
+  } as unknown as WorkerDb;
+
+  test('reads a stored row with over-limit maps instead of failing the profile read', async () => {
+    const [agent] = await listAgentsForProfile(db, TEST_PROFILE_ID);
+
+    expect(Object.keys(agent.config.permission as Record<string, unknown>)).toHaveLength(
+      MAX_PERMISSION_TOOLS
+    );
+    expect(agent.config.options).toBeUndefined();
+  });
+
+  test('materializes the trimmed config for a session', async () => {
+    const expectedConfig = {
+      model: 'anthropic/claude-sonnet-4',
+      permission: Object.fromEntries(
+        Array.from({ length: MAX_PERMISSION_TOOLS }, (_, index) => [`tool_${index}`, 'allow'])
+      ),
+    };
+
+    await expect(getAgentsForSession(db, TEST_PROFILE_ID)).resolves.toEqual({
+      agents: [{ slug: 'legacy', name: 'Legacy', config: expectedConfig }],
+      skippedSlugs: [],
+    });
   });
 });

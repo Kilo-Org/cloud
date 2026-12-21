@@ -1,4 +1,5 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import { agentOptionsLimitError, BoundedPermissionConfigSchema } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
@@ -263,18 +264,6 @@ export const runtimeSkillInputSchema = z.object({
     .optional(),
 });
 
-/** Permission schema — mirrors the CLI's AgentConfig.permission shape. */
-const permissionActionSchema = z.enum(['allow', 'ask', 'deny']);
-const permissionActionOrNullSchema = z.union([permissionActionSchema, z.null()]);
-const permissionRuleSchema = z.union([
-  permissionActionOrNullSchema,
-  z.record(z.string(), permissionActionOrNullSchema),
-]);
-const permissionConfigSchema = z.union([
-  permissionActionSchema,
-  z.record(z.string(), permissionRuleSchema),
-]);
-
 /** Runtime agent input (materialized to KILO_CONFIG_CONTENT.agent.<slug>) */
 export const runtimeAgentInputSchema = z.object({
   slug: z
@@ -296,14 +285,25 @@ export const runtimeAgentInputSchema = z.object({
       hidden: z.boolean().optional(),
       disable: z.boolean().optional(),
       color: z.string().max(50).optional(),
-      permission: permissionConfigSchema.optional(),
+      permission: BoundedPermissionConfigSchema.optional(),
       options: z.record(z.string(), z.unknown()).optional(),
     })
     // Variant keys are model-specific, so a variant without a model has no
     // anchor — mirror the AgentConfigSchema invariant from @kilocode/db.
-    .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-      message: 'variant requires a model — variants are model-specific',
-      path: ['variant'],
+    .superRefine((config, ctx) => {
+      if (config.variant && !(typeof config.model === 'string' && config.model.length > 0)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'variant requires a model — variants are model-specific',
+          path: ['variant'],
+        });
+      }
+      if (config.options !== undefined) {
+        const optionsError = agentOptionsLimitError(config.options);
+        if (optionsError !== null) {
+          ctx.addIssue({ code: 'custom', message: optionsError, path: ['options'] });
+        }
+      }
     }),
 });
 

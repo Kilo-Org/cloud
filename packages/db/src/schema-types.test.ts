@@ -45,6 +45,7 @@ import {
   normalizeOrganizationBrowserOrigin,
   AgentConfigSchema,
   PermissionConfigSchema,
+  StoredAgentConfigSchema,
   MAX_AGENT_OPTIONS_DEPTH,
   MAX_AGENT_OPTIONS_JSON_BYTES,
   MAX_AGENT_OPTIONS_KEY_LENGTH,
@@ -1709,5 +1710,58 @@ describe('AgentConfigSchema bounds', () => {
     expect(serializedBytes).toBeGreaterThan(MAX_PERMISSION_JSON_BYTES);
     expect(PermissionConfigSchema.safeParse({ bash: 'allow' }).success).toBe(true);
     expect(PermissionConfigSchema.safeParse({ bash: patterns }).success).toBe(false);
+  });
+});
+
+describe('StoredAgentConfigSchema bounds tolerance', () => {
+  it('keeps a config that fits the map bounds unchanged', () => {
+    const config = {
+      model: 'anthropic/claude-sonnet-4',
+      permission: { bash: { 'git status': 'allow' }, edit: 'allow' },
+      options: { temperature: 0.2 },
+    };
+
+    expect(StoredAgentConfigSchema.parse(config)).toEqual(config);
+  });
+
+  it('trims a stored permission map and ignores an over-limit options value on read', () => {
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS + 4 }, (_, index) => [`cmd_${index}`, 'allow'])
+    );
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOLS + 4 }, (_, index) => [
+        `custom_${index}`,
+        index === 0 ? patterns : 'allow',
+      ])
+    );
+    const stored = {
+      model: 'anthropic/claude-sonnet-4',
+      permission: tools,
+      options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) },
+    };
+
+    expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
+    const parsed = StoredAgentConfigSchema.parse(stored);
+    const permission = parsed.permission as Record<string, unknown>;
+    expect(Object.keys(permission)).toHaveLength(MAX_PERMISSION_TOOLS);
+    expect(Object.keys(permission.custom_0 as Record<string, unknown>)).toHaveLength(
+      MAX_PERMISSION_PATTERNS
+    );
+    expect(parsed.options).toBeUndefined();
+  });
+
+  it('drops a stored permission map that exceeds the serialized byte budget', () => {
+    const longPrefix = 'x'.repeat(MAX_PERMISSION_KEY_LENGTH - 4);
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS }, (_, index) => [
+        `${String(index).padStart(4, '0')}${longPrefix}`,
+        'allow',
+      ])
+    );
+    const stored = { permission: { bash: patterns } };
+
+    expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
+    const parsed = StoredAgentConfigSchema.parse(stored);
+    expect(parsed.permission).toEqual({});
   });
 });

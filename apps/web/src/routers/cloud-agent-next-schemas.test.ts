@@ -28,8 +28,14 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  runtimeAgentInputSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+import {
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_PERMISSION_PATTERNS,
+  MAX_PERMISSION_TOOLS,
+} from '@kilocode/db/schema-types';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -230,6 +236,63 @@ describe('baseGetSandboxStatusNextSchema', () => {
     expect(baseGetSandboxStatusNextSchema.safeParse({ cloudAgentSessionId: '' }).success).toBe(
       false
     );
+  });
+});
+
+describe('runtimeAgentInputSchema bounds', () => {
+  const agent = (config: Record<string, unknown>) => ({
+    slug: 'reviewer',
+    name: 'Reviewer',
+    config,
+  });
+
+  it('accepts realistic permission maps and nested options', () => {
+    expect(
+      runtimeAgentInputSchema.safeParse(
+        agent({
+          model: 'anthropic/claude-sonnet-4',
+          permission: { bash: { 'git status': 'allow' }, edit: 'deny' },
+          options: { provider: { openai: { reasoningEffort: 'high' } } },
+        })
+      ).success
+    ).toBe(true);
+  });
+
+  it('rejects permission maps over the tool, pattern, and byte bounds', () => {
+    expect(
+      runtimeAgentInputSchema.safeParse(
+        agent({
+          permission: Object.fromEntries(
+            Array.from({ length: MAX_PERMISSION_TOOLS + 1 }, (_, index) => [
+              `tool_${index}`,
+              'allow',
+            ])
+          ),
+        })
+      ).success
+    ).toBe(false);
+    expect(
+      runtimeAgentInputSchema.safeParse(
+        agent({
+          permission: {
+            bash: Object.fromEntries(
+              Array.from({ length: MAX_PERMISSION_PATTERNS + 1 }, (_, index) => [
+                `cmd_${index}`,
+                'allow',
+              ])
+            ),
+          },
+        })
+      ).success
+    ).toBe(false);
+  });
+
+  it('rejects options over the serialized size bound', () => {
+    expect(
+      runtimeAgentInputSchema.safeParse(
+        agent({ options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) } })
+      ).success
+    ).toBe(false);
   });
 });
 

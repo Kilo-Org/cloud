@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import {
-  lowercaseCloudAgentSessionIdSchema as workspace,
-  lowercaseCloudAgentWorktreeIdSchema as worktree,
-  lowercaseUuidSchema as uuid,
-} from '@kilocode/session-ingest-contracts';
+  grantSubjectSchema as subject,
+  grantUuidSchema as uuid,
+  grantWorkspaceSessionIdSchema as workspace,
+  grantWorktreeIdSchema as worktree,
+} from './grant-schemas';
 
 export const WORKSPACE_PARENT_SCOPE = 'cloud-agent-next:workspaces.parent.register';
 export const SIDEBAR_GRANT_PATH = '/internal/workspace-sidebar-grants';
@@ -18,7 +19,7 @@ export const WorkspaceParentBindingSchema = z.strictObject({
   authorizationId: uuid,
   workspaceSessionId: workspace,
   worktreeId: worktree,
-  ownerId: z.string().min(1).max(255),
+  ownerId: subject,
   organizationId: uuid.nullable(),
   deadline: z.number().int().positive().max(253402300799),
 });

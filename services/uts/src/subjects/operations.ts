@@ -19,7 +19,9 @@ import {
   type UtsEnvironment,
   type WebMirrorImportRequest,
   WorkosRelinkRequestSchema,
+  type EndBrowserSessionsReason,
   reasonAllowed,
+  webEndBrowserSessionsActorAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
 import type { FeedPublish } from '../revocation/publish';
@@ -80,21 +82,17 @@ export async function runSubjectOperation(
   if (!reasonAllowed(operation, request.reason)) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
-  // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
-  // as that same user), for an administrator's staff sign out (`staff_signout`, asked as that
-  // administrator), for its authority outbox's two reasons, and for a directory mailbox move
-  // (`scim_mailbox_move`, asked as the directory sync's system actor). `actor` narrows the shape
-  // only: the trust boundary is the Web workload itself, not a proof from the end user.
+  // The Web workload ends browser sessions only for the reasons in the contract's canonical list,
+  // each with the actor shape its per-reason policy requires. `actor` narrows the shape only: the
+  // trust boundary is the Web workload itself, not a proof from the end user.
   if (
     workload === 'web' &&
     operation === 'end-browser-sessions' &&
-    !(request.reason === 'sign_out'
-      ? request.actor === `user:${request.subject}`
-      : request.reason === 'staff_signout'
-        ? request.actor.startsWith('admin:') && request.actor.length > 'admin:'.length
-        : request.reason === 'scim_mailbox_move'
-          ? request.actor === 'system:scim-mailbox-move'
-          : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+    !webEndBrowserSessionsActorAllowed(
+      request.reason as EndBrowserSessionsReason,
+      request.subject,
+      request.actor
+    )
   ) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }

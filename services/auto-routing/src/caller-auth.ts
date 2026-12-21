@@ -15,7 +15,7 @@ import {
   type OrganizationRole,
   type WorkerDb,
 } from '@kilocode/db';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   extractBearerToken,
@@ -26,7 +26,10 @@ import {
 import {
   accountBalanceMicrodollars,
   createEmailDomainBlacklistCache,
+  isOrganizationMemberBalanceEligible,
   organizationMemberBalance,
+  organizationMemberLimitJoinCondition,
+  organizationMemberUsageJoinCondition,
   requestOrganizationId,
 } from '@kilocode/worker-utils/account-access';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -267,37 +270,39 @@ async function loadCallerOrganizationRow(
     )
     .leftJoin(
       organization_user_limits,
-      and(
-        eq(organization_user_limits.organization_id, organizations.id),
-        eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, 'daily')
-      )
+      organizationMemberLimitJoinCondition({
+        limit: organization_user_limits,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'daily',
+      })
     )
     .leftJoin(
       organization_user_usage,
-      and(
-        eq(organization_user_usage.organization_id, organizations.id),
-        eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, 'daily'),
-        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-      )
+      organizationMemberUsageJoinCondition({
+        usage: organization_user_usage,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'daily',
+      })
     )
     .leftJoin(
       monthlyUserLimits,
-      and(
-        eq(monthlyUserLimits.organization_id, organizations.id),
-        eq(monthlyUserLimits.kilo_user_id, userId),
-        eq(monthlyUserLimits.limit_type, 'monthly')
-      )
+      organizationMemberLimitJoinCondition({
+        limit: monthlyUserLimits,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'monthly',
+      })
     )
     .leftJoin(
       monthlyUserUsage,
-      and(
-        eq(monthlyUserUsage.organization_id, organizations.id),
-        eq(monthlyUserUsage.kilo_user_id, userId),
-        eq(monthlyUserUsage.limit_type, 'monthly'),
-        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
-      )
+      organizationMemberUsageJoinCondition({
+        usage: monthlyUserUsage,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'monthly',
+      })
     )
     .where(eq(kilocode_users.id, userId))
     .limit(1);
@@ -305,20 +310,16 @@ async function loadCallerOrganizationRow(
 }
 
 function organizationMemberBalanceMicrodollars(row: CallerOrganizationRow): number {
-  // Billing managers manage credits but cannot spend them; a spend allowance requires a direct
-  // membership in the live organization.
+  // A spend allowance requires a direct membership in the live organization.
   if (
     row.organization_id === null ||
     row.organization_deleted_at !== null ||
-    row.direct_role === null ||
-    row.direct_role === 'billing_manager'
-  ) {
-    return 0;
-  }
-  // A service account may spend only while active and not deleted.
-  if (
-    row.service_account_id !== null &&
-    (row.service_account_status !== 'active' || row.service_account_deleted_at !== null)
+    !isOrganizationMemberBalanceEligible({
+      directRole: row.direct_role,
+      serviceAccountId: row.service_account_id,
+      serviceAccountStatus: row.service_account_status,
+      serviceAccountDeletedAt: row.service_account_deleted_at,
+    })
   ) {
     return 0;
   }

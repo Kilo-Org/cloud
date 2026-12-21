@@ -18,8 +18,8 @@ import {
   ORGANIZATION_TRIAL_DURATION_DAYS,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
-import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
-import { alias, type PgSelect } from 'drizzle-orm/pg-core';
+import { and, eq, inArray, isNull, not, or, sql, type SQL } from 'drizzle-orm';
+import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -204,6 +204,90 @@ export async function findOrganizationPayerFamily(
 const monthlyUserLimits = alias(organization_user_limits, 'monthly_organization_user_limits');
 const monthlyUserUsage = alias(organization_user_usage, 'monthly_organization_user_usage');
 
+const MEMBER_BALANCE_EXCLUDED_ROLE: OrganizationRole = 'billing_manager';
+const ACTIVE_SERVICE_ACCOUNT_STATUS = 'active';
+
+/**
+ * Whether a direct member receives the organization member allowance rather than the full
+ * organization ledger. Billing managers manage credits but cannot spend them; a service account
+ * receives an allowance only while active and not deleted.
+ */
+export function isOrganizationMemberBalanceEligible(params: {
+  directRole: OrganizationRole | null;
+  serviceAccountId: string | null;
+  serviceAccountStatus: string | null;
+  serviceAccountDeletedAt: string | null;
+}): boolean {
+  return (
+    params.directRole !== null &&
+    params.directRole !== MEMBER_BALANCE_EXCLUDED_ROLE &&
+    (params.serviceAccountId === null ||
+      (params.serviceAccountStatus === ACTIVE_SERVICE_ACCOUNT_STATUS &&
+        params.serviceAccountDeletedAt === null))
+  );
+}
+
+const dailyUsageDate = sql`(now() AT TIME ZONE 'UTC')::date`;
+const monthlyUsageDate = sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`;
+
+type OrganizationMemberLimitColumns = {
+  organization_id: AnyPgColumn;
+  kilo_user_id: AnyPgColumn;
+  limit_type: AnyPgColumn;
+};
+
+type OrganizationMemberUsageColumns = OrganizationMemberLimitColumns & {
+  usage_date: AnyPgColumn;
+};
+
+/** Join condition for one daily or monthly member allowance row. */
+export function organizationMemberLimitJoinCondition(params: {
+  limit: OrganizationMemberLimitColumns;
+  organizationIdColumn: AnyPgColumn;
+  kiloUserId: string | AnyPgColumn;
+  limitType: OrganizationUserLimitType;
+}): SQL {
+  return (
+    and(
+      eq(params.limit.organization_id, params.organizationIdColumn),
+      eq(params.limit.kilo_user_id, params.kiloUserId),
+      eq(params.limit.limit_type, params.limitType)
+    ) ?? sql`false`
+  );
+}
+
+/** Join condition for one member's usage row in the current UTC day or month. */
+export function organizationMemberUsageJoinCondition(params: {
+  usage: OrganizationMemberUsageColumns;
+  organizationIdColumn: AnyPgColumn;
+  kiloUserId: string | AnyPgColumn;
+  limitType: OrganizationUserLimitType;
+}): SQL {
+  return (
+    and(
+      eq(params.usage.organization_id, params.organizationIdColumn),
+      eq(params.usage.kilo_user_id, params.kiloUserId),
+      eq(params.usage.limit_type, params.limitType),
+      eq(params.usage.usage_date, params.limitType === 'daily' ? dailyUsageDate : monthlyUsageDate)
+    ) ?? sql`false`
+  );
+}
+
+function organizationMemberBalanceEligibilityCondition(): SQL {
+  return (
+    and(
+      not(eq(organization_memberships.role, MEMBER_BALANCE_EXCLUDED_ROLE)),
+      or(
+        isNull(organization_service_accounts.id),
+        and(
+          eq(organization_service_accounts.status, ACTIVE_SERVICE_ACCOUNT_STATUS),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+    ) ?? sql`false`
+  );
+}
+
 export type OrganizationMemberBalanceRow = Pick<
   Organization,
   | 'total_microdollars_acquired'
@@ -278,44 +362,45 @@ function withMemberBalanceEligibility<TQuery extends PgSelect>(
     )
     .leftJoin(
       organization_user_limits,
-      and(
-        eq(organization_user_limits.organization_id, organizations.id),
-        eq(organization_user_limits.kilo_user_id, userId),
-        eq(organization_user_limits.limit_type, 'daily')
-      )
+      organizationMemberLimitJoinCondition({
+        limit: organization_user_limits,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'daily',
+      })
     )
     .leftJoin(
       organization_user_usage,
-      and(
-        eq(organization_user_usage.organization_id, organizations.id),
-        eq(organization_user_usage.kilo_user_id, userId),
-        eq(organization_user_usage.limit_type, 'daily'),
-        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-      )
+      organizationMemberUsageJoinCondition({
+        usage: organization_user_usage,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'daily',
+      })
     )
     .leftJoin(
       monthlyUserLimits,
-      and(
-        eq(monthlyUserLimits.organization_id, organizations.id),
-        eq(monthlyUserLimits.kilo_user_id, userId),
-        eq(monthlyUserLimits.limit_type, 'monthly')
-      )
+      organizationMemberLimitJoinCondition({
+        limit: monthlyUserLimits,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'monthly',
+      })
     )
     .leftJoin(
       monthlyUserUsage,
-      and(
-        eq(monthlyUserUsage.organization_id, organizations.id),
-        eq(monthlyUserUsage.kilo_user_id, userId),
-        eq(monthlyUserUsage.limit_type, 'monthly'),
-        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
-      )
+      organizationMemberUsageJoinCondition({
+        usage: monthlyUserUsage,
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+        limitType: 'monthly',
+      })
     )
     .where(
       and(
         directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }),
         isNull(organizations.deleted_at),
-        not(eq(organization_memberships.role, 'billing_manager')),
-        sql`(${organization_service_accounts.id} IS NULL OR (${organization_service_accounts.status} = 'active' AND ${organization_service_accounts.deleted_at} IS NULL))`
+        organizationMemberBalanceEligibilityCondition()
       )
     )
     .limit(1);

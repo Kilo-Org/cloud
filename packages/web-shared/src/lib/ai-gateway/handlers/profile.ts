@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { NextResponse } from 'next/server';
 import {
@@ -15,7 +15,10 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
   accountBalanceMicrodollars,
+  isOrganizationMemberBalanceEligible,
   organizationMemberBalance,
+  organizationMemberLimitJoinCondition,
+  organizationMemberUsageJoinCondition,
 } from '@kilocode/worker-utils/account-access';
 import {
   organizationMembershipJoinCondition,
@@ -107,40 +110,39 @@ export async function handleGatewayProfileRequest(
         )
         .leftJoin(
           dailyMemberLimit,
-          and(
-            eq(dailyMemberLimit.organization_id, organizations.id),
-            eq(dailyMemberLimit.kilo_user_id, user.id),
-            eq(dailyMemberLimit.limit_type, 'daily')
-          )
+          organizationMemberLimitJoinCondition({
+            limit: dailyMemberLimit,
+            organizationIdColumn: organizations.id,
+            kiloUserId: user.id,
+            limitType: 'daily',
+          })
         )
         .leftJoin(
           dailyMemberUsage,
-          and(
-            eq(dailyMemberUsage.organization_id, organizations.id),
-            eq(dailyMemberUsage.kilo_user_id, user.id),
-            eq(dailyMemberUsage.limit_type, 'daily'),
-            eq(dailyMemberUsage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
-          )
+          organizationMemberUsageJoinCondition({
+            usage: dailyMemberUsage,
+            organizationIdColumn: organizations.id,
+            kiloUserId: user.id,
+            limitType: 'daily',
+          })
         )
         .leftJoin(
           monthlyMemberLimit,
-          and(
-            eq(monthlyMemberLimit.organization_id, organizations.id),
-            eq(monthlyMemberLimit.kilo_user_id, user.id),
-            eq(monthlyMemberLimit.limit_type, 'monthly')
-          )
+          organizationMemberLimitJoinCondition({
+            limit: monthlyMemberLimit,
+            organizationIdColumn: organizations.id,
+            kiloUserId: user.id,
+            limitType: 'monthly',
+          })
         )
         .leftJoin(
           monthlyMemberUsage,
-          and(
-            eq(monthlyMemberUsage.organization_id, organizations.id),
-            eq(monthlyMemberUsage.kilo_user_id, user.id),
-            eq(monthlyMemberUsage.limit_type, 'monthly'),
-            eq(
-              monthlyMemberUsage.usage_date,
-              sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
-            )
-          )
+          organizationMemberUsageJoinCondition({
+            usage: monthlyMemberUsage,
+            organizationIdColumn: organizations.id,
+            kiloUserId: user.id,
+            limitType: 'monthly',
+          })
         )
         .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
         .leftJoin(
@@ -158,11 +160,12 @@ export async function handleGatewayProfileRequest(
       // An active direct non-billing_manager member (or active service account) spends within
       // their member allowance; billing_manager and inherited parent members read the full
       // organization ledger balance.
-      const hasDirectMemberBalance =
-        row.directRole !== null &&
-        row.directRole !== 'billing_manager' &&
-        (row.serviceAccountId === null ||
-          (row.serviceAccountStatus === 'active' && row.serviceAccountDeletedAt === null));
+      const hasDirectMemberBalance = isOrganizationMemberBalanceEligible({
+        directRole: row.directRole,
+        serviceAccountId: row.serviceAccountId,
+        serviceAccountStatus: row.serviceAccountStatus,
+        serviceAccountDeletedAt: row.serviceAccountDeletedAt,
+      });
       if (hasDirectMemberBalance) {
         balanceMicrodollars = organizationMemberBalance({
           total_microdollars_acquired: row.total_microdollars_acquired,

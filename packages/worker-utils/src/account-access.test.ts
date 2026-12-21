@@ -2,6 +2,11 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  organization_user_limits,
+  organization_user_usage,
+  organizations,
+} from '@kilocode/db/schema';
+import {
   EMAIL_DOMAIN_BLACKLIST_CACHE_TTL_MS,
   canSpendPaidUsage,
   createEmailDomainBlacklistCache,
@@ -11,7 +16,10 @@ import {
   findOrganizationMemberDisplayBalanceRow,
   findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
+  isOrganizationMemberBalanceEligible,
   organizationMemberBalance,
+  organizationMemberLimitJoinCondition,
+  organizationMemberUsageJoinCondition,
   requestOrganizationId,
 } from './account-access';
 
@@ -122,6 +130,42 @@ describe('account access rules', () => {
     expect(canSpendPaidUsage(-1)).toBe(false);
   });
 
+  it('limits member balances to direct non-billing members and active service accounts', () => {
+    const directMember = {
+      directRole: 'member' as const,
+      serviceAccountId: null,
+      serviceAccountStatus: null,
+      serviceAccountDeletedAt: null,
+    };
+    expect(isOrganizationMemberBalanceEligible(directMember)).toBe(true);
+    expect(
+      isOrganizationMemberBalanceEligible({ ...directMember, directRole: 'billing_manager' })
+    ).toBe(false);
+    expect(isOrganizationMemberBalanceEligible({ ...directMember, directRole: null })).toBe(false);
+    expect(
+      isOrganizationMemberBalanceEligible({
+        ...directMember,
+        serviceAccountId: 'service-account',
+        serviceAccountStatus: 'active',
+      })
+    ).toBe(true);
+    expect(
+      isOrganizationMemberBalanceEligible({
+        ...directMember,
+        serviceAccountId: 'service-account',
+        serviceAccountStatus: 'suspended',
+      })
+    ).toBe(false);
+    expect(
+      isOrganizationMemberBalanceEligible({
+        ...directMember,
+        serviceAccountId: 'service-account',
+        serviceAccountStatus: 'active',
+        serviceAccountDeletedAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toBe(false);
+  });
+
   it('blocks a listed email domain and its subdomains, case-insensitively', () => {
     const domains = ['Spam.com'];
     expect(isEmailBlacklistedByDomain('user@SPAM.com', domains)).toBe(true);
@@ -157,6 +201,64 @@ describe('account access rules', () => {
 });
 
 const dialect = new PgDialect();
+
+describe('organization member allowance join conditions', () => {
+  const scope = { organizationIdColumn: organizations.id, kiloUserId: 'user-1' };
+
+  it('matches the current UTC day for daily allowance rows', () => {
+    expect(
+      dialect.sqlToQuery(
+        organizationMemberLimitJoinCondition({
+          ...scope,
+          limit: organization_user_limits,
+          limitType: 'daily',
+        })
+      )
+    ).toMatchObject({
+      sql: '("organization_user_limits"."organization_id" = "organizations"."id" and "organization_user_limits"."kilo_user_id" = $1 and "organization_user_limits"."limit_type" = $2)',
+      params: ['user-1', 'daily'],
+    });
+    expect(
+      dialect.sqlToQuery(
+        organizationMemberUsageJoinCondition({
+          ...scope,
+          usage: organization_user_usage,
+          limitType: 'daily',
+        })
+      )
+    ).toMatchObject({
+      sql: '("organization_user_usage"."organization_id" = "organizations"."id" and "organization_user_usage"."kilo_user_id" = $1 and "organization_user_usage"."limit_type" = $2 and "organization_user_usage"."usage_date" = (now() AT TIME ZONE \'UTC\')::date)',
+      params: ['user-1', 'daily'],
+    });
+  });
+
+  it('matches the current UTC month for monthly allowance rows', () => {
+    expect(
+      dialect.sqlToQuery(
+        organizationMemberLimitJoinCondition({
+          ...scope,
+          limit: organization_user_limits,
+          limitType: 'monthly',
+        })
+      )
+    ).toMatchObject({
+      sql: '("organization_user_limits"."organization_id" = "organizations"."id" and "organization_user_limits"."kilo_user_id" = $1 and "organization_user_limits"."limit_type" = $2)',
+      params: ['user-1', 'monthly'],
+    });
+    expect(
+      dialect.sqlToQuery(
+        organizationMemberUsageJoinCondition({
+          ...scope,
+          usage: organization_user_usage,
+          limitType: 'monthly',
+        })
+      )
+    ).toMatchObject({
+      sql: '("organization_user_usage"."organization_id" = "organizations"."id" and "organization_user_usage"."kilo_user_id" = $1 and "organization_user_usage"."limit_type" = $2 and "organization_user_usage"."usage_date" = date_trunc(\'month\', now() AT TIME ZONE \'UTC\')::date)',
+      params: ['user-1', 'monthly'],
+    });
+  });
+});
 
 // Captures the family lateral passed to `innerJoinLateral` by either payer-family reader.
 function familyQueryDb() {

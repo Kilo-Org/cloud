@@ -23,6 +23,10 @@ export const LEGACY_BLACKLIST_DOMAINS_UPDATED_AT_REDIS_KEY = redisKey(
 
 export const posthogQueryRedisKey = (name: string) => redisKey(`posthog-query:${name}`);
 
+/** Unauthenticated Play Integrity decodes charged in one Pacific budget day; see native-admission. */
+export const playIntegrityUnauthenticatedDecodeBudgetRedisKey = (budgetDay: string) =>
+  redisKey(`play-integrity:decode-budget:unauthenticated:v1:${budgetDay}`);
+
 export const codingPlanUsageRedisKey = (input: {
   userId: string;
   subscriptionId: string;

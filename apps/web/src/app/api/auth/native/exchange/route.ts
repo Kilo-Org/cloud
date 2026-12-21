@@ -15,7 +15,10 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  parseNativeAdmissionOrRefuse,
+  verifyParsedNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -102,9 +105,8 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
-  if (!admission.ok) return admission.response;
-  const { verification } = admission;
+  const parsedAdmission = parseNativeAdmissionOrRefuse(exchangeBody);
+  if (!parsedAdmission.ok) return parsedAdmission.response;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
@@ -143,6 +145,15 @@ async function exchangeForDeviceSession(
     await checkNativeTokenUserRateLimit(request, auth.user.id)
   );
   if (userLimitRefusal) return userLimitRefusal;
+
+  // Identity, account eligibility, and the per-account budget are proven
+  // before a Play Integrity decode (the identity-verified budget tier) is
+  // spent, so unauthenticated junk never charges the shared daily budget.
+  const admission = await verifyParsedNativeAdmissionOrRefuse(parsedAdmission.payload, {
+    budgetTier: 'authenticated',
+  });
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 

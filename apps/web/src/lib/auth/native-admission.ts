@@ -19,6 +19,8 @@ import type { AppleAttestError } from './native-admission-apple';
 import { verifyPlayIntegrity } from './native-admission-google';
 import type { PlayIntegrityDiagnostics, PlayIntegrityError } from './native-admission-google';
 import { checkFirewallRateLimit } from './firewall-rate-limit';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { playIntegrityUnauthenticatedDecodeBudgetRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   countAdmissionCondition,
   reportAdmissionRefusalOnce,
@@ -474,8 +476,11 @@ export type VerifyAdmissionOk = {
  * Returns the key data to persist after settlement, or a refusal carrying the
  * recovery hint when the client may produce a new proof.
  */
+export type PlayIntegrityBudgetTier = 'authenticated' | 'unauthenticated';
+
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  { budgetTier = 'unauthenticated' }: { budgetTier?: PlayIntegrityBudgetTier } = {}
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -513,7 +518,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, budgetTier);
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -886,6 +891,13 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  */
 export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
 
+/**
+ * The share of the daily decode budget unauthenticated callers may spend.
+ * Identity-verified flows keep the remaining 1,800 decodes regardless of
+ * unauthenticated traffic, even when Redis is unavailable.
+ */
+export const PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP = 200;
+
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
 
@@ -930,8 +942,49 @@ async function reservePlayIntegrityDecode(): Promise<boolean> {
   return rows.length !== 0;
 }
 
+/** The current Pacific budget day in YYYY-MM-DD, the same day the Postgres budget uses. */
+function currentPacificBudgetDay(): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type: 'year' | 'month' | 'day') =>
+    parts.find(entry => entry.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+/** Key TTL cleanup for a day-scoped counter; the key itself rotates at Pacific midnight. */
+const UNAUTHENTICATED_BUDGET_KEY_TTL_SECONDS = 2 * 24 * 60 * 60;
+
+/**
+ * Reserve one unauthenticated decode in the per-Pacific-day Redis sub-budget.
+ * Fails closed on Redis errors: an unavailable sub-budget must never let
+ * unauthenticated traffic spend the budget reserved for verified identities.
+ */
+async function reserveUnauthenticatedPlayIntegrityDecode(): Promise<void> {
+  let count: number;
+  try {
+    const redis = await getRedisClient();
+    const key = playIntegrityUnauthenticatedDecodeBudgetRedisKey(currentPacificBudgetDay());
+    const incremented = await redis.incr(key);
+    if (incremented === 1) {
+      await redis.expire(key, UNAUTHENTICATED_BUDGET_KEY_TTL_SECONDS).catch(() => undefined);
+    }
+    count = typeof incremented === 'number' ? incremented : Number.POSITIVE_INFINITY;
+  } catch {
+    count = Number.POSITIVE_INFINITY;
+  }
+  if (count > PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP) {
+    countAdmissionCondition('play_integrity_decode_budget_spent');
+    throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
+  }
+}
+
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  budgetTier: PlayIntegrityBudgetTier
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -947,6 +1000,13 @@ async function verifyAndroidAdmission(
         proofKind: kind,
       },
     };
+  }
+
+  // Unauthenticated callers may only spend their separate sub-budget, which
+  // leaves the identity-verified share untouched. Authenticated callers skip
+  // Redis and charge the shared Postgres budget directly.
+  if (budgetTier === 'unauthenticated') {
+    await reserveUnauthenticatedPlayIntegrityDecode();
   }
 
   // Charge the decode budget before Google decodes anything. An exhausted

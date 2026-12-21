@@ -16,6 +16,7 @@ import {
   classifyAdmissionPayload,
   countAdmissionCondition,
   KeyCollisionError,
+  PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   rollAdmissionWindowIfNeeded,
   verifyAdmissionAsync,
@@ -32,7 +33,7 @@ type OtpAdmissionCheck =
   | { kind: 'absent' }
   | { kind: 'present-valid' }
   | { kind: 'present-invalid' }
-  | { kind: 'present-unavailable' };
+  | { kind: 'present-unavailable'; retryAfterSeconds?: number };
 
 /**
  * Zero-downtime expand for device-proof admission on OTP issuance: shipped
@@ -56,7 +57,9 @@ async function checkOtpAdmission(admission: unknown): Promise<OtpAdmissionCheck>
   }
 
   try {
-    const verified = await verifyAdmissionAsync(classified.payload);
+    const verified = await verifyAdmissionAsync(classified.payload, {
+      budgetTier: 'unauthenticated',
+    });
     if (!verified.ok) {
       countAdmissionCondition('native_admission_refused');
       return { kind: 'present-invalid' };
@@ -66,6 +69,9 @@ async function checkOtpAdmission(admission: unknown): Promise<OtpAdmissionCheck>
     if (error instanceof KeyCollisionError) {
       reportAttestedKeyCollision();
       return { kind: 'present-invalid' };
+    }
+    if (error instanceof PlayIntegrityDecodeBudgetExhaustedError) {
+      return { kind: 'present-unavailable', retryAfterSeconds: error.retryAfterSeconds };
     }
     captureMessage('native_admission_unavailable');
     return { kind: 'present-unavailable' };
@@ -140,7 +146,15 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   }
   if (admissionCheck.kind === 'present-unavailable') {
     await enforceResponseFloor(startTime);
-    return NextResponse.json({ success: false, error: 'ADMISSION_UNAVAILABLE' }, { status: 503 });
+    return NextResponse.json(
+      { success: false, error: 'ADMISSION_UNAVAILABLE' },
+      {
+        status: 503,
+        ...(admissionCheck.retryAfterSeconds !== undefined
+          ? { headers: { 'Retry-After': String(admissionCheck.retryAfterSeconds) } }
+          : {}),
+      }
+    );
   }
   if (admissionCheck.kind === 'absent') {
     countAdmissionCondition('native_otp_without_admission');

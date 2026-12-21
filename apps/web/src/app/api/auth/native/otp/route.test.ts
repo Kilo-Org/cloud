@@ -3,6 +3,7 @@ import {
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
+import { captureMessage } from '@sentry/nextjs';
 import {
   checkEmailSignInEligibility,
   isSendBudgetRefused,
@@ -10,6 +11,7 @@ import {
 import {
   countAdmissionCondition,
   KeyCollisionError,
+  PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   verifyAdmissionAsync,
 } from '@/lib/auth/native-admission';
@@ -95,13 +97,16 @@ describe('POST /api/auth/native/otp', () => {
       success: true,
       challengeId: 'c0000000-0000-0000-0000-000000000001',
     });
-    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'challenge-abc',
-      payload: 'attestation-payload',
-      keyId: VALID_KEY_ID,
-    });
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(
+      {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'challenge-abc',
+        payload: 'attestation-payload',
+        keyId: VALID_KEY_ID,
+      },
+      { budgetTier: 'unauthenticated' }
+    );
     expect(mockCountAdmissionCondition).not.toHaveBeenCalledWith('native_otp_without_admission');
     expect(mockCreateSignInCode).toHaveBeenCalledWith('user@example.com');
     expect(mockSendSignInCodeEmail).toHaveBeenCalledWith('user@example.com', '123456');
@@ -234,6 +239,25 @@ describe('POST /api/auth/native/otp', () => {
       success: false,
       error: 'ADMISSION_UNAVAILABLE',
     });
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('maps a spent unauthenticated decode budget to 503 with Retry-After and no Sentry report', async () => {
+    mockVerifyAdmissionAsync.mockRejectedValue(new PlayIntegrityDecodeBudgetExhaustedError(1800));
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('1800');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_UNAVAILABLE',
+    });
+    expect(captureMessage).not.toHaveBeenCalledWith('native_admission_unavailable');
     expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
     expect(mockCreateSignInCode).not.toHaveBeenCalled();
     expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();

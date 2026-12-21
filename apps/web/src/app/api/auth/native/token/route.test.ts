@@ -1654,7 +1654,13 @@ describe('POST /api/auth/native/token', () => {
       if (body.provider === 'google') expect(mockVerifyNativeGoogleIdToken).not.toHaveBeenCalled();
     });
 
-    it('refuses a failed verdict before reserving the sign-in code', async () => {
+    it('refuses a failed Android verdict after reserving the code and releases it unburned', async () => {
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'challenge',
+        payload: 'integrity-token',
+      });
       mockVerifyAdmissionAsync.mockResolvedValue({
         ok: false,
         errorCode: 'ADMISSION_REQUIRED',
@@ -1677,10 +1683,10 @@ describe('POST /api/auth/native/token', () => {
 
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
+      expect(mockReserveSignInCode).toHaveBeenCalledTimes(1);
       expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
-      expect(mockReserveSignInCode).not.toHaveBeenCalled();
       expect(mockCommitSignInCode).not.toHaveBeenCalled();
-      expect(mockReleaseSignInCode).not.toHaveBeenCalled();
+      expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
     });
 
     it('rejects an existing iOS key before creating a new account', async () => {
@@ -1742,10 +1748,13 @@ describe('POST /api/auth/native/token', () => {
 
         expect(response.status).toBe(500);
         expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
-        expect(mockVerifyNativeGoogleIdToken).not.toHaveBeenCalled();
+        if (body.provider === 'google') {
+          expect(mockVerifyNativeGoogleIdToken).toHaveBeenCalledTimes(1);
+        } else {
+          expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
+        }
         expect(mockGenerateApiToken).not.toHaveBeenCalled();
         expect(mockCommitSignInCode).not.toHaveBeenCalled();
-        expect(mockReleaseSignInCode).not.toHaveBeenCalled();
       }
     );
 

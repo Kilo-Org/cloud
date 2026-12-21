@@ -10,6 +10,8 @@ import {
   reportAttestedKeyCollision,
   requireAdmissionPayload,
   verifyAdmissionAsync,
+  type AdmissionPayload,
+  type PlayIntegrityBudgetTier,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import type { NativeTokenTelemetry } from '@/lib/auth/native-admission-telemetry';
@@ -18,7 +20,13 @@ export type NativeAdmissionOutcome =
   | { ok: true; verification: VerifyAdmissionOk }
   | { ok: false; response: NextResponse };
 
+export type NativeAdmissionParseOutcome =
+  | { ok: true; payload: AdmissionPayload }
+  | { ok: false; response: NextResponse };
+
 export type NativeAdmissionGateOptions = {
+  /** Play Integrity budget tier; defaults to the unauthenticated fail-safe share. */
+  budgetTier?: PlayIntegrityBudgetTier;
   /** Mobile admission telemetry; only the native token route records it. */
   telemetry?: Pick<
     NativeTokenTelemetry,
@@ -45,10 +53,10 @@ export type NativeAdmissionGateOptions = {
  * also never a refusal of the device. A verified proof consumed its challenge,
  * so a retry after any refusal must fetch a fresh one.
  */
-export async function verifyNativeAdmissionOrRefuse(
+export function parseNativeAdmissionOrRefuse(
   rawBody: unknown,
-  { telemetry, recovery = false }: NativeAdmissionGateOptions = {}
-): Promise<NativeAdmissionOutcome> {
+  { telemetry }: Pick<NativeAdmissionGateOptions, 'telemetry'> = {}
+): NativeAdmissionParseOutcome {
   const admission =
     typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
       ? rawBody.admission
@@ -61,9 +69,15 @@ export async function verifyNativeAdmissionOrRefuse(
       response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
     };
   }
+  return { ok: true, payload };
+}
 
+export async function verifyParsedNativeAdmissionOrRefuse(
+  payload: AdmissionPayload,
+  { telemetry, recovery = false, budgetTier = 'unauthenticated' }: NativeAdmissionGateOptions = {}
+): Promise<NativeAdmissionOutcome> {
   try {
-    const verified = await verifyAdmissionAsync(payload);
+    const verified = await verifyAdmissionAsync(payload, { budgetTier });
     if (!verified.ok) {
       countAdmissionCondition('native_admission_refused');
       telemetry?.admissionRefused(verified.detail);
@@ -116,6 +130,15 @@ export async function verifyNativeAdmissionOrRefuse(
       response: NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 }),
     };
   }
+}
+
+export async function verifyNativeAdmissionOrRefuse(
+  rawBody: unknown,
+  options: NativeAdmissionGateOptions = {}
+): Promise<NativeAdmissionOutcome> {
+  const parsed = parseNativeAdmissionOrRefuse(rawBody, options);
+  if (!parsed.ok) return parsed;
+  return verifyParsedNativeAdmissionOrRefuse(parsed.payload, options);
 }
 
 /**

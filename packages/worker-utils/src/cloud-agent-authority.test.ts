@@ -14,6 +14,7 @@ import {
   workspaceAnchorSessionId,
   type CloudAgentAuthority,
 } from './cloud-agent-authority';
+import { CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX } from './cloud-agent-attachments';
 import {
   environmentSetupAgentOperations,
   environmentSetupProcedure,
@@ -509,6 +510,33 @@ describe('Cloud Agent authority contract', () => {
         })
       ).toThrow();
     }
+  });
+
+  it('keeps the attachment filename pattern in the advertised scoped schema', () => {
+    const schema = cloudAgentAuthorityInputSchema(scope, 'cloudAgentNext.sendMessage') as Schema;
+    expect(schema).toHaveProperty(
+      'properties.attachments.properties.files.items.pattern',
+      CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX.source
+    );
+    const request = {
+      cloudAgentSessionId: childSessionId,
+      messageId,
+      payload: { type: 'prompt', prompt: 'Continue', mode: 'code', model: 'provider/model' },
+      attachments: {
+        path: '123e4567-e89b-12d3-a456-426614174000',
+        files: ['not-a-uuid.exe'],
+      },
+    };
+    expect(new Validator(schema, '2020-12').validate(request).valid).toBe(false);
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.sendMessage', {
+        ...request,
+        attachments: {
+          path: '123e4567-e89b-12d3-a456-426614174000',
+          files: ['123e4567-e89b-12d3-a456-426614174001.exe'],
+        },
+      })
+    ).toThrow(/Attachment extension .*exe.* is not allowed/);
   });
 
   it('rejects unknown procedure kinds and mixed-scope batches', () => {

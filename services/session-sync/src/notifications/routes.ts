@@ -5,6 +5,7 @@ import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
 import { authorizeSocketTicket, mintTicket } from '../live/ticket';
 import { rateLimit } from '../rate-limit';
+import { SESSION_SYNC_NOTIFICATION_SOCKET } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 export const notifications = new Hono<{ Bindings: Env }>();
@@ -19,8 +20,8 @@ notifications.post('/notifications/ticket', async c => {
       c.req.raw,
       c.env,
       principal,
-      'session-notifications',
-      'viewer',
+      SESSION_SYNC_NOTIFICATION_SOCKET.audience,
+      SESSION_SYNC_NOTIFICATION_SOCKET.role,
       undefined,
       honoExecutionCtx(c)
     )
@@ -29,9 +30,9 @@ notifications.post('/notifications/ticket', async c => {
 
 notifications.get('/notifications', async c => {
   const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
-    audience: 'session-notifications',
+    audience: SESSION_SYNC_NOTIFICATION_SOCKET.audience,
     invalidMessage: 'A notification ticket is required',
-    scope: () => ({ role: 'viewer' }),
+    scope: () => ({ role: SESSION_SYNC_NOTIFICATION_SOCKET.role }),
     ctx: honoExecutionCtx(c),
   });
   if (authorized instanceof Response) return authorized;

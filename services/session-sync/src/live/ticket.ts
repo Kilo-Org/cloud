@@ -6,6 +6,7 @@ import {
   SESSION_SYNC_LIVE_AUDIENCE,
   SESSION_SYNC_LIVE_PURPOSE,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
+  SESSION_SYNC_NOTIFICATION_SOCKET,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
@@ -37,7 +38,12 @@ import { rateLimit } from '../rate-limit';
 import { requireWebSocketUpgrade, sameTicket, socketTicket } from './protocol';
 
 export type LiveRole = SessionSyncLiveRole;
-export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
+const liveAudienceSchema = z.enum([
+  'session-relay',
+  'session-presence',
+  SESSION_SYNC_NOTIFICATION_SOCKET.audience,
+]);
+export type LiveAudience = z.infer<typeof liveAudienceSchema>;
 
 const MAX_TICKET_SECONDS = 120;
 const LEGACY_TICKET_TYPE = 'JWT';
@@ -47,7 +53,7 @@ const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ticketSchema = z
   .strictObject({
     version: z.literal(1),
-    aud: z.enum(['session-relay', 'session-presence', 'session-notifications']),
+    aud: liveAudienceSchema,
     env: z.string().min(1),
     tenant: tenantSchema,
     sessionID: sessionIDSchema.optional(),
@@ -69,7 +75,11 @@ export const ticketSchema = z
   .refine(ticket =>
     ticket.aud === 'session-relay' ? ticket.sessionID !== undefined : ticket.sessionID === undefined
   )
-  .refine(ticket => ticket.aud !== 'session-notifications' || ticket.role === 'viewer')
+  .refine(
+    ticket =>
+      ticket.aud !== SESSION_SYNC_NOTIFICATION_SOCKET.audience ||
+      ticket.role === SESSION_SYNC_NOTIFICATION_SOCKET.role
+  )
   .refine(
     ticket =>
       ticket.runnerInstanceID === undefined ||
@@ -292,7 +302,7 @@ export async function redeemLiveTicket(
         : await sessionSyncRelayResource(role, sessionID)
       : audience === 'session-presence'
         ? sessionSyncPresenceResource(role)
-        : role === 'viewer'
+        : role === SESSION_SYNC_NOTIFICATION_SOCKET.role
           ? SESSION_SYNC_NOTIFICATION_RESOURCE
           : undefined;
   if (resource === undefined) return { ok: false, retryable: false };

@@ -10,6 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
+import { SESSION_SYNC_NOTIFICATION_SOCKET } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
@@ -17,7 +18,9 @@ import { userIDSchema } from '../protocol';
 
 const attachmentSchema = z.object({
   ticket: ticketSchema.refine(
-    ticket => ticket.aud === 'session-notifications' && ticket.role === 'viewer'
+    ticket =>
+      ticket.aud === SESSION_SYNC_NOTIFICATION_SOCKET.audience &&
+      ticket.role === SESSION_SYNC_NOTIFICATION_SOCKET.role
   ),
   rateAt: z.number(),
   rateCount: z.number().int(),
@@ -70,9 +73,19 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx, 'upgrade')
+      ? await verifyTicket(
+          token,
+          this.env,
+          SESSION_SYNC_NOTIFICATION_SOCKET.audience,
+          this.ctx,
+          'upgrade'
+        )
       : undefined;
-    if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
+    if (
+      !ticket ||
+      ticket.role !== SESSION_SYNC_NOTIFICATION_SOCKET.role ||
+      !this.matches(ticket.userID)
+    ) {
       return new Response('Invalid notification ticket', { status: 401 });
     }
     const connections = this.connections();

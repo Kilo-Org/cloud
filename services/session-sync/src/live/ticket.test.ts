@@ -1,6 +1,7 @@
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
+  SESSION_SYNC_NOTIFICATION_SOCKET,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
@@ -97,6 +98,14 @@ afterEach(() => {
 });
 
 describe('live tickets', () => {
+  it('pins the notification socket wire contract', () => {
+    expect(SESSION_SYNC_NOTIFICATION_SOCKET).toEqual({
+      audience: 'session-notifications',
+      role: 'viewer',
+    });
+    expect(SESSION_SYNC_NOTIFICATION_RESOURCE).toBe('notifications:viewer');
+  });
+
   it.each([0, 5, 6])('allows at most five seconds of ticket issue-time skew: %s', async skew => {
     const now = nowSeconds();
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
@@ -260,6 +269,7 @@ describe('live tickets', () => {
     ['session-scoped controller presence', 'session-presence', 'controller', SESSION],
     ['session-scoped presence', 'session-presence', 'runner', SESSION],
     ['relay without session', 'session-relay', 'viewer', undefined],
+    ['notification non-viewer role', 'session-notifications', 'runner', undefined],
   ] as const)('rejects invalid mint scope: %s', async (_name, audience, role, sessionID) => {
     await expect(
       mintTicket(request(await grant()), env, principal, audience, role, sessionID)
@@ -314,9 +324,22 @@ describe('live tickets', () => {
     ['another version', { version: 2 }],
     ['session-scoped controller presence', { aud: 'session-presence', role: 'controller' }],
     ['session-scoped presence', { aud: 'session-presence' }],
+    [
+      'notification runner role',
+      { aud: 'session-notifications', role: 'runner', sessionID: undefined },
+    ],
+    [
+      'notification controller role',
+      { aud: 'session-notifications', role: 'controller', sessionID: undefined },
+    ],
   ])('rejects signed tickets with %s', async (_name, overrides) => {
     const token = await sign(ticketClaims(overrides));
-    const audience = overrides.aud === 'session-presence' ? 'session-presence' : 'session-relay';
+    const audience =
+      overrides.aud === 'session-presence'
+        ? 'session-presence'
+        : overrides.aud === 'session-notifications'
+          ? 'session-notifications'
+          : 'session-relay';
     expect(await verifyTicket(token, env, audience)).toBeUndefined();
   });
 

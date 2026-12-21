@@ -11,6 +11,11 @@ import {
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
 } from '@kilocode/sts-contracts';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER,
+  SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+} from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
 export type CallbackSenderAuthEnv = StsBrokerEnv & {
@@ -60,21 +65,21 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
     ...STS_WEB_SECURITY_ANALYSIS_CALLBACK,
     origin: 'https://app.kilo.ai',
-    path: /^\/api\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    webProofHeader: 'x-security-analysis-attempt-proof',
+    path: new RegExp(`^${SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX}/[^/]+$`),
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()],
+    webProofHeader: SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER.toLowerCase(),
   },
   {
     ...STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
     origin: 'https://app.kilo.ai',
     path: /^\/api\/internal\/code-review-status\/[A-Za-z0-9_-]{1,128}$/,
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()],
   },
   {
     ...STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
     origin: 'https://hooks.kilosessions.ai',
     path: /^\/api\/callbacks\/execution$/,
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()],
     webhook: true,
   },
 ];

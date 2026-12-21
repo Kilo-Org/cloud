@@ -64,6 +64,7 @@ import {
   stsIssuerOfDeployment,
 } from '@kilocode/web-shared/lib/sts-deployment';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { SECURITY_CALLBACK_TOKEN_HEADER } from '@kilocode/worker-utils/security-callback-binding';
 
 // Both headers carry the same shared secret; the two spellings come from
 // different internal callers and must be accepted interchangeably.
@@ -355,7 +356,7 @@ function isStsServiceTokenCandidate(token: string | null): boolean {
  */
 const LEGACY_CREDENTIAL_HEADERS = [
   ...SECRET_HEADERS,
-  'x-callback-token',
+  SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase(),
   'x-bot-callback-token',
 ] as const;
 
@@ -369,11 +370,11 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   security_analysis_callback: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()],
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()],
     grants: [
       {
         scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,

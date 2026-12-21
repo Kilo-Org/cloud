@@ -11,6 +11,13 @@ import {
   CALLBACK_DELIVERY_ATTEMPT_HEADER,
   CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
 } from '@kilocode/worker-utils/callback-delivery-attempt';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  securityCallbackWorkerPath,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { CALLBACK_DELIVERY_MAX_ATTEMPTS, deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
 
@@ -76,6 +83,23 @@ function mintBinding(answer: (request: MintRequest) => MintResult = issue) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('security callback route contract', () => {
+  it('pins the security analysis callback wire path, headers and scope', () => {
+    expect(SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX).toBe(
+      '/api/internal/security-analysis-callback'
+    );
+    expect(SECURITY_ANALYSIS_CALLBACK_SCOPE).toBe('security-analysis-callback');
+    expect(SECURITY_CALLBACK_TOKEN_HEADER.toLowerCase()).toBe('x-callback-token');
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER.toLowerCase()).toBe(
+      'x-security-analysis-attempt-proof'
+    );
+    expect(securityCallbackWorkerPath('analysis', 'finding-1')).toBe(
+      '/internal/security-analysis-callback/finding-1'
+    );
+    expect(callbackRouteOf(SECURITY_URL)?.scope).toBe('web:security-analysis.callback');
+  });
+});
 
 describe('callbackRouteOf', () => {
   it.each([

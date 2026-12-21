@@ -2,7 +2,21 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashToken } from './callback-attempt.js';
-import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER,
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX,
+  SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM,
+  SECURITY_CALLBACK_BINDING_PATH,
+  SECURITY_CALLBACK_SCOPES,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_CALLBACK_WORKER_PATH_PREFIX,
+  SECURITY_REMEDIATION_CALLBACK_SCOPE,
+  securityCallbackAttemptQuery,
+  securityCallbackResourceParts,
+  securityCallbackWorkerPath,
+} from '@kilocode/worker-utils/security-callback-binding';
 import worker from './index.js';
 import { securityBindingTarget } from './callback-credential.js';
 import { consumeAnalysisCallbackBatch } from './callbacks.js';
@@ -219,6 +233,36 @@ it('asks the sender to retry a matching analysis claim whose start is not yet re
     )
   ).resolves.toBe(503);
   expect(sendBatch).not.toHaveBeenCalled();
+});
+
+describe('legacy callback wire contract', () => {
+  it('pins the shared header, scopes, paths, attempt parameter and resource parts', () => {
+    expect(SECURITY_CALLBACK_TOKEN_HEADER).toBe('X-Callback-Token');
+    expect(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM).toBe('attempt');
+    expect(SECURITY_ANALYSIS_CALLBACK_SCOPE).toBe('security-analysis-callback');
+    expect(SECURITY_REMEDIATION_CALLBACK_SCOPE).toBe('security-remediation-callback');
+    expect(SECURITY_CALLBACK_SCOPES).toEqual({
+      analysis: 'security-analysis-callback',
+      remediation: 'security-remediation-callback',
+    });
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER).toBe('X-Security-Analysis-Attempt-Proof');
+    expect(SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE).toBe('security-analysis-attempt-proof');
+    expect(SECURITY_ANALYSIS_CALLBACK_WEB_PATH_PREFIX).toBe(
+      '/api/internal/security-analysis-callback'
+    );
+    expect(SECURITY_CALLBACK_WORKER_PATH_PREFIX).toEqual({
+      analysis: '/internal/security-analysis-callback',
+      remediation: '/internal/security-remediation-callback',
+    });
+    expect(securityCallbackWorkerPath('analysis', ID)).toBe(
+      `/internal/security-analysis-callback/${ID}`
+    );
+    expect(securityCallbackWorkerPath('remediation', 'attempt-1')).toBe(
+      '/internal/security-remediation-callback/attempt-1'
+    );
+    expect(securityCallbackAttemptQuery('a b')).toBe('attempt=a%20b');
+    expect(securityCallbackResourceParts(ID, PROOF)).toEqual([ID, PROOF]);
+  });
 });
 
 describe('binding target construction', () => {

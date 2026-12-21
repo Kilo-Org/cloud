@@ -4,6 +4,16 @@ import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/conf
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError, fetchWithinBudget } from '@/lib/bounded-service-fetch';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER,
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE,
+  SECURITY_ANALYSIS_CALLBACK_SCOPE,
+  SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  securityCallbackAttemptQuery,
+  securityCallbackResourceParts,
+  securityCallbackWorkerPath,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { security_analysis_queue, security_findings } from '@kilocode/db/schema';
@@ -27,13 +37,13 @@ export async function POST(
 ) {
   try {
     const { findingId } = await params;
-    const attemptToken = req.nextUrl.searchParams.get('attempt');
+    const attemptToken = req.nextUrl.searchParams.get(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM);
     if (!attemptToken) {
       return NextResponse.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
 
-    const resourceParts = [findingId, attemptToken];
-    let callbackToken = req.headers.get('X-Callback-Token');
+    const resourceParts = securityCallbackResourceParts(findingId, attemptToken);
+    let callbackToken = req.headers.get(SECURITY_CALLBACK_TOKEN_HEADER);
     const admission = await authorizeInternalServiceRequest(
       req,
       'security_analysis_callback',
@@ -47,7 +57,7 @@ export async function POST(
           (await verifyCallbackToken({
             token: callbackToken,
             secret,
-            scope: 'security-analysis-callback',
+            scope: SECURITY_ANALYSIS_CALLBACK_SCOPE,
             resourceParts,
             observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
           }));
@@ -58,7 +68,7 @@ export async function POST(
 
     let callbackSecret: string | undefined;
     if (admission.credential === 'sts') {
-      const proof = req.headers.get('X-Security-Analysis-Attempt-Proof');
+      const proof = req.headers.get(SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER);
       if (!proof || !z.uuid().safeParse(findingId).success) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
@@ -70,7 +80,7 @@ export async function POST(
         !(await verifyCallbackToken({
           token: proof,
           secret: callbackSecret,
-          scope: 'security-analysis-attempt-proof',
+          scope: SECURITY_ANALYSIS_ATTEMPT_PROOF_SCOPE,
           resourceParts,
         }))
       ) {
@@ -135,20 +145,22 @@ export async function POST(
       // fences settlement against the persisted attempt, including queued retries.
       callbackToken = await deriveCallbackToken({
         secret: callbackSecret,
-        scope: 'security-analysis-callback',
+        scope: SECURITY_ANALYSIS_CALLBACK_SCOPE,
         resourceParts,
       });
     }
 
     // Bounded: a Worker that never answers aborts inside the budget instead of
     // holding the callback ingress open until the platform timeout.
+    const workerCallbackPath = securityCallbackWorkerPath('analysis', findingId);
+    const workerCallbackQuery = securityCallbackAttemptQuery(attemptToken);
     const workerResponse = await fetchWithinBudget(
-      `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/security-analysis-callback/${findingId}?attempt=${encodeURIComponent(attemptToken)}`,
+      `${SECURITY_AUTO_ANALYSIS_WORKER_URL}${workerCallbackPath}?${workerCallbackQuery}`,
       {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'X-Callback-Token': callbackToken ?? '',
+          [SECURITY_CALLBACK_TOKEN_HEADER]: callbackToken ?? '',
         },
         body: JSON.stringify(parsedPayload.data),
       }

@@ -38,7 +38,15 @@ import {
   startManualRemediation,
 } from './remediation.js';
 
-import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
+import {
+  SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM,
+  SECURITY_CALLBACK_BINDING_PATH,
+  SECURITY_CALLBACK_SCOPES,
+  SECURITY_CALLBACK_TOKEN_HEADER,
+  SECURITY_CALLBACK_WORKER_PATH_PREFIX,
+  securityCallbackResourceParts,
+  type SecurityCallbackKind,
+} from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
 /**
@@ -72,18 +80,18 @@ const receiver = createInternalServiceReceiver({
 
 const WEB_SCOPES = [...new Set(Object.values(WEB_ROUTES).map(route => route.scope))];
 
-/** The two legacy HTTP callback scopes and their receiver-issued token header. */
-const CALLBACK_LABELS = {
-  analysis: 'security-analysis-callback',
-  remediation: 'security-remediation-callback',
-} as const;
-const CALLBACK_HEADER = 'x-callback-token';
+const REMEDIATION_CALLBACK_PATH = new RegExp(
+  `^${SECURITY_CALLBACK_WORKER_PATH_PREFIX.remediation}/([0-9a-fA-F-]+)$`
+);
+const ANALYSIS_CALLBACK_PATH = new RegExp(
+  `^${SECURITY_CALLBACK_WORKER_PATH_PREFIX.analysis}/([0-9a-fA-F-]+)$`
+);
 
 async function admitCallback(
   request: Request,
   env: Env,
   ctx: ExecutionContext | undefined,
-  kind: keyof typeof CALLBACK_LABELS,
+  kind: SecurityCallbackKind,
   resourceId: string,
   attemptProof: string
 ): Promise<Response | null> {
@@ -91,10 +99,10 @@ async function admitCallback(
   const valid =
     !!secret &&
     (await verifyCallbackToken({
-      token: request.headers.get(CALLBACK_HEADER),
+      token: request.headers.get(SECURITY_CALLBACK_TOKEN_HEADER),
       secret,
-      scope: CALLBACK_LABELS[kind],
-      resourceParts: [resourceId, attemptProof],
+      scope: SECURITY_CALLBACK_SCOPES[kind],
+      resourceParts: securityCallbackResourceParts(resourceId, attemptProof),
       observation: {
         receiver: 'security-auto-analysis',
         caller: request.headers.get(INTERNAL_CALLER_HEADER),
@@ -110,7 +118,7 @@ type CallbackSchema<T> = {
 };
 
 type LegacyCallbackConfig<T, TBody> = {
-  kind: keyof typeof CALLBACK_LABELS;
+  kind: SecurityCallbackKind;
   resourceId: string | undefined;
   missingResourceError: string;
   schema: CallbackSchema<T>;
@@ -131,7 +139,7 @@ async function handleLegacyCallback<T, TBody>(
   if (env.ENVIRONMENT === 'production') {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const attemptToken = new URL(request.url).searchParams.get('attempt');
+  const attemptToken = new URL(request.url).searchParams.get(SECURITY_CALLBACK_ATTEMPT_QUERY_PARAM);
   if (!attemptToken) {
     return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
   }
@@ -342,9 +350,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     );
   }
 
-  const remediationCallbackMatch = url.pathname.match(
-    /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
-  );
+  const remediationCallbackMatch = url.pathname.match(REMEDIATION_CALLBACK_PATH);
   if (request.method === 'POST' && remediationCallbackMatch) {
     return handleLegacyCallback(request, env, ctx, {
       kind: 'remediation',
@@ -357,9 +363,7 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     });
   }
 
-  const callbackMatch = url.pathname.match(
-    /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
-  );
+  const callbackMatch = url.pathname.match(ANALYSIS_CALLBACK_PATH);
   if (request.method === 'POST' && callbackMatch) {
     return handleLegacyCallback(request, env, ctx, {
       kind: 'analysis',

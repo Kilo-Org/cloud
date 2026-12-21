@@ -137,6 +137,26 @@ and [consumer operations](../../services/usage-ingest/README.md).
   is unavailable, the US function writes to the primary itself. Frankfurt writes
   locally. This handoff fallback is **not** a queue publication fallback.
 
+## Member spending guardrails
+
+The [positive-balance and member checks](../../AGENTS.md#spending-guardrails) are
+admission guardrails, not hard caps. Use `organizationMemberBalance` for both the
+gateway and display reads. An organization bot key bypasses member limits. Service
+accounts retain their own daily and monthly limits. Non-seat human members retain
+their daily policy.
+
+Decide BYOK cost tracking per serving route, including on fallback. Match the
+BYOK checkmark: OpenRouter and Vercel report costs; direct and private keys need
+model pricing and must not be subscription keys. Free models, untracked BYOK and
+linked subscriptions are exempt. `is_user_byok` alone includes delegated billing;
+`market_cost` alone can include free requests and untracked quotes. Carry eligibility
+through usage transport. Increment the separate BYOK counters with the usage insert
+so redelivery cannot count twice, even when limits are paused. Never send estimates
+through organization consumption, credit top-ups or Kilo Pass qualifying spend.
+Human monthly and BYOK counters start with the new writer; they do not backfill
+earlier usage in the rollout period. Later opt-ins include the current period's
+recorded spend, even if enforcement was off at the time.
+
 ## Advanced gateway policies
 
 Keep requested IDs, resolved targets and served models distinct. Only the

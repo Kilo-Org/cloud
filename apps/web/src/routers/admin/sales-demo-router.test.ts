@@ -204,14 +204,17 @@ describe('sales demo router', () => {
       .select({ total: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)`.mapWith(Number) })
       .from(microdollar_usage)
       .where(eq(microdollar_usage.organization_id, firstOrgId));
-    const [userUsageSum] = await db
+    const totalsByPeriod = await db
       .select({
+        period: organization_user_usage.limit_type,
         total: sql<number>`COALESCE(SUM(${organization_user_usage.microdollar_usage}), 0)`.mapWith(
           Number
         ),
       })
       .from(organization_user_usage)
-      .where(eq(organization_user_usage.organization_id, firstOrgId));
+      .where(eq(organization_user_usage.organization_id, firstOrgId))
+      .groupBy(organization_user_usage.limit_type)
+      .orderBy(organization_user_usage.limit_type);
 
     const [org] = await db
       .select()
@@ -220,8 +223,11 @@ describe('sales demo router', () => {
       .limit(1);
 
     expect(rawSum.total).toBeGreaterThan(0);
-    expect(rawSum.total).toBe(userUsageSum.total);
-    expect(userUsageSum.total).toBe(Number(org.microdollars_used));
+    expect(totalsByPeriod).toEqual([
+      { period: 'daily', total: rawSum.total },
+      { period: 'monthly', total: rawSum.total },
+    ]);
+    expect(rawSum.total).toBe(Number(org.microdollars_used));
     expect(Number(org.microdollars_used)).toBe(org.settings.sales_demo_seeded_microdollars);
   });
 

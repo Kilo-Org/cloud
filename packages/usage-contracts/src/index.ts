@@ -131,6 +131,8 @@ const UsageMetadataSchema = z.object({
   generation_time: z.number().nullable(),
   is_byok: z.boolean().nullable(),
   is_user_byok: z.boolean(),
+  // Transport only: the writer cannot reconstruct the serving key's pricing from a model ID.
+  byok_cost_tracked: z.boolean().optional(),
   streamed: z.boolean().nullable(),
   cancelled: z.boolean().nullable(),
   editor_name: z.string().nullable(),

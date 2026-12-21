@@ -538,6 +538,7 @@ describe('handleGatewayProfileRequest', () => {
       column: 'microdollar_usage',
     });
     expect(Object.keys(capture.selection).sort()).toEqual([
+      'byok_microdollar_usage',
       'directRole',
       'id',
       'inheritedRole',
@@ -545,6 +546,7 @@ describe('handleGatewayProfileRequest', () => {
       'microdollar_limit',
       'microdollar_usage',
       'microdollars_used',
+      'monthly_byok_microdollar_usage',
       'monthly_microdollar_limit',
       'monthly_microdollar_usage',
       'name',
@@ -552,6 +554,7 @@ describe('handleGatewayProfileRequest', () => {
       'serviceAccountDeletedAt',
       'serviceAccountId',
       'serviceAccountStatus',
+      'settings',
       'total_microdollars_acquired',
     ]);
 
@@ -715,8 +718,7 @@ describe('handleGatewayProfileRequest', () => {
       balance: { credits: 37.5, isDepleted: false },
     });
 
-    // Seat-based organizations ignore human member allowances but still cap bot accounts by
-    // their monthly limit.
+    // Seat-based organizations must opt in for humans, but always cap service accounts.
     mockOrgRows.mockResolvedValue([
       {
         ...limitedMemberRow,
@@ -729,6 +731,23 @@ describe('handleGatewayProfileRequest', () => {
     expect(seatBasedResponse.status).toBe(200);
     await expect(seatBasedResponse.json()).resolves.toMatchObject({
       balance: { credits: 37.5, isDepleted: false },
+    });
+
+    mockOrgRows.mockResolvedValue([
+      {
+        ...limitedMemberRow,
+        require_seats: true,
+        settings: { enable_usage_limits: true, include_byok_in_usage_limits: true },
+        monthly_microdollar_limit: 5_000_000,
+        monthly_microdollar_usage: 2_000_000,
+        monthly_byok_microdollar_usage: 1_000_000,
+      },
+    ]);
+    const guarded = await handleGatewayProfileRequest(
+      profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
+    );
+    await expect(guarded.json()).resolves.toMatchObject({
+      balance: { credits: 2, isDepleted: false },
     });
 
     mockOrgRows.mockResolvedValue([

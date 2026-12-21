@@ -35,6 +35,7 @@ import {
   accountBalanceMicrodollars,
   findOrganizationMemberBalanceRow,
   findOrganizationMemberDisplayBalanceRow,
+  memberLimitIncludesByok,
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
 
@@ -67,6 +68,7 @@ export type BalanceAndOrgSettings = {
   settings?: OrganizationSettings;
   plan?: OrganizationPlan;
   balanceLimitedByUserAllowance?: boolean;
+  byokIncludedInUserAllowance?: boolean;
   /** Absent when the user is not a member of the organization. */
   payer?: BalancePayer;
 };
@@ -245,6 +247,8 @@ export async function getBalanceForOrganizationUser(
     settings,
     plan,
     balanceLimitedByUserAllowance: limitedByUserAllowance,
+    ...(!ignoreUserAllowance &&
+      memberLimitIncludesByok(row) && { byokIncludedInUserAllowance: true }),
     payer,
   };
 }
@@ -397,39 +401,23 @@ export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<vo
   scheduleOrganizationUsageAutoTopUp(result);
 }
 
-const MAX_DAILY_LIMIT_USD = 2000;
-const MAX_MONTHLY_LIMIT_USD = 100_000;
+export const MAX_DAILY_LIMIT_USD = 2000;
+export const MAX_MONTHLY_LIMIT_USD = 100_000;
 
 function maxLimitUsd(limitType: OrganizationUserLimitType): number {
   return limitType === 'monthly' ? MAX_MONTHLY_LIMIT_USD : MAX_DAILY_LIMIT_USD;
 }
 
-async function assertMonthlyLimitBotUser(
-  dbInstance: DrizzleConnection | DrizzleTransaction,
-  userId: User['id'],
-  limitType: OrganizationUserLimitType
-): Promise<void> {
-  if (limitType !== 'monthly') return;
-  const [user] = await dbInstance
-    .select({ is_bot: kilocode_users.is_bot })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, userId))
-    .limit(1);
-  if (!user?.is_bot) {
-    throw new Error('Monthly usage limits are only supported for bot users');
-  }
-}
-
 export async function updateOrganizationUserLimit(
   organizationId: Organization['id'],
   userId: User['id'],
-  dailyUsageLimitUsd: number | null,
+  usageLimitUsd: number | null,
   limitType: OrganizationUserLimitType = 'daily',
   txn?: DrizzleTransaction
 ): Promise<void> {
   const dbInstance = txn || db;
 
-  if (dailyUsageLimitUsd === null) {
+  if (usageLimitUsd === null) {
     // Delete existing limit for unlimited usage
     await dbInstance
       .delete(organization_user_limits)
@@ -441,16 +429,15 @@ export async function updateOrganizationUserLimit(
         )
       );
   } else {
-    await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
     const maxLimit = maxLimitUsd(limitType);
-    if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+    if (usageLimitUsd < 0 || usageLimitUsd > maxLimit) {
       throw new Error(
         `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
       );
     }
 
     // Insert or update limit (including 0 for no usage allowed)
-    const microdollarLimit = toMicrodollars(dailyUsageLimitUsd);
+    const microdollarLimit = toMicrodollars(usageLimitUsd);
     await dbInstance
       .insert(organization_user_limits)
       .values({
@@ -478,14 +465,13 @@ export async function updateOrganizationUserLimit(
 export async function insertOrganizationUserLimitIfAbsent(
   organizationId: Organization['id'],
   userId: User['id'],
-  dailyUsageLimitUsd: number,
+  usageLimitUsd: number,
   limitType: OrganizationUserLimitType = 'daily',
   txn?: DrizzleTransaction
 ): Promise<boolean> {
   const dbInstance = txn || db;
-  await assertMonthlyLimitBotUser(dbInstance, userId, limitType);
   const maxLimit = maxLimitUsd(limitType);
-  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > maxLimit) {
+  if (usageLimitUsd < 0 || usageLimitUsd > maxLimit) {
     throw new Error(
       `${limitType === 'monthly' ? 'Monthly' : 'Daily'} usage limit must be between $0 and $${maxLimit}`
     );
@@ -496,7 +482,7 @@ export async function insertOrganizationUserLimitIfAbsent(
       organization_id: organizationId,
       kilo_user_id: userId,
       limit_type: limitType,
-      microdollar_limit: toMicrodollars(dailyUsageLimitUsd),
+      microdollar_limit: toMicrodollars(usageLimitUsd),
     })
     .onConflictDoNothing({
       target: [

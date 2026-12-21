@@ -284,7 +284,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     user,
     organizationId,
     account,
-    exempt: isFree || isByok,
+    funding: isFree ? 'exempt' : isByok ? 'tracked-byok' : 'credits',
     organizationBot,
   });
   if (creditsBlocked) return await creditsBlocked();

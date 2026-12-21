@@ -103,6 +103,25 @@ include several hops across rewrites; neither its first token nor an unqualified
 `region` establishes where the function ran. Model inference regions are a
 separate routing policy.
 
+## Spending guardrails
+
+Treat positive-balance checks and member spending limits as best-effort guardrails,
+not hard caps. Ordinary paid requests can start with any positive effective balance.
+The check does not reserve the request's final cost. A single request, concurrent
+requests, delayed accounting or replica lag can push spend past the balance or a
+limit. Some products also apply their own admission thresholds.
+
+Teams and Enterprise owners and admins can enable daily and monthly member limits
+independently per member. The smaller remaining allowance applies. Periods start
+at midnight UTC each day and on the first of each month. Pausing enforcement
+preserves limits and counters. A top-up cannot restore an exhausted allowance.
+
+When the organization opts in, only BYOK models marked for cost tracking in the
+BYOK model list count toward these limits. Provider quotes and estimates based on
+configured rates can differ from invoices. Missing costs do not count. Keep BYOK
+estimates separate from Kilo credit debits; a tracked BYOK request needs remaining
+member allowance, not a positive Kilo balance. See `packages/web-shared/AGENTS.md`.
+
 ## Failure UX
 
 When changing failure handling — especially in the Cloud Agent control plane — optimize the

@@ -37,7 +37,7 @@ describe('account access rules', () => {
       is_bot: false,
       microdollar_limit: 500,
       microdollar_usage: 300,
-      monthly_microdollar_limit: 0,
+      monthly_microdollar_limit: null,
     };
     expect(organizationMemberBalance(member)).toEqual({
       balanceMicrodollars: enforced ? 200 : 4_000,
@@ -49,7 +49,44 @@ describe('account access rules', () => {
     });
   });
 
-  it('leaves a human with no daily limit unrestricted even when seat-based limits are on', () => {
+  it('applies the tightest UTC period and only includes recorded estimates when opted in', () => {
+    const member = {
+      ...organization,
+      require_seats: true,
+      is_bot: false,
+      settings: { enable_usage_limits: true, include_byok_in_usage_limits: true },
+      microdollar_limit: 500,
+      microdollar_usage: 100,
+      byok_microdollar_usage: 50,
+      monthly_microdollar_limit: 1000,
+      monthly_microdollar_usage: 800,
+      monthly_byok_microdollar_usage: 210,
+    };
+    expect(organizationMemberBalance(member)).toEqual({
+      balanceMicrodollars: -10,
+      limitedByUserAllowance: true,
+    });
+    expect(
+      organizationMemberBalance({ ...member, microdollar_limit: null }).limitedByUserAllowance
+    ).toBe(true);
+    expect(
+      organizationMemberBalance({ ...member, monthly_microdollar_limit: null }).balanceMicrodollars
+    ).toBe(350);
+    expect(
+      organizationMemberBalance({ ...member, settings: { enable_usage_limits: true } })
+        .balanceMicrodollars
+    ).toBe(200);
+    expect(organizationMemberBalance({ ...member, is_bot: true }).balanceMicrodollars).toBe(200);
+    expect(
+      organizationMemberBalance({ ...member, settings: { include_byok_in_usage_limits: true } })
+        .balanceMicrodollars
+    ).toBe(4000);
+    expect(organizationMemberBalance({ ...member, require_seats: false }).balanceMicrodollars).toBe(
+      400
+    );
+  });
+
+  it('leaves a human with no limits unrestricted even when seat-based limits are on', () => {
     expect(
       organizationMemberBalance({
         ...organization,

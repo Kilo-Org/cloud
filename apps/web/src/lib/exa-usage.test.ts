@@ -791,8 +791,8 @@ describe('Exa Usage Tracking', () => {
         .where(eq(organizations.id, organization.id));
 
       expect(sourceRows).toHaveLength(1);
-      expect(memberUsageRows).toHaveLength(1);
-      expect(memberUsageRows[0].microdollar_usage).toBe(9000);
+      expect(memberUsageRows.map(row => row.limit_type).sort()).toEqual(['daily', 'monthly']);
+      expect(memberUsageRows.map(row => row.microdollar_usage)).toEqual([9000, 9000]);
       expect(chargedOrganization.microdollars_used).toBe(9000);
       expect(mockedSentryLogger).not.toHaveBeenCalled();
     });

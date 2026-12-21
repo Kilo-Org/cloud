@@ -30,6 +30,11 @@ export function isGatewayBackend(provider: ProviderType): boolean {
   return provider === 'openrouter' || provider === 'vercel';
 }
 
+/** Match the BYOK model table: gateway quotes or metered direct-key rates, never subscriptions. */
+export function tracksByokCost(provider: ProviderType, hasPricing: boolean): boolean {
+  return isGatewayBackend(provider) || (provider === 'direct-byok' && hasPricing);
+}
+
 export function isPromotionalModelProvider(provider: ProviderType): boolean {
   return provider === 'custom' || provider === 'custom-public';
 }

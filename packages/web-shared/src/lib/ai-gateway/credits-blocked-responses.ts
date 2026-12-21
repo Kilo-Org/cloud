@@ -86,15 +86,14 @@ export async function creditsBlockedResponse(params: {
   organizationBot?: boolean;
 }) {
   if (params.balanceLimitedByUserAllowance && !params.organizationBot) {
-    // A bot can also be blocked by a monthly limit. Only human limits are always daily.
     const { is_bot } = params.user;
     return NextResponse.json(
       {
         error: {
-          title: is_bot ? 'Spending Limit Reached' : 'Daily Spending Limit Reached',
+          title: 'Spending Limit Reached',
           message: is_bot
             ? 'This bot has reached its spending limit for this organization. Contact an organization admin to change the limit.'
-            : 'You have reached your daily spending limit for this organization. Daily usage resets at midnight UTC. Contact an organization admin to change your limit.',
+            : 'You have reached a spending limit for this organization. Daily limits reset at midnight UTC and monthly limits on the first of the month at midnight UTC. Contact an organization admin to change your limits.',
           balance: params.balance,
         },
         error_type: ProxyErrorType.usage_limit_exceeded,

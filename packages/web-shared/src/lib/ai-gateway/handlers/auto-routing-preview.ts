@@ -264,7 +264,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       user,
       organizationId,
       account,
-      exempt: false,
+      funding: 'credits',
       organizationBot,
     });
     if (paymentRefusal) {

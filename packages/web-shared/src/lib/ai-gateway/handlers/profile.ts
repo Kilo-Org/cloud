@@ -16,6 +16,7 @@ import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/o
 import {
   accountBalanceMicrodollars,
   organizationMemberBalance,
+  memberSpendSettings,
 } from '@kilocode/worker-utils/account-access';
 import {
   organizationMembershipJoinCondition,
@@ -78,6 +79,9 @@ export async function handleGatewayProfileRequest(
           total_microdollars_acquired: organizations.total_microdollars_acquired,
           microdollars_used: organizations.microdollars_used,
           require_seats: organizations.require_seats,
+          settings: memberSpendSettings,
+          byok_microdollar_usage: dailyMemberUsage.byok_microdollar_usage,
+          monthly_byok_microdollar_usage: monthlyMemberUsage.byok_microdollar_usage,
           directRole: organization_memberships.role,
           inheritedRole: parentOrganizationMembershipsTable.role,
           isBot: kilocode_users.is_bot,
@@ -165,13 +169,7 @@ export async function handleGatewayProfileRequest(
           (row.serviceAccountStatus === 'active' && row.serviceAccountDeletedAt === null));
       if (hasDirectMemberBalance) {
         balanceMicrodollars = organizationMemberBalance({
-          total_microdollars_acquired: row.total_microdollars_acquired,
-          microdollars_used: row.microdollars_used,
-          require_seats: row.require_seats,
-          microdollar_limit: row.microdollar_limit,
-          microdollar_usage: row.microdollar_usage,
-          monthly_microdollar_limit: row.monthly_microdollar_limit,
-          monthly_microdollar_usage: row.monthly_microdollar_usage,
+          ...row,
           is_bot: row.isBot ?? false,
         }).balanceMicrodollars;
       } else if (resolveEffectiveOrganizationRole(row.directRole, row.inheritedRole) === null) {

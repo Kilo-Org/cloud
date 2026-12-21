@@ -307,6 +307,8 @@ export type UsageMetaData = SharedUsageRecordFields &
     is_byok: boolean | null;
     /** Includes both user-supplied keys and delegated billing. */
     is_user_byok: boolean;
+    /** Route eligibility for estimated member spend, not a billing or analytics field. */
+    byok_cost_tracked?: boolean;
     /** Response streaming mode as reported by usage accounting. */
     streamed: boolean | null;
     cancelled: boolean | null;

@@ -28,7 +28,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { canRouteToVercelInRegionForAdmission } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
-import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import {
+  isGatewayBackend,
+  tracksByokCost,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
@@ -452,7 +455,14 @@ export async function resolveProviderAndPolicy(
         user,
         organizationId: input.organizationId,
         account: await input.balanceAndSettingsPromise,
-        exempt: route.isFree || !!route.userByok || !!route.skipBalanceCheck,
+        funding:
+          route.isFree || route.skipBalanceCheck
+            ? 'exempt'
+            : !route.userByok
+              ? 'credits'
+              : tracksByokCost(providerType, !!route.pricing)
+                ? 'tracked-byok'
+                : 'exempt',
         organizationBot: isOrganizationBot(input.botId),
       });
       if (creditsBlocked) {

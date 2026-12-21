@@ -1,0 +1,1 @@
+ALTER TABLE "organization_user_usage" ADD COLUMN "byok_microdollar_usage" bigint DEFAULT 0 NOT NULL;

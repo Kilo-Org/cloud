@@ -181,6 +181,27 @@ describe('balance reads and usage funding', () => {
     }
   );
 
+  test.each([true, false])(
+    'a saved BYOK preference only applies on seat plans (seats=%s)',
+    async requireSeats => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization(
+        'Guardrail policy',
+        user.id,
+        1_000_000,
+        {
+          enable_usage_limits: true,
+          include_byok_in_usage_limits: true,
+        },
+        requireSeats
+      );
+      await updateOrganizationUserLimit(org.id, user.id, 0);
+      const account = await getBalanceAndOrgSettings(org.id, user);
+      expect(account.balanceLimitedByUserAllowance).toBe(true);
+      expect(Boolean(account.byokIncludedInUserAllowance)).toBe(requireSeats);
+    }
+  );
+
   test.each([0, -500, 500])('organization usage funds only a positive debit (%s)', async cost => {
     const user = await insertTestUser();
     const org = await createTestOrganization('Usage funding', user.id, 1_000);

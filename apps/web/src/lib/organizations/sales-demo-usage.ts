@@ -3,7 +3,6 @@ import { microdollarUsageV2Insert } from '@kilocode/db/microdollar-usage-v2';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
-  kilocode_users,
   mode,
   microdollar_usage,
   microdollar_usage_metadata,
@@ -299,8 +298,8 @@ async function upsertLookupIds(
 
 /**
  * Applies the planned per-user-day usage totals to a sales demo organization in
- * a single SQL statement: expands each member-day into its daily row and (for
- * bot members) monthly row, filters by direct membership in a live
+ * a single SQL statement: expands each member-day into its daily and monthly
+ * rows, filters by direct membership in a live
  * organization, groups duplicate keys before the additive upsert, and updates
  * the organization balance once.
  *
@@ -335,16 +334,12 @@ export async function applySalesDemoOrganizationUsage(
         input.kilo_user_id,
         period.limit_type,
         CASE
-          WHEN period.bot_only THEN date_trunc('month', input.usage_date::timestamp)::date
+          WHEN period.limit_type = 'monthly' THEN date_trunc('month', input.usage_date::timestamp)::date
           ELSE input.usage_date
         END AS usage_date,
         input.cost
       FROM input
-      CROSS JOIN (
-        VALUES
-          ('daily'::text, false),
-          ('monthly'::text, true)
-      ) AS period(limit_type, bot_only)
+      CROSS JOIN (VALUES ('daily'), ('monthly')) AS period(limit_type)
       WHERE EXISTS (
         SELECT 1
         FROM ${organization_memberships}
@@ -356,15 +351,6 @@ export async function applySalesDemoOrganizationUsage(
           FROM ${organizations}
           WHERE ${organizations.id} = ${organizationId}
             AND ${organizations.deleted_at} IS NULL
-        )
-        AND (
-          NOT period.bot_only
-          OR EXISTS (
-            SELECT 1
-            FROM ${kilocode_users}
-            WHERE ${kilocode_users.id} = input.kilo_user_id
-              AND ${kilocode_users.is_bot} = true
-          )
         )
     ),
     aggregated AS (

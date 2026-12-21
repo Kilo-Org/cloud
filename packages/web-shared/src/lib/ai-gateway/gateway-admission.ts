@@ -375,12 +375,22 @@ export async function resolveBenchmarkCaller(
 export function paidUsageRejection(params: {
   user: User;
   organizationId: string | undefined;
-  account: Pick<BalanceAndOrgSettings, 'balance' | 'balanceLimitedByUserAllowance'>;
-  exempt: boolean;
+  account: Pick<
+    BalanceAndOrgSettings,
+    'balance' | 'balanceLimitedByUserAllowance' | 'byokIncludedInUserAllowance'
+  >;
+  funding: 'credits' | 'tracked-byok' | 'exempt';
   organizationBot?: boolean;
 }): (() => Promise<NextResponse>) | null {
-  const { user, organizationId, account, exempt, organizationBot } = params;
-  if (exempt || canSpendPaidUsage(account.balance)) return null;
+  const { user, organizationId, account, funding, organizationBot } = params;
+  if (funding === 'exempt' || canSpendPaidUsage(account.balance)) return null;
+  // External spend can exhaust a member allowance, but never requires a funded Kilo wallet.
+  if (
+    funding === 'tracked-byok' &&
+    (!account.byokIncludedInUserAllowance || !account.balanceLimitedByUserAllowance)
+  ) {
+    return null;
+  }
   return () =>
     creditsBlockedResponse({
       user,

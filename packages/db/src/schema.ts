@@ -5484,6 +5484,8 @@ export const organization_user_usage = pgTable(
     usage_date: date().notNull(),
     limit_type: text().$type<OrganizationUserLimitType>().notNull(),
     microdollar_usage: bigint({ mode: 'number' }).notNull(),
+    // Estimated external spend for member guardrails only. Never debit Kilo credits for this.
+    byok_microdollar_usage: bigint({ mode: 'number' }).default(0).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

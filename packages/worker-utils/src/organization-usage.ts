@@ -88,6 +88,7 @@ const memberUsageStart = sql`member_usage AS (
     usage_date,
     limit_type,
     microdollar_usage,
+    byok_microdollar_usage,
     created_at,
     updated_at
   )
@@ -106,15 +107,14 @@ const memberUsageFromValues = sql`,
     VALUES
       (`;
 const memberUsageAfterDailyType = sql`, (`;
-const memberUsageAfterDailyDate = sql`::timestamptz AT TIME ZONE 'UTC')::date, false),
+const memberUsageAfterDailyDate = sql`::timestamptz AT TIME ZONE 'UTC')::date),
       (
         `;
 const memberUsageAfterMonthlyType = sql`,
         date_trunc('month', `;
-const memberUsageAfterMonthlyDate = sql`::timestamptz AT TIME ZONE 'UTC')::date,
-        true
+const memberUsageAfterMonthlyDate = sql`::timestamptz AT TIME ZONE 'UTC')::date
       )
-  ) AS period(limit_type, usage_date, bot_only)
+  ) AS period(limit_type, usage_date)
   WHERE EXISTS (
     SELECT 1
     FROM ${organization_memberships}
@@ -129,23 +129,13 @@ const memberUsageBeforeOrganizationLive = sql`
         AND `;
 const memberUsageAfterOrganizationLive = sql`
     )
-    AND (
-      NOT period.bot_only
-      OR EXISTS (
-        SELECT 1
-        FROM ${kilocode_users}
-        WHERE ${kilocode_users.id} = `;
-const memberUsageAfterUserId = sql`
-          AND ${kilocode_users.is_bot} = true
-      )
-    )
     AND (`;
-const memberUsageBeforeCostIncrement = sql`)
+const memberUsageEnd = sql`)
   ORDER BY period.limit_type, period.usage_date
   ON CONFLICT (organization_id, kilo_user_id, limit_type, usage_date)
   DO UPDATE SET
-    microdollar_usage = ${organization_user_usage.microdollar_usage} + `;
-const memberUsageEnd = sql`,
+    microdollar_usage = ${organization_user_usage.microdollar_usage} + excluded.microdollar_usage,
+    byok_microdollar_usage = ${organization_user_usage.byok_microdollar_usage} + excluded.byok_microdollar_usage,
     updated_at = NOW()
   RETURNING 1
 )`;
@@ -157,7 +147,8 @@ const memberUsageEnd = sql`,
  */
 export function organizationUsageMemberCte(
   usage: OrganizationUsageMutationTarget,
-  applyPredicate: SQL = alwaysApplyPredicate
+  applyPredicate: SQL = alwaysApplyPredicate,
+  byokCost = 0
 ): SQL {
   const { cost, kilo_user_id, organization_id, created_at } = usage;
   const dailyLimitType: OrganizationUserLimitType = 'daily';
@@ -169,6 +160,8 @@ export function organizationUsageMemberCte(
     kilo_user_id,
     memberUsagePeriodFields,
     cost,
+    memberUsageComma,
+    byokCost,
     memberUsageFromValues,
     dailyLimitType,
     memberUsageAfterDailyType,
@@ -187,13 +180,24 @@ export function organizationUsageMemberCte(
     memberUsageBeforeOrganizationLive,
     organizationLiveCondition(),
     memberUsageAfterOrganizationLive,
-    kilo_user_id,
-    memberUsageAfterUserId,
     applyPredicate,
-    memberUsageBeforeCostIncrement,
-    cost,
     memberUsageEnd,
   ]);
+}
+
+/** The provider bills this estimate. Only update guardrail counters, never the Kilo ledger. */
+export async function recordMemberByokUsage(
+  tx: OrganizationTransaction,
+  usage: Omit<OrganizationUsageMutationTarget, 'cost'>,
+  estimate: number
+) {
+  const humanSeatMember = sql`EXISTS (
+    SELECT 1 FROM ${kilocode_users}, ${organizations}
+    WHERE ${kilocode_users.id} = ${usage.kilo_user_id} AND NOT ${kilocode_users.is_bot}
+      AND ${organizations.id} = ${usage.organization_id} AND ${organizations.require_seats}
+  )`;
+  const memberUsage = organizationUsageMemberCte({ ...usage, cost: 0 }, humanSeatMember, estimate);
+  await tx.execute(sql`WITH ${memberUsage} SELECT count(*) FROM member_usage`);
 }
 
 const balanceUpdateStart = sql`updated_organization AS (
@@ -284,12 +288,11 @@ export function organizationUsageResultFromBalanceRow(
 }
 
 /**
- * Charges the organization for one usage row and records the member's daily
- * usage against the organization's per-user limit.
+ * Charges the organization for one usage row and records both UTC periods.
  *
  * The balance update is authoritative for the charge. It runs for every usage
  * that names an organization, including a soft-deleted organization and a
- * caller who holds no membership row. The per-user daily row is derived from
+ * caller who holds no membership row. The per-user counters are derived from
  * that charge, so it accrues only for a direct membership in a live
  * organization — the same two conditions the read paths apply. The result
  * reports the balance effects only; it does not say whether the per-user row

@@ -8,7 +8,8 @@ import {
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
 
-const MINIMUM_TOKENS = 10_000_000;
+// Smaller shares round to 0.0% on the inference leaderboard.
+const MINIMUM_PERCENTAGE_OF_MODEL = 0.05;
 const MAXIMUM_ERROR_RATE = 0.5;
 
 export const modelProviderUsageSchema = z.array(
@@ -108,13 +109,6 @@ async function aggregateUsage(
   }
 
   return aggregatedUsage
-    .filter(usage => usage.sumTokens >= MINIMUM_TOKENS)
-    .sort(
-      (left, right) =>
-        right.sumTokens - left.sumTokens ||
-        compareText(left.model, right.model) ||
-        compareText(left.provider, right.provider)
-    )
     .map(usage => ({
       model: usage.model,
       provider: usage.provider,
@@ -125,7 +119,17 @@ async function aggregateUsage(
       errorRate: ratio(usage.sumErrorCount, usage.sumRequestCount),
       percentageOfModel: ratio(usage.sumTokens, totalTokensByModel.get(usage.model) ?? 0) * 100,
     }))
-    .filter(usage => usage.errorRate < MAXIMUM_ERROR_RATE);
+    .filter(
+      usage =>
+        usage.percentageOfModel >= MINIMUM_PERCENTAGE_OF_MODEL &&
+        usage.errorRate < MAXIMUM_ERROR_RATE
+    )
+    .sort(
+      (left, right) =>
+        right.sumTokens - left.sumTokens ||
+        compareText(left.model, right.model) ||
+        compareText(left.provider, right.provider)
+    );
 }
 
 export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsage[]> = {

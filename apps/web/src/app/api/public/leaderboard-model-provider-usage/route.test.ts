@@ -87,6 +87,22 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
     ]);
   });
 
+  test('keeps providers at 0.05% of a low-volume model and omits smaller shares', async () => {
+    // With 2 million tokens across all providers, the cutoff is exactly 1,000 tokens.
+    await insertLeaderboardUsage([
+      { inference_provider: 'bedrock', input_tokens: 1_998_000, output_tokens: 1 },
+      { inference_provider: 'google', input_tokens: 999, output_tokens: 1 },
+      { inference_provider: 'particle', input_tokens: 998, output_tokens: 1 },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      expect.objectContaining({ provider: 'Amazon Bedrock' }),
+      expect.objectContaining({ provider: 'Google', percentageOfModel: 0.05 }),
+    ]);
+  });
+
   test('leaves out a day that the daily rollup has not built', async () => {
     await insertLeaderboardUsage(
       [{ usage_date: utcDaysAgo(1), requested_model: 'acme/unbuilt-day' }],

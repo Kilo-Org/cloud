@@ -3694,6 +3694,51 @@ describe('secret-crud serve flow', () => {
     }
   );
 
+  it('HTTP route rejects a DPoP-bound (cnf.jkt) workload token presented as plain Bearer', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-http-dpop-bound-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const boundWorkloadToken = await new SignJWT({
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      cnf: { jkt: 'A'.repeat(43) },
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'http-dpop-bound',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+      .sign(privateKey);
+
+    const response = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${boundWorkloadToken}`,
+          'x-uts-staff-authorization': 'Bearer staff-token',
+        },
+        body: JSON.stringify({ environment: 'production' }),
+      }),
+      env,
+      config,
+      policies: loadPolicies({}),
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => ({ status: 'ok', text: '{}' }),
+      waitUntil: () => undefined,
+    });
+    expect(response.status).toBe(401);
+  });
+
   it('HTTP route rejects malformed Bearer credentials without loading keys or reading the body', async () => {
     const malformed = [
       ['Basic workload-token', 'Bearer staff-token'],

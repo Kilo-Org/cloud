@@ -584,7 +584,8 @@ export async function signMinted(
     deadlineSeconds: number;
     ended: () => Response;
     cloudSession?: string;
-  }
+  },
+  dpopJkt?: Uint8Array
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -622,7 +623,8 @@ export async function signMinted(
     grantId,
     minted,
     issuedAtSeconds,
-    browserSession?.deadlineSeconds
+    browserSession?.deadlineSeconds,
+    dpopJkt
   );
   if (browserSession?.cloudSession !== undefined) {
     claims[0].cloud_session = browserSession.cloudSession;
@@ -687,7 +689,8 @@ export async function completeMint(
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
-  flow: CompletionFlow['flow']
+  flow: CompletionFlow['flow'],
+  dpopJkt?: Uint8Array
 ): Promise<Response> {
   // Signing is a Signer DO RPC: never hold the identity-store connection across it.
   deps.releaseStore?.();
@@ -711,7 +714,7 @@ export async function completeMint(
             ...registered.tokenIds.filter((_, index) => index !== oidcIndex),
           ],
         };
-  let signed = await signMinted(deps, client, grantId, current);
+  let signed = await signMinted(deps, client, grantId, current, undefined, dpopJkt);
   let idToken: string | undefined;
   if (!(signed instanceof Response) && flow === 'authorization_code' && oidcIndex !== -1) {
     const idTokenSigned = await signIdToken(deps, client.clientId, grantId, current, signed);
@@ -914,7 +917,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     result.refreshExpiresAt === null
       ? null
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
-    'authorization_code'
+    'authorization_code',
+    binding.kind === 'first_party' ? binding.proof.jkt : undefined
   );
   return spentCredentialFailure(
     minted,
@@ -971,7 +975,18 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       return result.outcome === 'temporarily_unavailable'
         ? temporarilyUnavailable()
         : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
-    return await completeMint(deps, client, grantId, result, null, 'refresh_token');
+    // Home-widget child grants (`parent_grant_id IS NOT NULL`) use the Bearer-only
+    // `HomeWidgetGrantResponseSchema` on initial exchange; exempt only those child grants so
+    // regular first-party grants narrowed to `kilo-api:home-widget.use` stay DPoP-bound.
+    return await completeMint(
+      deps,
+      client,
+      grantId,
+      result,
+      null,
+      'refresh_token',
+      result.isChildGrant === true ? undefined : proof.jkt
+    );
   }
 
   const refused = refuseThirdPartyProof(request);

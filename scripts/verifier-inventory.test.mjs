@@ -321,6 +321,11 @@ const EXCEPTIONS = {
       'export async function signGitCommitSshSigWithRawSigner(',
     ],
   },
+  'packages/verify/src/dpop.ts': {
+    reason:
+      'The shared verification library of design section 7 (RFC 9449 DPoP proof verification)',
+    signals: { primitive: 2 },
+  },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
     signals: { primitive: 1 },
@@ -613,6 +618,15 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['STS_SECRET_CRUD.scope', "serviceSubject('web')"],
   },
+  'services/sts/src/http.ts': {
+    reason:
+      'STS, the issuer: verifies an optional RFC 9449 DPoP proof header on POST /v1/token via @kilocode/verify to bind cnf.jkt on newly minted STS service tokens; not a phase 4 resource verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';",
+      'STS_TOKEN_HTTP_PATH',
+    ],
+  },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:
       'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
@@ -667,8 +681,8 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
-    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
+      'UTS checks its own access tokens, imports the shared PAT prefix, and verifies RFC 9449 DPoP proofs via @kilocode/verify for cnf.jkt-bound account tokens. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 2 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
       'isAccessTokenTyp(header.typ)',

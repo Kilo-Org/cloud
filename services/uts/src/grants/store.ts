@@ -195,7 +195,7 @@ export type ExchangeResult =
       deniedAudited?: true;
     };
 export type FirstPartyRefreshResult =
-  | ({ outcome: 'issued' } & Minted)
+  | ({ outcome: 'issued'; isChildGrant?: true } & Minted)
   | {
       outcome:
         | SelectionFailure

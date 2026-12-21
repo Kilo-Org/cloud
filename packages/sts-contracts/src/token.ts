@@ -160,6 +160,16 @@ export const AccessTokenHeaderSchema = z.looseObject({
 /** JWT NumericDate in whole seconds. */
 const NumericDateSchema = z.number().int().nonnegative();
 
+/** Canonical RFC 7638 base64url SHA-256 JWK thumbprint (43 unpadded chars, zero trailing bits). */
+export const DpopJktSchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+
+/**
+ * RFC 9449 section 6.1 `cnf` claim. Loose so future RFC 7800 confirmation members remain
+ * forward-compatible while strictly validating `jkt` whenever present.
+ */
+export const DpopConfirmationSchema = z.looseObject({ jkt: DpopJktSchema.optional() });
+export type DpopConfirmation = z.infer<typeof DpopConfirmationSchema>;
+
 /** RFC 8693 actor: one entry per delegation hop, the outermost entry is the current actor. */
 export type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
 export const ActorSchema: z.ZodType<Actor> = z.looseObject({
@@ -190,6 +200,7 @@ export const AccessTokenClaimsSchema = z.looseObject({
   sid: z.string().min(1).optional(),
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).optional(),
+  cnf: DpopConfirmationSchema.optional(),
   env: StsEnvironmentSchema,
 });
 export type AccessTokenClaims = z.infer<typeof AccessTokenClaimsSchema>;
@@ -282,7 +293,11 @@ const MintTokensSchema = z
   );
 
 /** A mint call: 1..8 tokens, one per audience, each with exactly one scope of that audience. */
-export const MintRequestSchema = z.strictObject({ tokens: MintTokensSchema });
+export const MintRequestSchema = z.strictObject({
+  tokens: MintTokensSchema,
+  /** Optional RFC 9449 DPoP JWK thumbprint (`cnf.jkt`) for sender-constrained service tokens. */
+  dpopJkt: DpopJktSchema.optional(),
+});
 export type MintRequest = z.infer<typeof MintRequestSchema>;
 
 /** Why STS refused one requested token; the other entries of the call are unaffected. */

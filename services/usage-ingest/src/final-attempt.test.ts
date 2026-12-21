@@ -6,6 +6,7 @@ import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { QUEUE_MAX_RETRIES } from './retry-policy';
 
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
@@ -203,10 +204,10 @@ describe('dead-letter alert wiring', () => {
 
   const production = unstable_readConfig({ config });
 
-  it('keeps the 20 retries that make delivery 21 final on every consumer', () => {
+  it('keeps the shared retry budget that makes the next delivery final on every consumer', () => {
     const consumers = production.queues.consumers ?? [];
     expect(consumers.length).toBeGreaterThan(0);
-    for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
+    for (const consumer of consumers) expect(consumer.max_retries).toBe(QUEUE_MAX_RETRIES);
   });
 
   it('is watched by the o11y dead-letter alert under the production DLQ name', () => {

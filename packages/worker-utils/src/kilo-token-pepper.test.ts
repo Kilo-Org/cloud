@@ -4,6 +4,10 @@ import {
   isKiloTokenPepperCurrent,
   isKiloUserCredentialPepperCurrent,
 } from './kilo-token-pepper';
+import {
+  BOUNDED_INTERNAL_SERVICE_ASSERTION_MAX_LIFETIME_SECONDS,
+  SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
+} from './internal-service-token-audiences';
 
 const iat = 1_800_000_000;
 
@@ -150,6 +154,37 @@ describe('isKiloTokenPepperCurrent', () => {
         )
       ).toBe(false);
     }
+  });
+});
+
+describe('internal assertion lifetime ceilings', () => {
+  it('pins the shared Session Ingest and bounded-audience lifetimes', () => {
+    expect(SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS).toBe(3600);
+    expect(BOUNDED_INTERNAL_SERVICE_ASSERTION_MAX_LIFETIME_SECONDS).toBe(300);
+    expect(
+      isKiloTokenPepperCurrent(
+        {
+          tokenPurpose: 'internal-service',
+          aud: 'session-ingest',
+          iat,
+          exp: iat + SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
+        },
+        'current',
+        iat
+      )
+    ).toBe(true);
+    expect(
+      isKiloTokenPepperCurrent(
+        {
+          tokenPurpose: 'internal-service',
+          aud: 'session-ingest',
+          iat,
+          exp: iat + SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS + 1,
+        },
+        'current',
+        iat
+      )
+    ).toBe(false);
   });
 });
 

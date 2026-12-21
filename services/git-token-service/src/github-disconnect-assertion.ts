@@ -1,4 +1,7 @@
-import { GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  BOUNDED_INTERNAL_SERVICE_ASSERTION_MAX_LIFETIME_SECONDS,
+  GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   isKiloClaimlessInternalAssertion,
   signedKiloTokenClaims,
@@ -12,7 +15,10 @@ import {
 export function isGitHubDisconnectAssertion(verifiedToken: string, nowSeconds: number): boolean {
   return isKiloClaimlessInternalAssertion(
     signedKiloTokenClaims(verifiedToken),
-    { maxLifetimeSeconds: 5 * 60, audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE },
+    {
+      maxLifetimeSeconds: BOUNDED_INTERNAL_SERVICE_ASSERTION_MAX_LIFETIME_SECONDS,
+      audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
+    },
     nowSeconds
   );
 }

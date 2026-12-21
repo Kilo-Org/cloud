@@ -45,6 +45,13 @@ export {
   type UtsFeedBinding,
 };
 
+export {
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
+  SESSION_SYNC_EXCHANGE_SCOPE,
+} from '@kilocode/uts-contracts';
+
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 export {
   createStsFeedAuth,

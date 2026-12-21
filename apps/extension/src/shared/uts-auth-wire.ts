@@ -3,6 +3,7 @@ import {
   FirstPartyRefreshTokenSchema,
   KILO_EXTENSION_CALLBACK_PATH,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_GATEWAY_AUDIENCE,
   OAuthErrorSchema,
   TokenResponseSchema,
   UTS_AUTHORIZE_PATH,
@@ -95,7 +96,7 @@ export function targetResources(
   scopes: readonly ExtensionUtsScope[]
 ): readonly string[] {
   const origins = scopes.map(scope =>
-    audienceOfScope(scope) === 'kilo-gateway' ? target.gatewayResource : target.resource
+    audienceOfScope(scope) === KILO_GATEWAY_AUDIENCE ? target.gatewayResource : target.resource
   );
   return [...new Set(origins)];
 }

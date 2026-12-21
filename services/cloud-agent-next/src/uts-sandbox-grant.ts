@@ -1,5 +1,7 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_GRANT_DENIALS,
   type SandboxGrantEndRequest,
   SandboxGrantResponseSchema,
@@ -34,7 +36,7 @@ export const UTS_SANDBOX_GRANT_KEY = 'uts_sandbox_grant';
 
 /** The one destination UTS approves for a sandbox broker today. */
 const DESTINATION_SCOPES: Partial<Record<RuntimeTokenDestination, string>> = {
-  'kilo-gateway': 'kilo-gateway:inference',
+  [KILO_GATEWAY_AUDIENCE]: KILO_GATEWAY_INFERENCE_SCOPE,
 };
 const GRANT_SCOPES = [...new Set(Object.values(DESTINATION_SCOPES))].sort();
 

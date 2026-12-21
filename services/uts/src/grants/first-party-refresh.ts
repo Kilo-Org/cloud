@@ -5,6 +5,7 @@ import {
   KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  SESSION_SYNC_EXCHANGE_SCOPE,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
@@ -44,8 +45,6 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-
-const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
 /**
  * The narrow scopes `kilo-cli` can mint silently for a non-SSO organization using its primary

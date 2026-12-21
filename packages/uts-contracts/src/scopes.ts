@@ -395,6 +395,12 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
+/** The first-party service scopes shared by issuers, verifiers and clients. */
+export const EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
+export const LATENCY_INGEST_TELEMETRY_WRITE_SCOPE = 'latency-ingest:telemetry.write';
+export const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
+
 export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
@@ -993,7 +999,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // The cumulative diff of one personal session, minted only for the mobile app's managed
   // Agents view. The scope is personal no matter how the grant was bound.
-  'session-ingest:sessions.diff': {
+  [SESSION_INGEST_DIFF_SCOPE]: {
     ...firstPartyScope('session-ingest', [MOBILE], { requiresSession: true }),
     forbidsOrgClaim: true,
   },
@@ -1158,7 +1164,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
-  'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
+  [SESSION_SYNC_EXCHANGE_SCOPE]: firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
   }),
   'session-sync-live:connect': firstPartyScope('session-sync-live', [CLI, MOBILE], {
@@ -1175,13 +1181,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_HOME_WIDGET_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
   }),
-  'event-service:events.subscribe': firstPartyScope('event-service', [BFF, MOBILE, CLI], {
+  [EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE]: firstPartyScope('event-service', [BFF, MOBILE, CLI], {
     requiresSession: true,
   }),
   // Client latency telemetry (`apps/mobile/src/lib/telemetry/latency-ingest.ts`): each sample
   // batch is sent with the caller's own scoped token; the ingest Worker verifies it before it
   // writes a line, and the session claim keeps the identity a real sign-in.
-  'latency-ingest:telemetry.write': firstPartyScope(
+  [LATENCY_INGEST_TELEMETRY_WRITE_SCOPE]: firstPartyScope(
     'latency-ingest',
     [MOBILE, CLI, EXTENSION, BFF],
     { requiresSession: true }
@@ -1601,7 +1607,7 @@ export function utsVerifierScopeRegistry(
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
  */
 export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  'session-sync:grants.exchange': [BFF],
+  [SESSION_SYNC_EXCHANGE_SCOPE]: [BFF],
 };
 
 export const SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE = 'session-ingest:dev-connections.manage';

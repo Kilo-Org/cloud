@@ -5,6 +5,7 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_SYNC_EXCHANGE_SCOPE,
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -1313,7 +1314,7 @@ function confirmationField(binding: string | undefined): string {
 /** Plain-English lines for the first-party scopes a sign-in most often asks for. */
 const SCOPE_LABELS: ReadonlyMap<string, string> = new Map([
   [KILO_API_UTS_SCOPES.permissionPolicyRead, 'Read organization rules and settings'],
-  ['session-sync:grants.exchange', 'Sync chat sessions across your devices'],
+  [SESSION_SYNC_EXCHANGE_SCOPE, 'Sync chat sessions across your devices'],
   [KILO_API_PROFILE_READ_SCOPE, 'Read your Kilo profile and organizations'],
   [KILO_GATEWAY_INFERENCE_SCOPE, 'Send AI model requests through Kilo Gateway'],
   [KILO_API_AUTO_ROUTING_READ_SCOPE, 'Read Kilo Auto Routing settings'],

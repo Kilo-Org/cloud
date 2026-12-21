@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { developmentScopeEntry, utsScopeEntry } from './scopes';
+import {
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
+  SESSION_SYNC_EXCHANGE_SCOPE,
+  developmentScopeEntry,
+  utsScopeEntry,
+} from './scopes';
+
+describe('first-party service scope constants', () => {
+  it('keep their exact wire values and registry entries', () => {
+    expect(EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    expect(LATENCY_INGEST_TELEMETRY_WRITE_SCOPE).toBe('latency-ingest:telemetry.write');
+    expect(SESSION_SYNC_EXCHANGE_SCOPE).toBe('session-sync:grants.exchange');
+    expect(SESSION_INGEST_DIFF_SCOPE).toBe('session-ingest:sessions.diff');
+    for (const scope of [
+      EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+      LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+      SESSION_SYNC_EXCHANGE_SCOPE,
+      SESSION_INGEST_DIFF_SCOPE,
+    ]) {
+      expect(utsScopeEntry(scope)).not.toBeNull();
+    }
+  });
+});
 
 describe('development scope overlay', () => {
   it('admits the web app and the CLI to the share scope in every environment', () => {

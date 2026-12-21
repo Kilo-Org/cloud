@@ -1,4 +1,5 @@
 import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
   audienceOfScope,
   type SandboxGrantDenial,
   type SandboxTokenDenial,
@@ -91,7 +92,7 @@ export type SandboxGrantAccess = <Result>(
 function scopeAllowed(scope: string, role: string | null): boolean {
   return (
     scope === 'kilo-api:profile.read' ||
-    scope === 'kilo-gateway:inference' ||
+    scope === KILO_GATEWAY_INFERENCE_SCOPE ||
     (scope === 'ai-attribution:identity.read' && (role === 'owner' || role === 'member'))
   );
 }

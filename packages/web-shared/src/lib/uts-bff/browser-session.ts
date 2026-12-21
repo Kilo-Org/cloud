@@ -1,6 +1,8 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
@@ -294,7 +296,7 @@ const MAX_SESSION_TOKENS = 256;
 // UTS so prepared authority holds and live org-membership/SSO/role checks always run.
 const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'kilo-chat:chat.use': true,
-  'event-service:events.subscribe': true,
+  [EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE]: true,
   'cloud-agent-next:sessions.read': true,
   'cloud-agent-next:pending-interactions.read': true,
   'cloud-agent-next:preview-options.read': true,
@@ -310,7 +312,7 @@ const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'kilo-api:indexing.enabled': true,
   'kilo-api:indexing.manifest': true,
   'kilo-api:indexing.search': true,
-  'kilo-gateway:inference': true,
+  [KILO_GATEWAY_INFERENCE_SCOPE]: true,
   'ai-attribution:identity.read': true,
   'git-token-service:bitbucket.repositories.read': true,
 };

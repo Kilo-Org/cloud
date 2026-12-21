@@ -1,5 +1,6 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
   createUtsUserGate,
   stsFeedAuthFromEnv,
   type StsFeedEnv,
@@ -53,7 +54,7 @@ export const eventServiceUserGate = createUtsUserGate({
   audience: EVENT_SERVICE_AUDIENCE,
   routes: {
     connectTicket: {
-      scope: 'event-service:events.subscribe',
+      scope: EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },

@@ -8,6 +8,7 @@ import {
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_DIFF_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
@@ -35,7 +36,7 @@ import type { Env } from './env';
  * Agent workload holds for the session's owner, minted from a live runtime lease.
  */
 /** The native app's cumulative diff scope: the one route `diff` serves, personal sessions only. */
-export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
+export { SESSION_INGEST_DIFF_SCOPE };
 
 export type SessionIngestUserRoute =
   | 'read'

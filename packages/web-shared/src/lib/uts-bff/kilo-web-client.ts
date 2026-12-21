@@ -1,8 +1,11 @@
 import 'server-only';
 import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   GITHUB_USER_DISCONNECT_SCOPE,
+  SESSION_SYNC_EXCHANGE_SCOPE,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -161,7 +164,7 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:recovery.clear',
   'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
-  'event-service:events.subscribe',
+  EVENT_SERVICE_EVENTS_SUBSCRIBE_SCOPE,
   'cloud-agent-next:sessions.read',
   'cloud-agent-next:sessions.write',
   'cloud-agent-next:sessions.terminal',
@@ -207,7 +210,7 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'kilo-api:indexing.search',
   'kilo-api:indexing.upsert',
   'kilo-api:indexing.delete',
-  'kilo-gateway:inference',
+  KILO_GATEWAY_INFERENCE_SCOPE,
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
   GITHUB_USER_DISCONNECT_SCOPE,
@@ -588,7 +591,7 @@ export function createKiloWebClient(config: {
     // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
-      target.scope === 'session-sync:grants.exchange';
+      target.scope === SESSION_SYNC_EXCHANGE_SCOPE;
     const allowed = developmentOnly
       ? config.environment === 'development'
       : ACCOUNT_MINT_SCOPES.has(target.scope);

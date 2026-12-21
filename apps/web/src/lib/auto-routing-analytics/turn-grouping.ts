@@ -1,3 +1,4 @@
+import { autoRouterModelId } from '@kilocode/auto-routing-contracts';
 import { TASK_TYPE_CODES, TASK_TYPE_LABELS, type TaskTypeLabel } from '@kilocode/usage-contracts';
 
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
@@ -248,8 +249,8 @@ export type TurnGrouping = {
 };
 
 const AUTO_ALIAS_SELECTION: ReadonlyMap<string, TurnSelection> = new Map([
-  ['kilo-auto/efficient', 'autoEfficient'],
-  ['kilo-auto/frontier', 'autoFrontier'],
+  [autoRouterModelId('efficient'), 'autoEfficient'],
+  [autoRouterModelId('frontier'), 'autoFrontier'],
 ]);
 
 const SELECTION_ORDER: readonly TurnSelection[] = [

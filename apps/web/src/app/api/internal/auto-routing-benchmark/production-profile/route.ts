@@ -15,8 +15,10 @@
  */
 
 import {
+  DEFAULT_AUTO_ROUTER,
   ProductionAutoMetricsResponseSchema,
   ProductionAutoMetricsSchema,
+  autoRouterModelId,
 } from '@kilocode/auto-routing-contracts';
 import { auto_model, microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -25,7 +27,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
-const AUTO_MODEL_ID = 'kilo-auto/efficient';
+const AUTO_MODEL_ID = autoRouterModelId(DEFAULT_AUTO_ROUTER);
 // The usage tables are large: a multi-day scan times out on the replica, while
 // six hours aggregates in seconds and still covers thousands of requests.
 const WINDOW_HOURS = 6;

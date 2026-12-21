@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import {
+  AUTO_ROUTERS,
   CLASSIFIER_SUBTASK_TYPES,
   CLASSIFIER_TASK_TYPES,
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
+  autoRouterModelId,
   type ClassifierSubtaskType,
   type ClassifierTaskType,
 } from '@kilocode/auto-routing-contracts';
@@ -73,10 +75,10 @@ function columnsFor(scope: RequestLogsScope) {
 
 const FILTER_DEBOUNCE_MS = 300;
 
-const AUTO_MODEL_OPTIONS = [
-  { value: 'kilo-auto/efficient', label: 'Auto Efficient' },
-  { value: 'kilo-auto/frontier', label: 'Auto Frontier' },
-] as const satisfies readonly { value: RequestLogAutoModel; label: string }[];
+const AUTO_MODEL_OPTIONS = AUTO_ROUTERS.map(router => ({
+  value: autoRouterModelId(router),
+  label: `Auto ${router.charAt(0).toUpperCase()}${router.slice(1)}`,
+})) satisfies readonly { value: RequestLogAutoModel; label: string }[];
 
 function taxonomyOption<T extends string>(value: T) {
   return { value, label: value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ') };

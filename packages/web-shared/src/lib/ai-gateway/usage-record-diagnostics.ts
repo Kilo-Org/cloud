@@ -4,6 +4,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
+import { autoRouterModelId } from '@kilocode/auto-routing-contracts';
 import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
@@ -50,9 +51,9 @@ function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCovera
   const { auto_model, routing_outcome, classification_source, model_switched, switch_reason } =
     metadata;
   const tier =
-    auto_model === 'kilo-auto/frontier'
+    auto_model === autoRouterModelId('frontier')
       ? 'frontier'
-      : auto_model === 'kilo-auto/efficient' || auto_model === 'kilo-auto/balanced'
+      : auto_model === autoRouterModelId('efficient') || auto_model === 'kilo-auto/balanced'
         ? 'efficient'
         : null;
   if (

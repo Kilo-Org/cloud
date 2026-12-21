@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
+import { autoRouterModelId } from '@kilocode/auto-routing-contracts';
 import {
   DECISION_LOG_SAMPLE_RATE_CONFIG_KEY,
   DEFAULT_DECISION_LOG_SAMPLE_RATE,
@@ -317,7 +318,7 @@ SELECT
 FROM microdollar_usage_metadata meta
 JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
 JOIN microdollar_usage usage ON usage.id = meta.id
-WHERE am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')
+WHERE am.auto_model IN ('${autoRouterModelId('efficient')}', 'kilo-auto/balanced')
   AND meta.created_at >= '${window.start}'::timestamptz
   AND meta.created_at < '${window.end}'::timestamptz
   AND usage.created_at >= '${window.start}'::timestamptz

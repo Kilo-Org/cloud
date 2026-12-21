@@ -9,6 +9,7 @@ import {
   GEMMA_4_26B_A4B_IT_ID,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
+  autoRouterModelId,
   customRouterModelId,
   isCustomRouterModelId,
   type AutoRouter,
@@ -46,7 +47,7 @@ const UNKNOWN_PRICING: AutoModelPricing = {
 };
 
 export const KILO_AUTO_FRONTIER_MODEL: AutoModel = {
-  id: 'kilo-auto/frontier',
+  id: autoRouterModelId('frontier'),
   name: 'Auto Frontier',
   description: 'Highest performance and capability for any task.',
   context_length: 1_000_000,
@@ -111,7 +112,7 @@ export const AUTO_SMALL_TARGET_MODELS = {
 
 export const KILO_AUTO_EFFICIENT_MODEL: AutoModel = {
   ...KILO_AUTO_BALANCED_MODEL,
-  id: 'kilo-auto/efficient',
+  id: autoRouterModelId('efficient'),
   name: 'Auto Efficient',
   description:
     'Routes each request to the cheapest model that gets the job done, based on continuously benchmarked accuracy and cost.',

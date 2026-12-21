@@ -1,3 +1,4 @@
+import { autoRouterModelId } from '@kilocode/auto-routing-contracts';
 import { z } from 'zod';
 import type { ProdMetrics, ShadowMetrics } from './schema';
 
@@ -103,7 +104,7 @@ WITH decisions AS (
   JOIN microdollar_usage_metadata meta ON meta.session_id = d."sessionId"
   JOIN microdollar_usage usage ON usage.id = meta.id AND usage.model = d."decidedModel"
   JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
-  WHERE am.auto_model IN ('kilo-auto/efficient', 'kilo-auto/balanced')
+  WHERE am.auto_model IN ('${autoRouterModelId('efficient')}', 'kilo-auto/balanced')
     AND meta.created_at >= '${start}'::timestamptz
     AND meta.created_at < '${end}'::timestamptz
     AND usage.created_at >= '${start}'::timestamptz

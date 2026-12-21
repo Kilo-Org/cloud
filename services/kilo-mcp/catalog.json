@@ -14286,34 +14286,63 @@
               "maxItems": 50,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[a-z0-9][a-z0-9-]*$"
-                  },
-                  "rawMarkdown": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100000
-                  },
-                  "files": {
+                "anyOf": [
+                  {
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "maxLength": 200
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "rawMarkdown": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100000
+                      },
+                      "files": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 100000
+                        }
+                      },
+                      "source": {
+                        "not": {}
+                      }
                     },
-                    "additionalProperties": {
-                      "type": "string",
-                      "maxLength": 100000
-                    }
+                    "required": [
+                      "name",
+                      "rawMarkdown"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 140,
+                        "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "source"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "name",
-                  "rawMarkdown"
                 ]
               }
             },
@@ -14404,46 +14433,7 @@
                             "propertyNames": {
                               "type": "string"
                             },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "allow",
-                                        "ask",
-                                        "deny"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          "allow",
-                                          "ask",
-                                          "deny"
-                                        ]
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
+                            "additionalProperties": {}
                           }
                         ]
                       },
@@ -14982,34 +14972,63 @@
               "maxItems": 50,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[a-z0-9][a-z0-9-]*$"
-                  },
-                  "rawMarkdown": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100000
-                  },
-                  "files": {
+                "anyOf": [
+                  {
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "maxLength": 200
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "rawMarkdown": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100000
+                      },
+                      "files": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 100000
+                        }
+                      },
+                      "source": {
+                        "not": {}
+                      }
                     },
-                    "additionalProperties": {
-                      "type": "string",
-                      "maxLength": 100000
-                    }
+                    "required": [
+                      "name",
+                      "rawMarkdown"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 140,
+                        "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "source"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "name",
-                  "rawMarkdown"
                 ]
               }
             },
@@ -15100,46 +15119,7 @@
                             "propertyNames": {
                               "type": "string"
                             },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "allow",
-                                        "ask",
-                                        "deny"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          "allow",
-                                          "ask",
-                                          "deny"
-                                        ]
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
+                            "additionalProperties": {}
                           }
                         ]
                       },
@@ -28479,34 +28459,63 @@
                   "maxItems": 50,
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100,
-                        "pattern": "^[a-z0-9][a-z0-9-]*$"
-                      },
-                      "rawMarkdown": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100000
-                      },
-                      "files": {
+                    "anyOf": [
+                      {
                         "type": "object",
-                        "propertyNames": {
-                          "type": "string",
-                          "maxLength": 200
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "rawMarkdown": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100000
+                          },
+                          "files": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "source": {
+                            "not": {}
+                          }
                         },
-                        "additionalProperties": {
-                          "type": "string",
-                          "maxLength": 100000
-                        }
+                        "required": [
+                          "name",
+                          "rawMarkdown"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 140,
+                            "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "source"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "name",
-                      "rawMarkdown"
                     ]
                   }
                 },
@@ -28597,46 +28606,7 @@
                                 "propertyNames": {
                                   "type": "string"
                                 },
-                                "additionalProperties": {
-                                  "anyOf": [
-                                    {
-                                      "anyOf": [
-                                        {
-                                          "type": "string",
-                                          "enum": [
-                                            "allow",
-                                            "ask",
-                                            "deny"
-                                          ]
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "object",
-                                      "propertyNames": {
-                                        "type": "string"
-                                      },
-                                      "additionalProperties": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "enum": [
-                                              "allow",
-                                              "ask",
-                                              "deny"
-                                            ]
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ]
-                                      }
-                                    }
-                                  ]
-                                }
+                                "additionalProperties": {}
                               }
                             ]
                           },
@@ -29181,34 +29151,63 @@
                   "maxItems": 50,
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100,
-                        "pattern": "^[a-z0-9][a-z0-9-]*$"
-                      },
-                      "rawMarkdown": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100000
-                      },
-                      "files": {
+                    "anyOf": [
+                      {
                         "type": "object",
-                        "propertyNames": {
-                          "type": "string",
-                          "maxLength": 200
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "rawMarkdown": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100000
+                          },
+                          "files": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "source": {
+                            "not": {}
+                          }
                         },
-                        "additionalProperties": {
-                          "type": "string",
-                          "maxLength": 100000
-                        }
+                        "required": [
+                          "name",
+                          "rawMarkdown"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 140,
+                            "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "source"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "name",
-                      "rawMarkdown"
                     ]
                   }
                 },
@@ -29299,46 +29298,7 @@
                                 "propertyNames": {
                                   "type": "string"
                                 },
-                                "additionalProperties": {
-                                  "anyOf": [
-                                    {
-                                      "anyOf": [
-                                        {
-                                          "type": "string",
-                                          "enum": [
-                                            "allow",
-                                            "ask",
-                                            "deny"
-                                          ]
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "object",
-                                      "propertyNames": {
-                                        "type": "string"
-                                      },
-                                      "additionalProperties": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "enum": [
-                                              "allow",
-                                              "ask",
-                                              "deny"
-                                            ]
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ]
-                                      }
-                                    }
-                                  ]
-                                }
+                                "additionalProperties": {}
                               }
                             ]
                           },

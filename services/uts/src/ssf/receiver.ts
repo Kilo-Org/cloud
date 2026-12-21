@@ -129,6 +129,10 @@ const RiscOptionalReasonSchema = z.object({
 const RiscIdentifierChangedSchema = z.object({
   'new-value': z.string().min(1).max(320).optional(),
 });
+
+const PhoneNumberSubjectSchema = z.object({
+  format: z.literal('phone_number'),
+});
 const VerificationSchema = z.object({ state: z.string().max(1024).optional() });
 
 type Action = { kind: 'end_sessions' } | { kind: 'ignore'; why: string } | { kind: 'invalid' };
@@ -175,7 +179,12 @@ function actionOf({ eventType, event }: VerifiedSet): Action {
     case RISC_SESSIONS_REVOKED:
       return RiscOptionalReasonSchema.safeParse(event).success ? END_SESSIONS : INVALID;
     case RISC_IDENTIFIER_CHANGED:
-      return RiscIdentifierChangedSchema.safeParse(event).success ? END_SESSIONS : INVALID;
+      if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
+      // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
+      // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
+      return PhoneNumberSubjectSchema.safeParse(set.subId).success
+        ? { kind: 'ignore', why: 'unsupported_subject_format' }
+        : END_SESSIONS;
     case SSF_VERIFICATION:
       return VerificationSchema.safeParse(event).success
         ? { kind: 'ignore', why: 'verification' }

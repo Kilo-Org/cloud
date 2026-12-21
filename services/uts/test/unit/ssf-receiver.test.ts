@@ -552,6 +552,16 @@ describe('SSF transmitter configuration and discovery', () => {
     expect(badClaimsRes.status).toBe(400);
     expect(await badClaimsRes.json()).toMatchObject({ err: 'invalid_request' });
     expect(badClaims.applied).toHaveLength(0);
+
+    // RISC 1.0 §2.5 phone_number subjects on identifier-changed are accepted and ignored (202).
+    const phone = harness({ accounts: ['acc-risc'] });
+    const phoneToken = await signSet({
+      sub_id: { format: 'phone_number', phone_number: '+12065550100' },
+      events: { [RISC_IDENTIFIER_CHANGED]: { 'new-value': '+12065550199' } },
+    });
+    const phoneRes = await handleSsfEvents(post(phoneToken), phone.deps);
+    expect(phoneRes.status).toBe(202);
+    expect(phone.applied).toHaveLength(0);
   });
 
   it('publishes receiver metadata at /ssf/receiver (not transmitter /.well-known/ssf-configuration) with CAEP + RISC events', () => {

@@ -5,11 +5,23 @@ import {
   deriveGrafanaProxySecret,
   fingerprintGrafanaProxySecret,
 } from './proxy-secret';
-import { GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY, GrafanaContainer } from './worker';
+import app, {
+  GRAFANA_CONTAINER_SECRET_FINGERPRINT_KEY,
+  GrafanaContainer,
+  STRIPPED_REQUEST_HEADERS,
+} from './worker';
 
 const readSecretStateMock = vi.hoisted(() => vi.fn());
 
 vi.mock('./secrets', () => ({ readSecretState: readSecretStateMock }));
+
+vi.mock('./cf-access.middleware', () => ({
+  withCloudflareAccess:
+    () => async (c: { set: (key: string, value: string) => void }, next: () => Promise<void>) => {
+      c.set('userIdentity', 'operator@example.test');
+      await next();
+    },
+}));
 
 vi.mock('@cloudflare/containers', () => {
   class Container {
@@ -219,5 +231,40 @@ describe('GrafanaContainer start secret tracking', () => {
     expect(forwarded[1]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBe(
       await deriveGrafanaProxySecret('second-key')
     );
+  });
+});
+
+describe('inbound request sanitization', () => {
+  it('strips the canonical Grafana proxy-secret header before forwarding to the container', async () => {
+    const forwarded: Request[] = [];
+    const env = {
+      GRAFANA_CONTAINER: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (request: Request) => {
+            forwarded.push(request);
+            return new Response('ok');
+          },
+        }),
+      },
+    };
+
+    const response = await app.fetch(
+      new Request('https://example.test/api/search', {
+        headers: {
+          [GRAFANA_PROXY_SECRET_HEADER]: 'spoofed-secret',
+          'x-webauth-user': 'attacker',
+          authorization: 'Bearer attacker',
+        },
+      }),
+      env as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+    expect(STRIPPED_REQUEST_HEADERS.has(GRAFANA_PROXY_SECRET_HEADER.toLowerCase())).toBe(true);
+    expect(forwarded[0]!.headers.get(GRAFANA_PROXY_SECRET_HEADER)).toBeNull();
+    expect(forwarded[0]!.headers.get('x-webauth-user')).toBe('operator@example.test');
+    expect(forwarded[0]!.headers.get('authorization')).toBeNull();
   });
 });

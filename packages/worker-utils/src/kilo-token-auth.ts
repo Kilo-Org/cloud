@@ -8,6 +8,7 @@ import { getCachedSecret } from './cached-secret';
 import {
   DeviceSessionLookupError,
   findActiveDeviceSession,
+  isActiveDeviceSession,
   deviceSessionIdSchema,
 } from './device-session-auth';
 import { verifyKiloToken, type KiloTokenPayload } from './kilo-token';
@@ -120,7 +121,10 @@ export async function findKiloUserPepperWithDeviceSession(
     return {
       pepper: row.api_token_pepper ?? null,
       blocked: Boolean(row.blocked_at || row.blocked_reason),
-      deviceSessionActive: Boolean(row.device_session_active),
+      deviceSessionActive:
+        typeof row.device_session_active === 'boolean'
+          ? row.device_session_active
+          : await isActiveDeviceSession(db, deviceSessionId, userId),
     };
   } catch {
     throw new DeviceSessionLookupError();
@@ -245,6 +249,18 @@ async function verifyKiloBearer(
   let deviceSessionActive = true;
   if (deviceSessionId !== undefined && params.getUserAuthWithDeviceSession) {
     const combined = await params.getUserAuthWithDeviceSession(
+      params.connectionString,
+      payload.kiloUserId,
+      deviceSessionId
+    );
+    result = combined;
+    deviceSessionActive = combined?.deviceSessionActive ?? false;
+  } else if (
+    deviceSessionId !== undefined &&
+    !params.getUserPepper &&
+    !params.getActiveDeviceSession
+  ) {
+    const combined = await findKiloUserPepperWithDeviceSession(
       params.connectionString,
       payload.kiloUserId,
       deviceSessionId

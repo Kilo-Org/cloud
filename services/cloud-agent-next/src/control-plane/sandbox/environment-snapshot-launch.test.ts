@@ -634,6 +634,8 @@ describe('environmentSnapshotDecision', () => {
 
 describe('build state partitions', () => {
   it('partitions BUILD_STATES exhaustively from BUILD_OUTCOMES', () => {
+    expect(ACTIVE_STATES).toEqual(['queued', 'preparing', 'capturing', 'publishing', 'stopping']);
+    expect(TERMINAL_STATES).toEqual(['succeeded', 'failed', 'canceled', 'obsolete']);
     expect(TERMINAL_STATES).toEqual(BUILD_OUTCOMES);
     expect(ACTIVE_STATES).toEqual(
       BUILD_STATES.filter(state => !(BUILD_OUTCOMES as readonly string[]).includes(state))
@@ -646,6 +648,13 @@ describe('build state partitions', () => {
   });
 
   it('classifies snapshot build activity for every build state', () => {
+    const activeStates = new Set<string>([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+    ]);
     for (const state of BUILD_STATES) {
       const decision = environmentSnapshotDecision(
         { ...CANDIDATE, buildCommands: 1 },
@@ -661,7 +670,7 @@ describe('build state partitions', () => {
       );
       expect(decision.kind).toBe('blocked');
       if (decision.kind !== 'blocked') continue;
-      const active = !TERMINAL_STATES.includes(state);
+      const active = activeStates.has(state);
       if (active) {
         expect(decision.block.reason).toBe('environment_building');
       } else {

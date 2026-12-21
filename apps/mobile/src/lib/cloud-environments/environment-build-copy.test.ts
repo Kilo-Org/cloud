@@ -52,10 +52,26 @@ function status(overrides: Partial<EnvironmentBuildStatusRow> = {}): Environment
 
 describe('isBuildActive', () => {
   it('treats every non-terminal state as running', () => {
-    expect(isBuildActive(build({ state: 'queued' }))).toBe(true);
-    expect(isBuildActive(build({ state: 'stopping' }))).toBe(true);
-    expect(isBuildActive(build({ state: 'succeeded' }))).toBe(false);
-    expect(isBuildActive(build({ state: 'failed' }))).toBe(false);
+    const active = new Set<EnvironmentBuildSummaryRow['state']>([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+    ]);
+    for (const state of [
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ] as const satisfies readonly EnvironmentBuildSummaryRow['state'][]) {
+      expect(isBuildActive(build({ state }))).toBe(active.has(state));
+    }
     expect(isBuildActive(null)).toBe(false);
     expect(isBuildActive(undefined)).toBe(false);
   });

@@ -4,6 +4,7 @@ import {
   buildStageLabel,
   failureText,
   formatAge,
+  isBuildActive,
   setupBudgetWarning,
   stalenessText,
   type EnvironmentBuildStatus,
@@ -61,6 +62,31 @@ const PUBLISHED = {
 };
 
 describe('environment build display', () => {
+  it('classifies every lifecycle state as active or terminal', () => {
+    const active = new Set<EnvironmentBuildSummary['state']>([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+    ]);
+    for (const state of [
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ] as const satisfies readonly EnvironmentBuildSummary['state'][]) {
+      expect(isBuildActive(summary({ state }))).toBe(active.has(state));
+    }
+    expect(isBuildActive(null)).toBe(false);
+    expect(isBuildActive(undefined)).toBe(false);
+  });
+
   it('names the active stage from the coordinator state and builder step', () => {
     expect(buildStageLabel(summary({ state: 'queued' }))).toBe('Queued');
     expect(buildStageLabel(summary({ step: 'setup' }))).toBe('Running setup commands');

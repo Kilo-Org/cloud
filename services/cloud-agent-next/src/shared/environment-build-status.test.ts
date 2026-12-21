@@ -221,7 +221,11 @@ describe('environment build status contracts', () => {
   });
 
   it('reuses the canonical sandbox-sdk schemas instead of copying them', () => {
+    expect(shared.ENVIRONMENT_BUILD_ACTIVE_STATES).toBe(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES);
+    expect(shared.ENVIRONMENT_BUILD_OUTCOMES).toBe(canonical.ENVIRONMENT_BUILD_OUTCOMES);
     expect(shared.ENVIRONMENT_BUILD_PUBLIC_STATES).toBe(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES);
+    expect(shared.isEnvironmentBuildActiveState).toBe(canonical.isEnvironmentBuildActiveState);
+    expect(shared.isEnvironmentBuildOutcome).toBe(canonical.isEnvironmentBuildOutcome);
     expect(shared.environmentBuildSummarySchema).toBe(canonical.environmentBuildSummarySchema);
     expect(shared.environmentSnapshotSummarySchema).toBe(
       canonical.environmentSnapshotSummarySchema
@@ -232,6 +236,26 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
     );
+  });
+
+  it('partitions the public lifecycle states from one active/outcome source of truth', () => {
+    const active = ['queued', 'preparing', 'capturing', 'publishing', 'stopping'] as const;
+    const outcomes = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
+    expect(canonical.ENVIRONMENT_BUILD_ACTIVE_STATES).toEqual(active);
+    expect(canonical.ENVIRONMENT_BUILD_OUTCOMES).toEqual(outcomes);
+    expect(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES).toEqual([...active, ...outcomes]);
+    expect(new Set(canonical.ENVIRONMENT_BUILD_PUBLIC_STATES).size).toBe(
+      canonical.ENVIRONMENT_BUILD_PUBLIC_STATES.length
+    );
+    expect(active.filter(state => (outcomes as readonly string[]).includes(state))).toEqual([]);
+    for (const state of canonical.ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      expect(canonical.isEnvironmentBuildActiveState(state)).toBe(
+        (active as readonly string[]).includes(state)
+      );
+      expect(canonical.isEnvironmentBuildOutcome(state)).toBe(
+        (outcomes as readonly string[]).includes(state)
+      );
+    }
   });
 
   it('rejects unexpected fields on the shared strict schemas', () => {

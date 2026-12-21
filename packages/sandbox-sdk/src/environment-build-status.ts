@@ -7,17 +7,36 @@ import { z } from 'zod';
  * command text and no log of credentials ever crosses this boundary.
  */
 
-export const ENVIRONMENT_BUILD_PUBLIC_STATES = [
+export const ENVIRONMENT_BUILD_ACTIVE_STATES = [
   'queued',
   'preparing',
   'capturing',
   'publishing',
   'stopping',
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
 ] as const;
+
+export const ENVIRONMENT_BUILD_OUTCOMES = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
+
+export const ENVIRONMENT_BUILD_PUBLIC_STATES = [
+  ...ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ...ENVIRONMENT_BUILD_OUTCOMES,
+] as const;
+
+export type EnvironmentBuildState = (typeof ENVIRONMENT_BUILD_PUBLIC_STATES)[number];
+export type EnvironmentBuildActiveState = (typeof ENVIRONMENT_BUILD_ACTIVE_STATES)[number];
+export type EnvironmentBuildOutcome = (typeof ENVIRONMENT_BUILD_OUTCOMES)[number];
+
+export function isEnvironmentBuildActiveState(
+  state: EnvironmentBuildState
+): state is EnvironmentBuildActiveState {
+  return (ENVIRONMENT_BUILD_ACTIVE_STATES as readonly string[]).includes(state);
+}
+
+export function isEnvironmentBuildOutcome(
+  state: EnvironmentBuildState
+): state is EnvironmentBuildOutcome {
+  return (ENVIRONMENT_BUILD_OUTCOMES as readonly string[]).includes(state);
+}
 
 export const environmentBuildSummarySchema = z
   .object({
@@ -26,7 +45,7 @@ export const environmentBuildSummarySchema = z
     trigger: z.enum(['manual', 'session']),
     state: z.enum(ENVIRONMENT_BUILD_PUBLIC_STATES),
     /** The terminal state a stopping build enters once cleanup is confirmed. */
-    outcome: z.enum(['succeeded', 'failed', 'canceled', 'obsolete']).nullable(),
+    outcome: z.enum(ENVIRONMENT_BUILD_OUTCOMES).nullable(),
     step: z.enum(['clone', 'setup', 'cleanup', 'archive']).nullable(),
     failureReason: z.string().nullable(),
     failureDetail: z.string().nullable(),

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_OUTCOMES,
   ENVIRONMENT_BUILD_PUBLIC_STATES,
   environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
@@ -7,9 +9,13 @@ import {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
   environmentSnapshotSummarySchema,
+  isEnvironmentBuildActiveState,
+  isEnvironmentBuildOutcome,
 } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 
 export {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_OUTCOMES,
   ENVIRONMENT_BUILD_PUBLIC_STATES,
   environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
@@ -17,11 +23,16 @@ export {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
   environmentSnapshotSummarySchema,
+  isEnvironmentBuildActiveState,
+  isEnvironmentBuildOutcome,
 };
 export type {
   EnvironmentBuildAccepted,
+  EnvironmentBuildActiveState,
   EnvironmentBuildCancelResult,
   EnvironmentBuildLogs,
+  EnvironmentBuildOutcome,
+  EnvironmentBuildState,
   EnvironmentBuildStatus,
   EnvironmentBuildSummary,
   EnvironmentSnapshotSummary,

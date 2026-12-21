@@ -76,18 +76,14 @@ export const INTERNAL_AUTH_ANALYTICS_LAYOUT = {
 
 type InternalAuthAnalyticsBlobField = keyof typeof INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs;
 
-const ANALYTICS_BLOB_FIELDS = [
-  'receiver',
-  'route',
-  'auth',
-  'caller',
-] as const satisfies readonly InternalAuthAnalyticsBlobField[];
-
 /** Blob fields in their Analytics Engine column order, derived from the shared layout. */
-const ANALYTICS_BLOB_ORDER = ANALYTICS_BLOB_FIELDS.map(field => ({
-  field,
-  position: Number(INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs[field].slice('blob'.length)),
-}))
+const ANALYTICS_BLOB_ORDER = (
+  Object.keys(INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs) as InternalAuthAnalyticsBlobField[]
+)
+  .map(field => ({
+    field,
+    position: Number(INTERNAL_AUTH_ANALYTICS_LAYOUT.blobs[field].slice('blob'.length)),
+  }))
   .sort((a, b) => a.position - b.position)
   .map(({ field }) => field);
 

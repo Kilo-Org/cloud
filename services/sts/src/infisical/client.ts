@@ -321,14 +321,17 @@ async function managerFetch(
   }
 }
 
+type AccessToken = { value: string; expiresAt: number; generation: number };
+
 /**
  * Plain-REST client for Infisical Cloud. It logs in with Infisical JWT Auth using a JWT the
  * signer object issues, keeps the access token until shortly before it expires, and merges
  * concurrent logins into one. Values and tokens stay inside this instance.
  */
 export class InfisicalClient {
-  private token: { value: string; expiresAt: number } | null = null;
-  private pendingLogin: Promise<string> | null = null;
+  private token: AccessToken | null = null;
+  private pendingLogin: Promise<AccessToken> | null = null;
+  private tokenGeneration = 0;
   /**
    * A Durable Object owns its client and may merge concurrent logins into one. A Worker-scope
    * client (secret CRUD) serves unrelated requests, so one caller's login must never join or
@@ -344,10 +347,17 @@ export class InfisicalClient {
     this.sharePendingLogin = options.sharePendingLogin ?? true;
   }
 
-  private login(deadlineMs?: number): Promise<string> {
+  private invalidateToken(): void {
+    if (this.token === null) return;
+    this.token = null;
+    // Tell every in-flight operation that its memoized token is no longer valid.
+    this.tokenGeneration += 1;
+  }
+
+  private loginToken(deadlineMs?: number): Promise<AccessToken> {
     const cached = this.token;
     if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
-      return Promise.resolve(cached.value);
+      return Promise.resolve(cached);
     }
     if (!this.sharePendingLogin) return this.performLogin(deadlineMs);
     if (this.pendingLogin !== null) {
@@ -364,29 +374,45 @@ export class InfisicalClient {
     return pending;
   }
 
+  private login(deadlineMs?: number): Promise<string> {
+    const cached = this.token;
+    if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
+      return Promise.resolve(cached.value);
+    }
+    return this.loginToken(deadlineMs).then(token => token.value);
+  }
+
   /**
    * A login function scoped to one multi-request operation. Worker-scope clients still never
    * merge unrelated callers, but every request of the same operation shares one pending login.
    */
   private createOperationLogin(): LoginFn {
-    let token: string | null = null;
+    let token: AccessToken | null = null;
     let pending: Promise<string> | null = null;
     return deadlineMs => {
-      if (token !== null) return Promise.resolve(token);
+      if (token !== null) {
+        if (
+          token.generation === this.tokenGeneration &&
+          token.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()
+        ) {
+          return Promise.resolve(token.value);
+        }
+        token = null;
+      }
       const cached = this.token;
       if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
-        token = cached.value;
-        return Promise.resolve(token);
+        token = cached;
+        return Promise.resolve(token.value);
       }
       let current = pending;
       if (current === null) {
         const request = this.sharePendingLogin
-          ? this.login(deadlineMs)
+          ? this.loginToken(deadlineMs)
           : this.performLogin(deadlineMs);
         current = request
-          .then(value => {
-            token = value;
-            return value;
+          .then(access => {
+            token = access;
+            return access.value;
           })
           .finally(() => {
             pending = null;
@@ -401,7 +427,7 @@ export class InfisicalClient {
     return login === undefined ? this.login(deadlineMs) : login(deadlineMs);
   }
 
-  private async performLogin(deadlineMs?: number): Promise<string> {
+  private async performLogin(deadlineMs?: number): Promise<AccessToken> {
     if (deadlineMs !== undefined && deadlineMs - Date.now() <= 0) {
       throw new ManagerUnreachableError('manager operation deadline exceeded', null);
     }
@@ -426,11 +452,13 @@ export class InfisicalClient {
     if (!parsed.success) {
       throw new ManagerUnreachableError('manager login response did not match', null);
     }
-    this.token = {
+    const token = {
       value: parsed.data.accessToken,
       expiresAt: Date.now() + parsed.data.expiresIn * 1000,
+      generation: this.tokenGeneration,
     };
-    return parsed.data.accessToken;
+    this.token = token;
+    return token;
   }
 
   /**
@@ -498,7 +526,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return {
@@ -746,7 +774,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -785,8 +813,10 @@ export class InfisicalClient {
     const seen = new Set<string>(folders);
     let frontier: string[] = ['/'];
     while (frontier.length > 0) {
-      const listings = await Promise.all(
-        frontier.map(async folder => {
+      const next: string[] = [];
+      const failure = await forEachBatch(
+        frontier,
+        async folder => {
           const children = await schedule(async () => {
             const listed = await this.listSubfolders(
               environmentSlug,
@@ -803,39 +833,42 @@ export class InfisicalClient {
             return listed;
           });
           return { folder, children };
-        })
+        },
+        listings => {
+          for (const { folder, children } of listings) {
+            if (children === undefined) continue;
+            if (children === null) {
+              return { status: 'unreachable', detail: 'manager folder list failed' } as const;
+            }
+            for (const name of children) {
+              const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
+              if (isMintingFolder(child)) continue;
+              if (seen.has(child)) continue;
+              if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
+                const tooDeep = {
+                  status: 'unreachable' as const,
+                  detail: 'manager folder tree too deep',
+                };
+                options.reportFailure?.(tooDeep);
+                return tooDeep;
+              }
+              seen.add(child);
+              folders.push(child);
+              if (folders.length > CRUD_MAX_FOLDERS) {
+                const tooLarge = {
+                  status: 'unreachable' as const,
+                  detail: 'manager folder tree too large',
+                };
+                options.reportFailure?.(tooLarge);
+                return tooLarge;
+              }
+              next.push(child);
+            }
+          }
+          return undefined;
+        }
       );
-      const next: string[] = [];
-      for (const { folder, children } of listings) {
-        if (children === undefined) continue;
-        if (children === null) {
-          return { status: 'unreachable', detail: 'manager folder list failed' };
-        }
-        for (const name of children) {
-          const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
-          if (isMintingFolder(child)) continue;
-          if (seen.has(child)) continue;
-          if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
-            const failure = {
-              status: 'unreachable' as const,
-              detail: 'manager folder tree too deep',
-            };
-            options.reportFailure?.(failure);
-            return failure;
-          }
-          seen.add(child);
-          folders.push(child);
-          if (folders.length > CRUD_MAX_FOLDERS) {
-            const failure = {
-              status: 'unreachable' as const,
-              detail: 'manager folder tree too large',
-            };
-            options.reportFailure?.(failure);
-            return failure;
-          }
-          next.push(child);
-        }
-      }
+      if (failure !== undefined) return failure;
       frontier = next;
     }
     return { status: 'fresh', folders };
@@ -858,7 +891,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return null;
@@ -945,7 +978,7 @@ export class InfisicalClient {
           path: parentPath,
         }),
       });
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       void response.body?.cancel().catch(() => undefined);
       return response.ok;
     } catch {
@@ -1038,7 +1071,7 @@ export class InfisicalClient {
         { headers: { authorization: `Bearer ${token}` } },
         deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) throw unreachableFor(response, 'crud read');
       const read = await readCappedJsonResult(response, CRUD_METADATA_MAX_BYTES);
       if (!read.ok) {
@@ -1119,7 +1152,7 @@ export class InfisicalClient {
         void response.body?.cancel().catch(() => undefined);
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (!response.ok) throw unreachableFor(response, 'crud read');
       const parsed = CrudListResponseSchema.safeParse(await readCappedJson(response, limit));
       if (!parsed.success) {
@@ -1208,7 +1241,7 @@ export class InfisicalClient {
         },
         params.deadlineMs
       );
-      if (response.status === 401 || response.status === 403) this.token = null;
+      if (response.status === 401 || response.status === 403) this.invalidateToken();
       if (response.status === 404) {
         void response.body?.cancel().catch(() => undefined);
         return { status: 'not_found' };
@@ -1280,7 +1313,7 @@ export class InfisicalClient {
     }
     if (response.status === 401 || response.status === 403) {
       // A revoked or rotated token must not be reused on the next attempt.
-      this.token = null;
+      this.invalidateToken();
     }
     if (!response.ok) throw unreachableFor(response, 'read');
 

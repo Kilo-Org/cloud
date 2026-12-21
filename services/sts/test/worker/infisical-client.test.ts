@@ -689,7 +689,7 @@ describe('InfisicalClient delete scan', () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname === '/api/v1/auth/jwt-auth/login') {
         logins += 1;
-        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 60 });
+        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 });
       }
       if (url.pathname === '/api/v1/projects/project-1') {
         return Response.json({ project: { environments: [{ slug: 'production' }] } });
@@ -801,6 +801,115 @@ describe('InfisicalClient CRUD metadata inventory', () => {
     }
   });
 
+  it('refreshes an operation token that expires during the metadata fallback', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let logins = 0;
+    const presentedTokens: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        logins += 1;
+        return Response.json({ accessToken: `token-${logins}`, expiresIn: 600 });
+      }
+      if (authorization !== null) {
+        presentedTokens.push(authorization.replace(/^Bearer\s+/, ''));
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        if (url.searchParams.get('recursive') === 'true') {
+          return new Response(new ReadableStream({ cancel }), {
+            headers: { 'Content-Length': String(4 * 1024 * 1024 + 1) },
+          });
+        }
+        return Response.json({ secrets: [] });
+      }
+      if (url.pathname === '/api/v1/folders') {
+        const path = url.searchParams.get('path') ?? '/';
+        if (path === '/') {
+          now += 600_000;
+          return Response.json({ folders: [{ name: 'workloads' }] });
+        }
+        return Response.json({ folders: [] });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    try {
+      const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+        sharePendingLogin: false,
+      });
+      await expect(client.listMetadataForCrud('development')).resolves.toEqual({
+        status: 'fresh',
+        secrets: [],
+        hidden: 0,
+      });
+      expect(logins).toBe(2);
+      expect(presentedTokens).toContain('token-1');
+      expect(presentedTokens).toContain('token-2');
+      expect(presentedTokens.at(-1)).toBe('token-2');
+    } finally {
+      nowSpy.mockRestore();
+      cleanup.resolve();
+    }
+  });
+
+  it('refreshes an operation token invalidated during the metadata fallback', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    let logins = 0;
+    let invalidated = false;
+    const presentedTokens: string[] = [];
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        logins += 1;
+        return Response.json({ accessToken: `token-${logins}`, expiresIn: 600 });
+      }
+      if (authorization !== null) {
+        presentedTokens.push(authorization.replace(/^Bearer\s+/, ''));
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        if (url.searchParams.get('recursive') === 'true') {
+          return new Response(new ReadableStream({ cancel }), {
+            headers: { 'Content-Length': String(4 * 1024 * 1024 + 1) },
+          });
+        }
+        return Response.json({ secrets: [] });
+      }
+      if (url.pathname === '/api/v1/projects/project-1') {
+        return new Response('expired', { status: 401 });
+      }
+      if (url.pathname === '/api/v1/folders') {
+        const path = url.searchParams.get('path') ?? '/';
+        if (path === '/' && !invalidated) {
+          invalidated = true;
+          await client.listProjectEnvironmentsForCrud();
+          return Response.json({ folders: [{ name: 'workloads' }] });
+        }
+        return Response.json({ folders: [] });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    try {
+      await expect(client.listMetadataForCrud('development')).resolves.toEqual({
+        status: 'fresh',
+        secrets: [],
+        hidden: 0,
+      });
+      expect(logins).toBe(2);
+      expect(presentedTokens).toContain('token-1');
+      expect(presentedTokens.at(-1)).toBe('token-2');
+    } finally {
+      cleanup.resolve();
+    }
+  });
+
   it('logs in once per Worker-scope metadata read with an expiring token', async () => {
     const cleanup = Promise.withResolvers<void>();
     const cancel = vi.fn(() => cleanup.promise);
@@ -810,7 +919,7 @@ describe('InfisicalClient CRUD metadata inventory', () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname === '/api/v1/auth/jwt-auth/login') {
         logins += 1;
-        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 60 });
+        return Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 });
       }
       if (url.pathname === '/api/v4/secrets') {
         if (url.searchParams.get('recursive') === 'true') {
@@ -838,6 +947,43 @@ describe('InfisicalClient CRUD metadata inventory', () => {
         hidden: 0,
       });
       expect(logins).toBe(1);
+    } finally {
+      cleanup.resolve();
+    }
+  });
+
+  it('stops the metadata folder fallback after one bounded frontier batch on failure', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const childNames = Array.from({ length: 20 }, (_, index) => `f${index}`);
+    let folderListings = 0;
+    standInStep(call => {
+      const path =
+        call.url.searchParams.get('secretPath') ?? call.url.searchParams.get('path') ?? '';
+      if (call.url.pathname === '/api/v4/secrets') {
+        if (call.url.searchParams.get('recursive') === 'true') {
+          return new Response(new ReadableStream({ cancel }), {
+            headers: { 'Content-Length': String(4 * 1024 * 1024 + 1) },
+          });
+        }
+        return Response.json({ secrets: [] });
+      }
+      if (call.url.pathname === '/api/v1/folders') {
+        folderListings += 1;
+        if (path === '/') {
+          return Response.json({ folders: childNames.map(name => ({ name })) });
+        }
+        return new Response('down', { status: 500 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    try {
+      const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+      await expect(client.listMetadataForCrud('development')).resolves.toEqual({
+        status: 'unreachable',
+        detail: 'manager folder list failed',
+      });
+      expect(folderListings).toBe(1 + 8);
     } finally {
       cleanup.resolve();
     }

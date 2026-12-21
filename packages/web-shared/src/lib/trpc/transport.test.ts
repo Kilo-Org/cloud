@@ -5,7 +5,12 @@ import {
   UNCONFIRMED_MESSAGE_SEND_MESSAGE,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { AccountBlockedError, RetryAfterError, trpcErrorFormatter } from './transport';
+import {
+  AccountBlockedError,
+  RetryAfterError,
+  TrpcErrorDataSchema,
+  trpcErrorFormatter,
+} from './transport';
 
 function format(cause: unknown) {
   const error = new TRPCError({
@@ -40,6 +45,35 @@ function shapeFor(error: TRPCError) {
     },
   };
 }
+
+describe('TrpcErrorDataSchema clientError contract', () => {
+  const baseData = {
+    code: 'FORBIDDEN',
+    httpStatus: 403,
+    zodError: null,
+  };
+
+  test('accepts a canonical uppercase clientError code', () => {
+    expect(
+      TrpcErrorDataSchema.parse({
+        ...baseData,
+        clientError: { code: 'PENDING_QUEUE_FULL', message: 'Queue is full', retryable: true },
+      }).clientError
+    ).toEqual({ code: 'PENDING_QUEUE_FULL', message: 'Queue is full', retryable: true });
+  });
+
+  test.each(['lowercase', '9INVALID', '_PRIVATE', 'HAS-DASH'])(
+    'rejects malformed clientError code %j',
+    code => {
+      expect(
+        TrpcErrorDataSchema.safeParse({
+          ...baseData,
+          clientError: { code, message: 'nope', retryable: false },
+        }).success
+      ).toBe(false);
+    }
+  );
+});
 
 describe('trpcErrorFormatter support access reason', () => {
   test('surfaces the support access denial reason to the client', () => {

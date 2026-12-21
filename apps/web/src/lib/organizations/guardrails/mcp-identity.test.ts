@@ -1,4 +1,17 @@
-import { mcpIdentityKey, normalizePackageIdentifier, normalizeRemoteMcpUrl } from './mcp-identity';
+import { MCP_PACKAGE_ECOSYSTEMS as SHARED_PACKAGE_ECOSYSTEMS } from '@kilocode/db/schema-types';
+import {
+  MCP_PACKAGE_ECOSYSTEMS,
+  mcpIdentityKey,
+  normalizePackageIdentifier,
+  normalizeRemoteMcpUrl,
+} from './mcp-identity';
+
+describe('package ecosystems', () => {
+  it('reuses the shared schema contract instead of redeclaring the npm/pypi union', () => {
+    expect(MCP_PACKAGE_ECOSYSTEMS).toBe(SHARED_PACKAGE_ECOSYSTEMS);
+    expect(MCP_PACKAGE_ECOSYSTEMS).toEqual(['npm', 'pypi']);
+  });
+});
 
 describe('normalizeRemoteMcpUrl', () => {
   it.each([

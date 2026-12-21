@@ -1,13 +1,14 @@
-import type { OrganizationMcpGuardrailConfig } from '@kilocode/db/schema-types';
+import {
+  MCP_PACKAGE_ECOSYSTEMS,
+  type McpPackageEcosystem,
+  type McpTarget,
+  type OrganizationMcpGuardrailConfig,
+} from '@kilocode/db/schema-types';
 import type { Normalized } from './normalized';
 
 export type { Normalized } from './normalized';
-
-export type McpPackageEcosystem = 'npm' | 'pypi';
-
-export type McpTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: McpPackageEcosystem; identifier: string };
+export { MCP_PACKAGE_ECOSYSTEMS };
+export type { McpPackageEcosystem, McpTarget };
 
 const NPM_PACKAGE_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 const PYPI_PACKAGE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;

@@ -1862,11 +1862,28 @@ export const OrganizationGuardrailsSettingsSchema = z.object({
 
 export type OrganizationGuardrailsSettings = z.infer<typeof OrganizationGuardrailsSettingsSchema>;
 
+export const MCP_PACKAGE_ECOSYSTEMS = ['npm', 'pypi'] as const;
+export type McpPackageEcosystem = (typeof MCP_PACKAGE_ECOSYSTEMS)[number];
+
+export type McpTarget =
+  | { kind: 'remote'; url: string }
+  | { kind: 'package'; ecosystem: McpPackageEcosystem; identifier: string };
+
+/** Request validation shared by the connect route and the guardrail router. */
+export const McpTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
+  z.object({
+    kind: z.literal('package'),
+    ecosystem: z.enum(MCP_PACKAGE_ECOSYSTEMS),
+    identifier: z.string().max(300),
+  }),
+]);
+
 export type OrganizationMcpGuardrailConfig =
   | { kind: 'remote'; url: string }
   | {
       kind: 'package';
-      ecosystem: 'npm' | 'pypi';
+      ecosystem: McpPackageEcosystem;
       identifier: string;
       version_spec: string | null;
       /** True when a stored range or legacy minimum cannot be parsed. */
@@ -1885,9 +1902,7 @@ export type OrganizationGuardrailSource = {
 export const ORGANIZATION_MCP_CONNECT_DECISIONS = ['allowed', 'denied'] as const;
 export type OrganizationMcpConnectDecision = (typeof ORGANIZATION_MCP_CONNECT_DECISIONS)[number];
 
-export type OrganizationMcpConnectTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
+export type OrganizationMcpConnectTarget = McpTarget;
 
 // The Vercel AI Gateway inference regions: https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
 // The region list lives in @kilocode/app-shared/organizations so the audit-log

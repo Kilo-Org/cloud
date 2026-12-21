@@ -1,4 +1,5 @@
 import type {
+  McpTarget,
   OrganizationGuardrailConfig,
   OrganizationGuardrailEnforcement,
   OrganizationMcpGuardrailConfig,
@@ -12,12 +13,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq } from 'drizzle-orm';
 import { isKiloEncryptEnabled } from '../kilo-encrypt';
-import {
-  mcpIdentityKey,
-  normalizePackageIdentifier,
-  normalizeRemoteMcpUrl,
-  type McpTarget,
-} from './mcp-identity';
+import { mcpIdentityKey, normalizePackageIdentifier, normalizeRemoteMcpUrl } from './mcp-identity';
 import {
   checkVersion,
   classifyLegacyMinVersion,
@@ -187,9 +183,7 @@ export async function getOrganizationGuardrailsPolicy(
   };
 }
 
-export type McpConnectTargetInput =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
+export type McpConnectTargetInput = McpTarget;
 
 export type NormalizedMcpConnectTarget = {
   target: McpTarget;

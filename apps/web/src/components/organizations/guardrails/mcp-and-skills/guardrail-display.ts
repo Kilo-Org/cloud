@@ -1,10 +1,16 @@
 import type {
+  McpPackageEcosystem,
   OrganizationGuardrailConfig,
   OrganizationGuardrailSource,
   OrganizationGuardrailType,
   OrganizationMcpConnectDecision,
   OrganizationMcpConnectTarget,
 } from '@kilocode/db/schema-types';
+
+const PACKAGE_ECOSYSTEM_LABELS = {
+  npm: 'npm',
+  pypi: 'PyPI',
+} satisfies Record<McpPackageEcosystem, string>;
 
 export const GUARDRAIL_TYPE_LABELS = {
   mcp: 'MCP server',
@@ -28,7 +34,7 @@ export function configKindLabel(
   config: OrganizationGuardrailConfig | OrganizationMcpConnectTarget
 ): string {
   if (config.kind === 'remote') return 'Remote';
-  return config.ecosystem === 'npm' ? 'npm' : 'PyPI';
+  return PACKAGE_ECOSYSTEM_LABELS[config.ecosystem];
 }
 
 export function configIdentity(

@@ -214,6 +214,30 @@ describe('POST /api/organizations/[id]/guardrails/mcp-connections', () => {
     ]);
   });
 
+  test('accepts a PyPI package target from the shared contract', async () => {
+    const { organization } = await setup('shadow');
+
+    const response = await post(organization.id, {
+      client: 'cli',
+      connections: [
+        {
+          target: { kind: 'package', ecosystem: 'pypi', identifier: 'Acme_Server' },
+        },
+      ],
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).results).toEqual([
+      {
+        decision: 'denied',
+        reason: 'not_allowed',
+        identityKey: 'pypi:acme-server',
+        action: 'allow',
+        recorded: true,
+      },
+    ]);
+  });
+
   test('records a violation but does not block it in audit mode', async () => {
     const { organization } = await setup('shadow');
 

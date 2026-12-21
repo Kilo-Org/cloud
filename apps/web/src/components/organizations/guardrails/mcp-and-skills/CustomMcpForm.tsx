@@ -1,7 +1,10 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH } from '@kilocode/db/schema-types';
+import {
+  MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH,
+  type McpPackageEcosystem,
+} from '@kilocode/db/schema-types';
 import { useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
@@ -22,7 +25,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { configIdentity } from './guardrail-display';
 import type { OrganizationGuardrailRow } from './guardrail-types';
 
-type CustomKind = 'remote' | 'npm' | 'pypi';
+type CustomKind = 'remote' | McpPackageEcosystem;
 
 const KIND_OPTIONS = [
   { value: 'remote', label: 'Remote server (URL)' },

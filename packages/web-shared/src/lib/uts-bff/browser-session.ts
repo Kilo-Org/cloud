@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  BROWSER_SESSION_COALESCABLE_SCOPES,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
@@ -292,34 +293,11 @@ const MAX_SESSION_TOKENS = 256;
 // account/staff credentials and one-time confirmations always mint against UTS.
 // Coalescing covers only an in-flight burst; every sequential call mints live against
 // UTS so prepared authority holds and live org-membership/SSO/role checks always run.
-const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
-  'kilo-chat:chat.use': true,
-  'event-service:events.subscribe': true,
-  'cloud-agent-next:sessions.read': true,
-  'cloud-agent-next:pending-interactions.read': true,
-  'cloud-agent-next:preview-options.read': true,
-  'cloud-agent-next:message-result.read': true,
-  'cloud-agent-next:session-history.hydrate': true,
-  'cloud-agent-next:environment-build.read': true,
-  'session-ingest:sessions.read': true,
-  'session-ingest:instances.read': true,
-  'session-ingest:active-sessions.read': true,
-  'kilo-api:notifications.read': true,
-  'kilo-api:organizations.read': true,
-  'kilo-api:auto-routing.read': true,
-  'kilo-api:indexing.enabled': true,
-  'kilo-api:indexing.manifest': true,
-  'kilo-api:indexing.search': true,
-  'kilo-gateway:inference': true,
-  'ai-attribution:identity.read': true,
-  'git-token-service:bitbucket.repositories.read': true,
-};
-
 function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
     target.org !== undefined ||
-    !Object.hasOwn(COALESCABLE_SESSION_TOKEN_SCOPES, target.scope)
+    !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
     return false;
   const entry = utsScopeEntry(target.scope);

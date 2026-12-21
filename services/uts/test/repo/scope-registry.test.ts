@@ -3,6 +3,8 @@ import {
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BROWSER_SESSION_COALESCABLE_SCOPES,
+  BROWSER_SESSION_MINT_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -87,6 +89,11 @@ const base: UtsScopeEntry = {
   delegatesTo: [],
   consentText: null,
 };
+/** The registry metadata a browser-session-minting scope carries. */
+const browserSessionMetadata = (scope: string) => ({
+  ...(BROWSER_SESSION_MINT_SCOPES.has(scope) ? { browserSessionMint: true } : {}),
+  ...(BROWSER_SESSION_COALESCABLE_SCOPES.has(scope) ? { browserSessionCoalescable: true } : {}),
+});
 /** One entry for `scope`, its audience taken from the scope unless `overrides` names another. */
 const check = (scope: string, overrides: Partial<UtsScopeEntry>) =>
   scopeRegistryProblems({
@@ -96,6 +103,30 @@ const check = (scope: string, overrides: Partial<UtsScopeEntry>) =>
 describe('the UTS scope registry', () => {
   it('follows every rule', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
+  });
+
+  it('rejects incoherent browser-session mint metadata', () => {
+    expect(
+      check('gateway:coalescable', {
+        allowedClients: ['kilo-web'],
+        browserSessionCoalescable: true,
+      })
+    ).toEqual([
+      'gateway:coalescable: is browser-session coalescable but not browser-session mintable',
+    ]);
+    expect(
+      check('gateway:not-grant', {
+        allowedClients: ['kilo-web'],
+        issuance: 'token_exchange',
+        delegable: true,
+        browserSessionMint: true,
+      })
+    ).toContain(
+      'gateway:not-grant: is browser-session mintable but not a grant scope allowed for kilo-web'
+    );
+    expect(check('gateway:no-web', { browserSessionMint: true })).toEqual([
+      'gateway:no-web: is browser-session mintable but not a grant scope allowed for kilo-web',
+    ]);
   });
 
   it('uses the same organization roles as the authority contract', () => {
@@ -529,6 +560,7 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...browserSessionMetadata(scope),
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
@@ -598,6 +630,7 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...browserSessionMetadata(scope),
       });
     }
   );
@@ -638,6 +671,7 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...browserSessionMetadata(scope),
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }

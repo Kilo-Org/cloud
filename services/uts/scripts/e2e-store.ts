@@ -3,6 +3,7 @@ import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/u
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { localAdminUrl } from './local-postgres';
 import { applyMigrations, loadMigrations } from './migrator';
 
 /**
@@ -13,8 +14,6 @@ import { applyMigrations, loadMigrations } from './migrator';
  * every migration, and gives the logins random passwords so no password from the repository
  * reaches a Worker. Roles are cluster-wide, so run the end-to-end scripts one at a time.
  */
-
-const DEFAULT_ADMIN_URL = 'postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts';
 
 /** The UTS logins the end-to-end runs bind: the mint Worker's three Hyperdrive configs. */
 const LOGINS = { app: 'uts_app_a', pat: 'uts_pat_a', reader: 'uts_reader_a' } as const;
@@ -64,7 +63,7 @@ function loginUrl(base: URL, login: string, password: string): string {
 }
 
 export async function openE2eStore(database: string): Promise<E2eStore> {
-  const base = localDatabaseUrl('UTS_E2E_ADMIN_URL', DEFAULT_ADMIN_URL);
+  const base = localDatabaseUrl('UTS_E2E_ADMIN_URL', localAdminUrl());
   const cluster = new pg.Client({ connectionString: base.toString() });
   await cluster.connect();
   try {

@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { isLoopbackHost } from '../../scripts/connection';
+import { localAdminUrl } from '../../scripts/local-postgres';
 
 /**
  * Connection settings for the local identity-store Postgres (`scripts/local-db.sh up`). This
@@ -25,8 +26,6 @@ export type LoginRole = (typeof LOGIN_ROLES)[number];
 /** A UTS login and this run's password for it. */
 export type Login = { role: LoginRole; password: string };
 
-const LOCAL_ADMIN_URL = 'postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts';
-
 export class NonLocalDatabaseError extends Error {
   override name = 'NonLocalDatabaseError';
 }
@@ -36,7 +35,7 @@ export class NonLocalDatabaseError extends Error {
  * parameters (`pg` lets a `host=` parameter override the host name).
  */
 export function adminUrl(): string {
-  const url = new URL(process.env.UTS_TEST_ADMIN_URL ?? LOCAL_ADMIN_URL);
+  const url = new URL(process.env.UTS_TEST_ADMIN_URL ?? localAdminUrl());
   if (!isLoopbackHost(url)) {
     throw new NonLocalDatabaseError(
       `UTS_TEST_ADMIN_URL must name 127.0.0.1, localhost or ::1, not ${url.hostname}`

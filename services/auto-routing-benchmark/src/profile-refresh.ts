@@ -12,6 +12,11 @@ import {
   profileAdmissionResetRunIdSql,
   profileAdmissionSelectionWhereSql,
 } from './profile-failure-history';
+import {
+  PROFILE_FAILURE_RESET_SQL,
+  profileFailureResetSqlClause,
+  profileFailureTerminalSqlAssignments,
+} from './profile-failure';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 type RefreshInput = {
@@ -215,9 +220,8 @@ export async function refreshCurrentProfiles(
   batchStatements.push(
     db
       .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
-      status = 'pending', failure_reason = NULL, failure_class = NULL,
-      failure_attempts = 0, model_failure_attempts = 0, first_failed_at = NULL,
-      retry_after = NULL, run_id = NULL, completed_at = NULL,
+      status = 'pending', ${profileFailureResetSqlClause()},
+      run_id = NULL, completed_at = NULL,
       requested_at = ?5, updated_at = ?5
     FROM requested
     WHERE profile.rowid IN (
@@ -267,19 +271,28 @@ ${siblingProofSql}`)
         .bind(...selectionBindings)
     );
   }
+  const terminalFailureSql = profileFailureTerminalSqlAssignments({
+    failureReason: 'requested.failureReason',
+    failureClass: 'requested.failureClass',
+    now: '?6',
+  });
+  const selectionFailureSql = (
+    Object.keys(PROFILE_FAILURE_RESET_SQL) as (keyof typeof PROFILE_FAILURE_RESET_SQL)[]
+  )
+    .map(
+      column =>
+        `${column} = CASE WHEN requested.available = 1 THEN ${PROFILE_FAILURE_RESET_SQL[column]} ELSE ${terminalFailureSql[column]} END`
+    )
+    .join(',\n      ');
   batchStatements.push(
     db
       .prepare(`${requestedSelectionCte} UPDATE benchmark_profiles AS profile SET
-      status = CASE WHEN requested.available = 1 THEN 'pending' ELSE 'unavailable' END,
-      failure_reason = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureReason END,
-      failure_class = CASE WHEN requested.available = 1 THEN NULL ELSE requested.failureClass END,
-      failure_attempts = CASE WHEN requested.available = 1 THEN 0 ELSE 1 END,
-      model_failure_attempts = 0,
-      first_failed_at = CASE WHEN requested.available = 1 THEN NULL ELSE ?6 END,
-      retry_after = NULL,
+      status = CASE WHEN requested.available = 1 THEN 'pending' ELSE ${terminalFailureSql.status} END,
+      ${selectionFailureSql},
       run_id = NULL,
-      completed_at = CASE WHEN requested.available = 1 THEN NULL ELSE ?6 END,
-      requested_at = ?6, updated_at = ?6,
+      completed_at = CASE WHEN requested.available = 1 THEN NULL ELSE ${terminalFailureSql.completed_at} END,
+      requested_at = ?6,
+      updated_at = CASE WHEN requested.available = 1 THEN ?6 ELSE ${terminalFailureSql.updated_at} END,
       invalidated_at = CASE WHEN ?5 = 'refresh'
         AND profile.status NOT IN ('failed', 'unavailable') THEN ?6 ELSE profile.invalidated_at END
     ${selectionTargetSql}

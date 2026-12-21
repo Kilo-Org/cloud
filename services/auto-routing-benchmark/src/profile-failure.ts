@@ -73,6 +73,12 @@ export function mostSevereFailureClass(
   );
 }
 
+/** Canonical terminal failure columns shared by Drizzle and raw D1 writers. */
+export const profileFailureTerminalAssignments = {
+  status: 'unavailable',
+  retry_after: null,
+} as const;
+
 /**
  * Column assignments of the failed transition. Counters advance from the row's own values
  * in the same UPDATE, so concurrent writers never lose an attempt. A retryable failure
@@ -102,8 +108,7 @@ export function profileFailureAssignments(
       failure_attempts:
         streak === undefined ? sql`${benchmarkProfiles.failure_attempts} + 1` : streak,
       first_failed_at: sql`COALESCE(${benchmarkProfiles.first_failed_at}, ${nowIso})`,
-      status: 'unavailable' as const,
-      retry_after: null,
+      ...profileFailureTerminalAssignments,
     };
   }
   const modelIncrement = tier === 'model' ? 1 : 0;
@@ -147,6 +152,55 @@ export const profileFailureResetAssignments = {
   first_failed_at: null,
   retry_after: null,
 };
+
+function profileFailureSqlLiteral(value: string | number | null): string {
+  if (value === null) return 'NULL';
+  if (typeof value === 'number') return String(value);
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+export type ProfileFailureResetSql = Record<keyof typeof profileFailureResetAssignments, string>;
+
+/** SQL literal assignments derived from {@link profileFailureResetAssignments}. */
+export const PROFILE_FAILURE_RESET_SQL = Object.fromEntries(
+  Object.entries(profileFailureResetAssignments).map(([column, value]) => [
+    column,
+    profileFailureSqlLiteral(value),
+  ])
+) as ProfileFailureResetSql;
+
+export function profileFailureResetSqlClause(): string {
+  return Object.entries(PROFILE_FAILURE_RESET_SQL)
+    .map(([column, value]) => `${column} = ${value}`)
+    .join(', ');
+}
+
+export type ProfileFailureTerminalSql = Record<
+  'status' | keyof typeof profileFailureResetAssignments | 'completed_at' | 'updated_at',
+  string
+>;
+
+/**
+ * SQL literal assignments for a terminal failure transition. Reason/class/now are SQL
+ * expressions supplied by the statement so callers can bind selection-specific values.
+ */
+export function profileFailureTerminalSqlAssignments(input: {
+  failureReason: string;
+  failureClass: string;
+  now: string;
+}): ProfileFailureTerminalSql {
+  return {
+    status: profileFailureSqlLiteral(profileFailureTerminalAssignments.status),
+    failure_reason: input.failureReason,
+    failure_class: input.failureClass,
+    failure_attempts: '1',
+    model_failure_attempts: PROFILE_FAILURE_RESET_SQL.model_failure_attempts,
+    first_failed_at: input.now,
+    retry_after: profileFailureSqlLiteral(profileFailureTerminalAssignments.retry_after),
+    completed_at: input.now,
+    updated_at: input.now,
+  };
+}
 
 export type ProfileStateRow = {
   status: BenchmarkProfileRowStatus;

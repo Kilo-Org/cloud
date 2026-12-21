@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { reuseDeciderCaseResults } from './db';
 import { BenchmarkModelCatalogSchema } from './platform-models';
+import {
+  PROFILE_FAILURE_RESET_SQL,
+  profileFailureResetSqlClause,
+  profileFailureTerminalSqlAssignments,
+} from './profile-failure';
 import { ProfileRefreshConflictError, refreshCurrentProfiles } from './profile-refresh';
 
 const measuredAt = '2026-01-01T00:00:00.000Z';
@@ -76,6 +81,38 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('targeted benchmark refresh', () => {
+  it('reuses the canonical failure reset and terminal SQL assignments', () => {
+    expect(PROFILE_FAILURE_RESET_SQL).toEqual({
+      failure_reason: 'NULL',
+      failure_class: 'NULL',
+      failure_attempts: '0',
+      model_failure_attempts: '0',
+      first_failed_at: 'NULL',
+      retry_after: 'NULL',
+    });
+    expect(profileFailureResetSqlClause()).toBe(
+      'failure_reason = NULL, failure_class = NULL, failure_attempts = 0, ' +
+        'model_failure_attempts = 0, first_failed_at = NULL, retry_after = NULL'
+    );
+    expect(
+      profileFailureTerminalSqlAssignments({
+        failureReason: 'requested.failureReason',
+        failureClass: 'requested.failureClass',
+        now: '?6',
+      })
+    ).toEqual({
+      status: "'unavailable'",
+      failure_reason: 'requested.failureReason',
+      failure_class: 'requested.failureClass',
+      failure_attempts: '1',
+      model_failure_attempts: '0',
+      first_failed_at: '?6',
+      retry_after: 'NULL',
+      completed_at: '?6',
+      updated_at: '?6',
+    });
+  });
+
   it('returns an empty response without touching D1 for empty entries', async () => {
     let calls = 0;
     const countedDb = sqliteD1(sqlite, () => {
@@ -180,6 +217,25 @@ describe('targeted benchmark refresh', () => {
         invalidated_at: refreshedAt,
       },
     ]);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, completed_at, updated_at
+           FROM benchmark_profiles WHERE model = 'vendor/removed'`
+        )
+        .get()
+    ).toEqual({
+      status: 'unavailable',
+      failure_reason: 'Model or variant is unavailable in the executable benchmark catalog.',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      model_failure_attempts: 0,
+      first_failed_at: refreshedAt,
+      retry_after: null,
+      completed_at: refreshedAt,
+      updated_at: refreshedAt,
+    });
   });
 
   it.each([
@@ -430,11 +486,13 @@ describe('targeted benchmark refresh', () => {
     const olderInvalidation = '2025-12-31T00:00:00.000Z';
     sqlite
       .prepare(
-        `UPDATE benchmark_profiles SET status = 'unavailable', failure_class = 'provider_unavailable',
-          failure_attempts = 6, first_failed_at = ?, completed_at = ?, invalidated_at = ?
+        `UPDATE benchmark_profiles SET status = 'unavailable', failure_reason = 'provider down',
+          failure_class = 'provider_unavailable', failure_attempts = 6,
+          model_failure_attempts = 2, first_failed_at = ?, retry_after = ?,
+          completed_at = ?, invalidated_at = ?
          WHERE model = 'vendor/selected'`
       )
-      .run(measuredAt, measuredAt, olderInvalidation);
+      .run(measuredAt, measuredAt, measuredAt, olderInvalidation);
     const result = await refreshCurrentProfiles(
       db,
       { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
@@ -445,14 +503,19 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite
         .prepare(
-          `SELECT status, failure_attempts, first_failed_at, requested_at, invalidated_at
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, requested_at, invalidated_at
            FROM benchmark_profiles WHERE model = 'vendor/selected'`
         )
         .get()
     ).toEqual({
       status: 'pending',
+      failure_reason: null,
+      failure_class: null,
       failure_attempts: 0,
+      model_failure_attempts: 0,
       first_failed_at: null,
+      retry_after: null,
       requested_at: refreshedAt,
       invalidated_at: olderInvalidation,
     });
@@ -492,12 +555,13 @@ describe('targeted benchmark refresh', () => {
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
-          status, failure_class, failure_attempts, requested_at, updated_at, platform_requested,
+          status, failure_reason, failure_class, failure_attempts, model_failure_attempts,
+          first_failed_at, retry_after, requested_at, updated_at, platform_requested,
           user_requested)
-         VALUES ('efficient', 'vendor/selected', '', ?, 3, 'unavailable', 'provider_unavailable',
-          6, ?, ?, 0, 1)`
+         VALUES ('efficient', 'vendor/selected', '', ?, 3, 'unavailable', 'provider down',
+          'provider_unavailable', 6, 2, ?, ?, ?, ?, 0, 1)`
       )
-      .run(current.engineIdentity, measuredAt, measuredAt);
+      .run(current.engineIdentity, measuredAt, refreshedAt, measuredAt, measuredAt);
     await refreshCurrentProfiles(
       db,
       { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
@@ -507,7 +571,8 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite
         .prepare(
-          `SELECT repetitions, status, failure_attempts, first_failed_at
+          `SELECT repetitions, status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after
            FROM benchmark_profiles WHERE model = 'vendor/selected' ORDER BY repetitions`
         )
         .all()
@@ -515,14 +580,22 @@ describe('targeted benchmark refresh', () => {
       {
         repetitions: 1,
         status: 'pending',
+        failure_reason: null,
+        failure_class: null,
         failure_attempts: 0,
+        model_failure_attempts: 0,
         first_failed_at: null,
+        retry_after: null,
       },
       {
         repetitions: 3,
         status: 'pending',
+        failure_reason: null,
+        failure_class: null,
         failure_attempts: 0,
+        model_failure_attempts: 0,
         first_failed_at: null,
+        retry_after: null,
       },
     ]);
   });

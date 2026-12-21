@@ -502,16 +502,14 @@ describe('route table', () => {
       string,
       { method: string; path: string }
     >;
-    const keys = [
-      'adminRoutingTable',
-      'adminRegistryRefresh',
-      'caseAdmit',
-      'clientEvalPlan',
-      'paidBenchmark',
-    ] as const;
+    const keys = Object.keys(manifest);
     const original = new Map(keys.map(key => [key, { ...manifest[key] }]));
-    for (const key of keys) manifest[key].path = `/__manifest_probe_/${key}`;
     try {
+      for (const key of keys) {
+        const entry = manifest[key];
+        entry.method = entry.method === 'GET' ? 'POST' : 'GET';
+        entry.path = `/__manifest_probe_/${key}`;
+      }
       const probe = new Hono<HonoEnv>();
       registerAdminRoutes(probe);
       registerCaseInferenceRoutes(probe);

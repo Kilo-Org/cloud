@@ -511,7 +511,7 @@ describe('signed key-set snapshot', () => {
     expect(pqPubNext.length).toBeLessThan(5120);
     const dualPqPins = parseJwksSnapshotPins(pqPub, pqPubNext);
     expect(dualPqPins).toHaveLength(2);
-    const pqPemVersion = 'snapshot-mldsa87-pem-v3';
+    const pqPemVersion = 'snapshot-pq-pem-v3';
     const pqPemSigned = await runInDurableObject(keySet(), async (_instance, state) => {
       const bootstrapped = new TokenKeySetDO(state, {
         ...env,

@@ -1,10 +1,9 @@
 import { and, eq, gte, notExists, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
-  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
-  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+  UTS_CREDENTIAL_GATE_WINDOW_SECONDS,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
@@ -23,10 +22,12 @@ export const browserSessionIdleInterval = sql`make_interval(days => ${UTS_BROWSE
 export const browserSessionAbsoluteInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86_400})`;
 /** How stale a browser session must be before a read renews it, in SQL. */
 export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})`;
+/** The credential-gate window, in SQL: gate-pass and step-up lifetimes and admission checks. */
+export const credentialGateWindowInterval = sql`make_interval(secs => ${UTS_CREDENTIAL_GATE_WINDOW_SECONDS})`;
 /** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
-export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
+export const staffStepUpInterval = credentialGateWindowInterval;
 /** The Tier B recent-sign-in window, in SQL. */
-export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
+export const recentSignInInterval = credentialGateWindowInterval;
 
 /**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:

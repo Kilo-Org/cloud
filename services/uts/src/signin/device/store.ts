@@ -1,6 +1,7 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
+import { credentialGateWindowInterval } from '../../bff/session-queries';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -102,7 +103,7 @@ function pendingUserCode(hash: Uint8Array) {
 function freshGateStepUp(accountId: string, browserSessionId: string) {
   const s = stepUps;
   return sql`${s.accountId} = ${accountId} and ${s.browserSessionId} = ${browserSessionId}
-    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - interval '10 minutes'
+    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - ${credentialGateWindowInterval}
     and ${s.expiresAt} > now()`;
 }
 
@@ -535,7 +536,7 @@ export async function decideDeviceCode(
     insert into ${g} (${col(g.accountId)}, ${col(g.browserSessionId)}, ${col(g.tier)}, ${col(g.action)},
       ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.status)}, ${col(g.consumedAt)})
     values (${accountId}, ${live.id}, 'b', 'device_approve', ${sql.param(checks)}::uts.gate_check[],
-      now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
+      now() + ${credentialGateWindowInterval}, 'consumed', now()) returning ${g.id}
   `);
   const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
   const [approved] = await tx

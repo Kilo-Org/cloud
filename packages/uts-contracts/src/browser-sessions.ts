@@ -78,10 +78,12 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
 export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
+/** Design 5.11: the credential-gate window: a recent sign-in, passkey step-up, or gate-pass lifetime. */
+export const UTS_CREDENTIAL_GATE_WINDOW_SECONDS = 600;
 /** The recent-sign-in window of the Tier B credential gate. */
-export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
+export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = UTS_CREDENTIAL_GATE_WINDOW_SECONDS;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
-export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = 600;
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = UTS_CREDENTIAL_GATE_WINDOW_SECONDS;
 /** Design 5.3: a browser session's idle lifetime. */
 export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
 /** Design 5.3: a browser session's absolute lifetime, and its cookie's. */

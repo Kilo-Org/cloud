@@ -24,7 +24,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { credentialGateWindowInterval, subjectNotRevoked } from '../bff/session-queries';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -688,7 +688,7 @@ function identityStoreThirdPartyWithRunner(
               AND ${stepUps.browserSessionId} = ${input.browserSessionId}
               AND ${stepUps.deviceSessionId} IS NULL
               AND ${stepUps.purpose} = 'gate'
-              AND ${stepUps.completedAt} > now() - ${recentSignInInterval}
+              AND ${stepUps.completedAt} > now() - ${credentialGateWindowInterval}
               AND ${stepUps.expiresAt} > now()
           )`
         : sql`false`;
@@ -802,7 +802,7 @@ function identityStoreThirdPartyWithRunner(
               eq(stepUps.browserSessionId, browserSessionId),
               isNull(stepUps.deviceSessionId),
               eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
+              gt(stepUps.completedAt, sql`now() - ${credentialGateWindowInterval}`),
               gt(stepUps.expiresAt, sql`now()`)
             )
           )

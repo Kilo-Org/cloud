@@ -1,7 +1,7 @@
 import {
   UTS_BROWSER_ACCOUNT_HELD_ERROR,
   UTS_BROWSER_INVALID_SESSION_ERROR,
-  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+  UTS_CREDENTIAL_GATE_WINDOW_SECONDS,
 } from '@kilocode/uts-contracts';
 import { stepUpChallenge } from '../gates/challenge';
 import { oauthError } from '../oauth/errors';
@@ -51,8 +51,8 @@ export function orgDenied(): Response {
   return oauthError('access_denied', 403, 'the account cannot act in this organization');
 }
 
-/** Design 5.11: a step-up lasts 10 minutes, so a scope that needs one asks for that `max_age`. */
-const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10 minutes';
+/** Design 5.11: a step-up lasts the credential-gate window, whose length is its `max_age`. */
+const STEP_UP_DESCRIPTION = `this scope needs a passkey check within the last ${UTS_CREDENTIAL_GATE_WINDOW_SECONDS / 60} minutes`;
 
 /**
  * RFC 9470: the scope needs a fresher sign-in. No `acr_values`: only the session's own passkey
@@ -61,7 +61,7 @@ const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10
 export function stepUpRequired(): Response {
   return oauthError('insufficient_user_authentication', 401, STEP_UP_DESCRIPTION, {
     'WWW-Authenticate': stepUpChallenge(STEP_UP_DESCRIPTION, {
-      maxAge: UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+      maxAge: UTS_CREDENTIAL_GATE_WINDOW_SECONDS,
     }),
   });
 }

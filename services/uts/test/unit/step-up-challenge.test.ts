@@ -1,9 +1,25 @@
-import { UTS_ACR_AAL1, UTS_ACR_AAL2 } from '@kilocode/uts-contracts';
+import {
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+  UTS_CREDENTIAL_GATE_WINDOW_SECONDS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { stepUpRequired } from '../../src/bff/responses';
-import { gateRequiredResponse, stepUpChallenge } from '../../src/gates/challenge';
+import {
+  GATE_WINDOW_SECONDS,
+  gateRequiredResponse,
+  stepUpChallenge,
+} from '../../src/gates/challenge';
 
 describe('RFC 9470 step-up challenge', () => {
+  it('derives every credential-gate window export from the canonical contract constant', () => {
+    expect(GATE_WINDOW_SECONDS).toBe(UTS_CREDENTIAL_GATE_WINDOW_SECONDS);
+    expect(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(UTS_CREDENTIAL_GATE_WINDOW_SECONDS);
+    expect(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(UTS_CREDENTIAL_GATE_WINDOW_SECONDS);
+  });
+
   it('names acr_values and max_age only when the requirement sets them', () => {
     expect(stepUpChallenge('retry', {})).toBe(
       'Bearer error="insufficient_user_authentication", error_description="retry"'

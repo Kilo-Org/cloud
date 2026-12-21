@@ -1,6 +1,6 @@
 import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { recentSignInInterval } from '../bff/session-queries';
+import { credentialGateWindowInterval } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
   browserSessions,
@@ -17,7 +17,7 @@ import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
 import { writeSignInAudit } from './store-effects';
 
 const now = sql<string>`now()`;
-const recent = sql<string>`now() - ${recentSignInInterval}`;
+const recent = sql<string>`now() - ${credentialGateWindowInterval}`;
 const yesterday = sql<string>`now() - interval '24 hours'`;
 const g = gatePasses;
 
@@ -213,7 +213,7 @@ async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Pr
     rows: [pass],
   } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${g} (${col(g.accountId)}, ${col(sessionColumn)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.emailProofId)})
-    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + interval '10 minutes',
+    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + ${credentialGateWindowInterval},
       ${action === 'passkey_add' || action === 'method_add' ? currentCode : null})
     returning ${g.id}, ${g.expiresAt}
   `);

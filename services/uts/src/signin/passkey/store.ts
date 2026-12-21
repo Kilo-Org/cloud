@@ -7,7 +7,7 @@ import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
 import {
   browserSessionTouchInterval,
-  recentSignInInterval,
+  credentialGateWindowInterval,
   subjectNotRevoked,
 } from '../../bff/session-queries';
 import { browserSessionProofMatches, type OrgAuthority } from '../../sso-authority/ports';
@@ -108,7 +108,7 @@ export async function liveBrowserSession(
       ssoConnectionId: b.ssoConnectionId,
       ssoOrganizationId: b.ssoOrganizationId,
       selectedSsoActivation: b.selectedSsoActivation,
-      recent: sql<boolean>`${b.authTime} > now() - ${recentSignInInterval} and ${b.authTime} <= now()`,
+      recent: sql<boolean>`${b.authTime} > now() - ${credentialGateWindowInterval} and ${b.authTime} <= now()`,
       refresh: sessionRefresh,
       hasHandle: sql<boolean>`${b.handleHash} is not null`,
     })
@@ -591,7 +591,7 @@ export async function completeStepUp(
   }>(sql`
     with inserted as (
       insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.challengeHash)}, ${col(s.expiresAt)})
-      values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, ${bytes(input.challengeHash)}, now() + interval '10 minutes')
+      values (${live.accountId}, ${live.id}, 'gate', ${input.passkeyId}, ${bytes(input.challengeHash)}, now() + ${credentialGateWindowInterval})
       returning ${col(s.id)} as id, ${col(s.expiresAt)} as expires_at
     ),
     updated as (

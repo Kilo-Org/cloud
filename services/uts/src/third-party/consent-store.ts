@@ -26,7 +26,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
-import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { credentialGateWindowInterval, subjectNotRevoked } from '../bff/session-queries';
 import type {
   GrantConsentInput,
   GrantConsentResult,
@@ -155,7 +155,7 @@ export async function grantConsent(
     gate AS (
       SELECT
         token_hash IS NOT NULL
-          AND auth_time > now() - ${recentSignInInterval}
+          AND auth_time > now() - ${credentialGateWindowInterval}
           AND auth_time <= now() AS recent,
         EXISTS (
           SELECT 1 FROM ${stepUps}
@@ -163,7 +163,7 @@ export async function grantConsent(
             AND browser_session_id = ${session.id}
             AND device_session_id IS NULL
             AND purpose = 'gate'
-            AND completed_at > now() - ${recentSignInInterval}
+            AND completed_at > now() - ${credentialGateWindowInterval}
             AND expires_at > now()
         ) AS passkey
       FROM ${browserSessions}
@@ -210,7 +210,7 @@ export async function grantConsent(
         account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
       ) VALUES (
         ${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-        ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()
+        ${sql.param(checks)}::uts.gate_check[], now() + ${credentialGateWindowInterval}, 'consumed', now()
       ) RETURNING id
     )
     INSERT INTO ${thirdPartyConsents} (

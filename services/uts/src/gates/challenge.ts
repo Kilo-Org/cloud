@@ -1,4 +1,4 @@
-import type { UtsAcr } from '@kilocode/uts-contracts';
+import { UTS_CREDENTIAL_GATE_WINDOW_SECONDS, type UtsAcr } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../responses';
 
 /**
@@ -16,9 +16,9 @@ import { jsonResponse } from '../responses';
  */
 
 /** Design 5.11: a gate accepts a sign-in or a passkey check at most this old. */
-export const GATE_WINDOW_SECONDS = 600;
-
-const DESCRIPTION = 'sign in again or complete a passkey check, then retry within 10 minutes';
+export const GATE_WINDOW_SECONDS = UTS_CREDENTIAL_GATE_WINDOW_SECONDS;
+const GATE_WINDOW_MINUTES = UTS_CREDENTIAL_GATE_WINDOW_SECONDS / 60;
+const DESCRIPTION = `sign in again or complete a passkey check, then retry within ${GATE_WINDOW_MINUTES} minutes`;
 
 /**
  * What an RFC 9470 challenge asks for: `acrValues`, the levels any of which satisfies the

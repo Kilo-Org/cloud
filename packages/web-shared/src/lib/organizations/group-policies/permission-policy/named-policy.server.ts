@@ -224,7 +224,7 @@ const clientConfigurationKeySet: ReadonlySet<string> = new Set(clientConfigurati
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
+  const prototype = Reflect.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
@@ -235,7 +235,7 @@ function parseClientConfigurationDocument(document: unknown): ClientConfiguratio
     const value = document[key];
     if (value !== undefined && typeof value !== 'boolean') return null;
   }
-  return document as ClientConfigurationDocument;
+  return document;
 }
 
 export function parsedOrganizationLock(row: OrganizationLockPolicyInput) {

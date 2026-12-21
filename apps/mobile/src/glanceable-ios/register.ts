@@ -13,7 +13,10 @@ import {
   guardSink,
   registerGlanceableSink,
 } from '@/lib/glanceable/sink-registry';
-import { replayGlanceableLiveActivity } from '@/lib/glanceable/activity-kit-prompt';
+import {
+  recoverGlanceableActivityKit,
+  replayGlanceableLiveActivity,
+} from '@/lib/glanceable/activity-kit-prompt';
 import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
@@ -106,7 +109,14 @@ if (Platform.OS === 'ios') {
   // sink's own foreground hook retries its surface.
   AppState.addEventListener('change', state => {
     if (state === 'active') {
-      sweepStrayActivities();
+      // Clear a latch recorded while the system Live Activities switch was off
+      // before the sweep reads it: the user can return from Settings on any
+      // route, not only the Agents tab, and a latched sink would deny every
+      // start and sweep until that tab is focused again.
+      void (async () => {
+        await recoverGlanceableActivityKit();
+        sweepStrayActivities();
+      })();
       // Followed cards can end or change by push while the app is away, and a
       // token registration that failed retries here.
       void restoreStoredSessionCards();

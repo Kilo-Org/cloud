@@ -696,6 +696,46 @@ describe('iosSink end', () => {
     );
   });
 
+  it('cancels a deferred start when the newer snapshot is only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    // Work resumed while the ended card waits out its dismissal, so the
+    // replacement start is deferred until the card is dismissed.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // Idle-only work is eligible but must not raise a card, so the newer
+    // snapshot drops the deferred start instead of opening a stale card.
+    iosSink.startOrUpdate(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
+  it('cancels a deferred start when publish carries only idle work', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 2), CTX);
+    // A follow change republishes an idle-only snapshot through `publish` with
+    // the publish context; it must drop the deferred start like `startOrUpdate`.
+    iosSink.publish(snapshotFor([{ status: 'idle' }], 3), CTX);
+    await vi.advanceTimersByTimeAsync(0);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(1);
+  });
+
   it('keeps a new activity and its pending update when an older end finishes', async () => {
     iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 4), CTX);
     const oldUpdate = Promise.withResolvers<undefined>();

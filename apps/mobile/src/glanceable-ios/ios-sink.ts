@@ -794,6 +794,15 @@ export const iosSink: GlanceableSink = {
       void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true);
       return;
     }
+    if (
+      pendingStart !== null &&
+      snapshot.revision >= pendingStartAt &&
+      !isStartableGlanceableWork(card)
+    ) {
+      // A follow change can reduce the work to idle-only while a deferred start
+      // waits out its dismissal; idle-only work must not raise a stale card.
+      cancelPendingStart();
+    }
     // Recheck cached native work and preserve update/end ordering.
     if (refreshActivity() && liveCard !== null) {
       submitLiveCardUpdate(liveCard, contentState, card);
@@ -819,15 +828,6 @@ export const iosSink: GlanceableSink = {
       cancelPendingStart();
       return;
     }
-    if (!isEligibleGlanceableWork(snapshot)) {
-      // A newer snapshot moved the work out of the eligible states, so a start
-      // still waiting on a dismissal must not raise the stale card.
-      if (pendingStart !== null && snapshot.revision >= pendingStartAt) {
-        cancelPendingStart();
-      }
-      return;
-    }
-
     // The content state is built only where it is applied: building it prunes
     // the notice, and a snapshot this call discards (an older revision, or one
     // that cannot start) must not clear the line a live card carries.
@@ -835,11 +835,20 @@ export const iosSink: GlanceableSink = {
     if (pendingStart !== null) {
       // A start is already waiting on a dismissal. There is no card to update
       // yet, and raising a second one is the duplicate this sink exists to stop.
-      // Hand the waiting start the newer counts so it does not open stale.
-      if (isStartableGlanceableWork(snapshot) && snapshot.revision >= pendingStartAt) {
-        pendingStartInput = { contentState: liveActivityContentState(snapshot), snapshot, ctx };
-        pendingStartAt = snapshot.revision;
+      // Hand the waiting start the newer counts so it does not open stale; idle-only
+      // work must not raise a card, so drop the waiting start instead.
+      if (snapshot.revision >= pendingStartAt) {
+        if (isStartableGlanceableWork(snapshot)) {
+          pendingStartInput = { contentState: liveActivityContentState(snapshot), snapshot, ctx };
+          pendingStartAt = snapshot.revision;
+        } else {
+          cancelPendingStart();
+        }
       }
+      return;
+    }
+
+    if (!isEligibleGlanceableWork(snapshot)) {
       return;
     }
 

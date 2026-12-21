@@ -6,6 +6,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
   isGuardedMcpTarget,
   isMcpPostQuery,
   mcpInvokeTenantForTarget,
@@ -84,8 +85,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, Kilo
  * `kilo-mcp:catalog.invoke` caller can forward; the pending-interactions switches do not gate that
  * call scope.
  */
-export const ORG_PENDING_INTERACTIONS_PROCEDURE =
-  'organizations.cloudAgentNext.getPendingInteractions';
+export { ORG_PENDING_INTERACTIONS_PROCEDURE };
 
 /**
  * The target-bound MCP call policy of one exact non-batched call whose presented token names the

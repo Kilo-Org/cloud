@@ -3,9 +3,12 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  isMcpDelegatedReadPath,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  MCP_ORG_PENDING_INTERACTIONS_PATH,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -45,11 +48,6 @@ import {
   MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
-import {
-  isMcpDelegatedReadPath,
-  MCP_DELEGATED_READ_PATHS,
-  MCP_ORG_PENDING_INTERACTIONS_PATH,
-} from './uts/paths';
 import { resourceMetadataUrlOf } from './uts/reader';
 import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
 import { discoveryRoute } from './discovery';

@@ -180,7 +180,7 @@ function validateMcpNameHeader(options: {
 }): ModernValidationFailure | null {
   const { request, method, params, required } = options;
   const rawNameHeader = request.headers.get('Mcp-Name');
-  const expectedName = expectedMcpName(method, params);
+  const expectedName = expectedMcpName(method, params, required);
 
   if (rawNameHeader === null) {
     if (required && expectedName !== undefined) {
@@ -216,7 +216,7 @@ function validateMcpParamPathHeader(options: {
 }): ModernValidationFailure | null {
   const { request, method, params, toolsWithPathHeader, required } = options;
   const rawParamHeader = request.headers.get('Mcp-Param-Path');
-  const expectedName = expectedMcpName(method, params);
+  const expectedName = expectedMcpName(method, params, required);
   const annotated =
     method === 'tools/call' &&
     expectedName !== undefined &&
@@ -256,7 +256,11 @@ function validateMcpParamPathHeader(options: {
   return null;
 }
 
-function expectedMcpName(method: string, params: unknown): string | undefined {
+function expectedMcpName(
+  method: string,
+  params: unknown,
+  isModern: boolean
+): string | undefined {
   if (!isPlainObject(params)) return undefined;
   if (method === 'tools/call' || method === 'prompts/get') {
     return typeof params['name'] === 'string' ? params['name'] : undefined;
@@ -266,7 +270,7 @@ function expectedMcpName(method: string, params: unknown): string | undefined {
   }
   if (
     method === 'tasks/get' ||
-    method === 'tasks/result' ||
+    (!isModern && method === 'tasks/result') ||
     method === 'tasks/update' ||
     method === 'tasks/cancel'
   ) {

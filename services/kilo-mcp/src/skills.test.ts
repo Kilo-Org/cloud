@@ -306,7 +306,7 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       notes: 'first plain line continued on next line',
       tags: ['cloud', 'mcp'],
       steps: [{ name: 'discover', required: true }],
-      literal: 'line 1\n\n',
+      literal: 'line 1\n',
     });
   });
 

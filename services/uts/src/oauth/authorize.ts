@@ -65,7 +65,7 @@ import {
   clientServedIn,
   isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
-  isRegisteredWebRedirect,
+  resolveWebRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
@@ -773,13 +773,8 @@ async function authorize(
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
-    const registered = webClient.redirectUris[deps.config.environment];
-    if (redirectParam.status === 'present') {
-      redirectUri = redirectParam.value;
-    } else if (registered.length === 1) {
-      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
-      redirectUri = registered[0];
-    } else {
+    const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
+    if (resolution.status === 'required') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -787,7 +782,7 @@ async function authorize(
         'redirect_uri is required once'
       );
     }
-    if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
+    if (resolution.status === 'unregistered') {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -795,6 +790,7 @@ async function authorize(
         'redirect_uri is not registered for this client'
       );
     }
+    redirectUri = resolution.redirectUri;
     const keySet = await deps.web.keys();
     if (keySet.status === 'ready') webKeys = keySet.keys;
     else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };

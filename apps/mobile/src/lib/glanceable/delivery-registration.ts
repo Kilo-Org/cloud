@@ -31,6 +31,7 @@ import {
 import {
   _resetAndroidSessionTokensForTests,
   androidSessionActivityTokens,
+  releaseAndroidSessionScope,
 } from './session-activity-tokens-android';
 import {
   _resetSessionTokenIdentityForTests,
@@ -249,6 +250,7 @@ const delivery: GlanceableDelivery = {
     if (includeScope) {
       registerEpoch += 1;
       scopeRegistration = null;
+      releaseAndroidSessionScope();
       if (Platform.OS === 'ios') {
         if (pushToStartToken !== null) {
           scopeTokens.add(pushToStartToken);

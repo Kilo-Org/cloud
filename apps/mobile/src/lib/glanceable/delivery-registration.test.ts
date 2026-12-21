@@ -124,6 +124,13 @@ import {
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 import { registerSessionActivityToken } from './session-activity-tokens';
+import {
+  _setDevicePushTokenReaderForTests,
+  isAndroidSessionTokenPending,
+  registerAndroidSessionToken,
+  retryAndroidSessionTokens,
+  setAndroidSessionScope,
+} from './session-activity-tokens-android';
 /* eslint-enable import/first */
 
 const NOW = 1_750_000_000_000;
@@ -1198,6 +1205,9 @@ async function settle(): Promise<void> {
 }
 
 describe('delivery session card tokens', () => {
+  afterEach(() => {
+    _setDevicePushTokenReaderForTests(null);
+  });
   const SCOPE = { sessionId: 'session-1', organizationId: 'org-1', userId: 'user-1' };
 
   /** A session card whose token events the test fires by hand. */
@@ -1299,6 +1309,48 @@ describe('delivery session card tokens', () => {
     expect(deleted).toEqual(
       expect.arrayContaining(['session-token-observed', 'session-token-native'])
     );
+  });
+
+  it('scope cleanup clears pending Android session follows so retry does not re-register them', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    trpcMock.registerActivityToken.mutate.mockRejectedValueOnce(new Error('offline'));
+    await registerAndroidSessionToken(SCOPE);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    const attempts = trpcMock.registerActivityToken.mutate.mock.calls.length;
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+
+    await retryAndroidSessionTokens();
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(attempts);
+  });
+
+  it('scope cleanup lets a later Android session follow upsert again with the same device token', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    await registerAndroidSessionToken(SCOPE);
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+    await registerAndroidSessionToken(SCOPE);
+
+    expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(2);
+  });
+
+  it('scope cleanup retires the Android scope so a stale follow does not register', async () => {
+    platformMock.OS = 'android';
+    _setDevicePushTokenReaderForTests(() => Promise.resolve('android-session-token'));
+    setAndroidSessionScope({ userId: 'user-1', organizationId: 'org-1' });
+
+    await getGlanceableDelivery().unregisterTokens('scope');
+    await registerAndroidSessionToken(SCOPE);
+
+    expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
   });
 
   it('a session cleanup deletes only its own token', async () => {

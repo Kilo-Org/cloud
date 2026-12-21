@@ -349,6 +349,22 @@ export function setAndroidSessionScope(scope: {
   registeredScope = scope;
 }
 
+/**
+ * Leave the current scope when glanceable delivery tears it down: clear the
+ * tracked scope, its pending follows, and its accepted-token claims so an old
+ * follow cannot register and a fresh follow cannot skip its upsert. Tokens that
+ * may name server rows stay in `androidSessionActivityTokens` until the
+ * teardown's delete succeeds.
+ */
+export function releaseAndroidSessionScope(): void {
+  registeredScope = null;
+  pending.clear();
+  tokensBySession.clear();
+  for (const sessionId of generations.keys()) {
+    pruneGeneration(sessionId);
+  }
+}
+
 /** Test-only: drop the recorded scope, tokens, and pending registrations. */
 export function _resetAndroidSessionTokensForTests(): void {
   registeredScope = null;

@@ -218,6 +218,7 @@ describe('buildThreadResolutionBinding', () => {
     await expect(
       buildThreadResolutionBinding(
         input({
+          config: config({ repository_selection_mode: 'selected', selected_repository_ids: [77] }),
           review: review(gitlabReview),
           integration: gitlabIntegration,
           gitlab: gitlabToken,
@@ -321,6 +322,7 @@ describe('buildThreadResolutionBinding', () => {
     await expect(
       buildThreadResolutionBinding(
         input({
+          config: config({ repository_selection_mode: 'selected', selected_repository_ids: [77] }),
           review: review({
             platform: 'gitlab',
             provider_repository_id: '1:o/r',

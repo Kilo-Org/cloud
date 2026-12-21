@@ -68,6 +68,10 @@ import {
   type BranchExclusionScope,
 } from '@/lib/code-reviews/core/branch-exclusions';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
+import {
+  parseRepositorySelection,
+  selectionAllowsRepository,
+} from '@/lib/code-reviews/core/repository-selection';
 import { getManualCodeReviewConfig } from '@/lib/code-reviews/manual-config';
 import {
   findActiveReviewsForPR,
@@ -830,9 +834,7 @@ async function admitRestart(params: {
     const config = parsedConfig.data;
 
     if (
-      config.repository_selection_mode === 'selected' &&
-      Array.isArray(config.selected_repository_ids) &&
-      !config.selected_repository_ids.includes(pull.baseRepoId)
+      !selectionAllowsRepository(parseRepositorySelection(config, PLATFORM.GITHUB), pull.baseRepoId)
     ) {
       return { admitted: false, reason: 'repository_not_selected' };
     }

@@ -34,6 +34,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import {
+  getGitLabReviewProjectConfig,
   resetCodeReviewConfigForOwner,
   setAgentEnabledForOwner,
   upsertAgentConfigForOwner,
@@ -580,4 +581,50 @@ it('cannot reuse a GitLab project grant revision after removing a project or tur
   const reenabled = await readConfig(user.id, 'gitlab');
   expect(reenabled?.is_enabled).toBe(true);
   expect(reenabled?.config_revision).not.toBe(reselected?.config_revision);
+});
+
+it('matches numeric and canonical decimal-string GitLab selection ids in SQL', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user', id: user.id } as const;
+  try {
+    await seedConfig(user.id, 'gitlab', {
+      repository_selection_mode: 'selected',
+      selected_repository_ids: [42, '43', '044', '', null],
+      manually_added_repositories: [{ id: '44' }, { id: 45 }, { id: '046' }, { name: 'missing' }],
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 42)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 43)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 44)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 45)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 46)).resolves.toMatchObject({
+      projectSelected: false,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 47)).resolves.toMatchObject({
+      projectSelected: false,
+    });
+
+    await db
+      .update(agent_configs)
+      .set({ config: { repository_selection_mode: 'all', selected_repository_ids: [42] } })
+      .where(
+        and(eq(agent_configs.owned_by_user_id, user.id), eq(agent_configs.platform, 'gitlab'))
+      );
+    await expect(getGitLabReviewProjectConfig(owner, 42)).resolves.toMatchObject({
+      projectSelected: true,
+    });
+    await expect(getGitLabReviewProjectConfig(owner, 43)).resolves.toMatchObject({
+      projectSelected: false,
+    });
+  } finally {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
 });

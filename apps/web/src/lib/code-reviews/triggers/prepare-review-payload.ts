@@ -108,6 +108,10 @@ import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
 import { buildThreadResolutionBinding } from '../thread-resolution/binding';
+import {
+  parseRepositorySelection,
+  selectionAllowsRepository,
+} from '@/lib/code-reviews/core/repository-selection';
 
 const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
@@ -353,8 +357,8 @@ export async function prepareReviewPayload(
         const cachedRepositories = BitbucketCachedRepositoriesSchema.safeParse(
           integration.repositories
         );
-        const selectedRepositoryIds = config.selected_repository_ids ?? [];
-        if (config.repository_selection_mode !== 'selected' || !cachedRepositories.success) {
+        const repositorySelection = parseRepositorySelection(config, PLATFORM.BITBUCKET);
+        if (repositorySelection.kind !== 'selected' || !cachedRepositories.success) {
           throw new Error('Bitbucket review repository is not selected from the integration cache');
         }
 
@@ -367,7 +371,7 @@ export async function prepareReviewPayload(
         if (
           !cachedRepository ||
           !repositoryUuid.success ||
-          !selectedRepositoryIds.includes(repositoryUuid.data) ||
+          !selectionAllowsRepository(repositorySelection, repositoryUuid.data) ||
           repositorySegments.length !== 2 ||
           repositorySegments[0] !== workspaceSlug.data ||
           !repositorySlug.success ||

@@ -29,7 +29,6 @@ import {
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
-  configAllowsGitLabProject,
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,
@@ -39,6 +38,10 @@ import {
   type GitLabForgeGrantEnrollmentOptions,
   type SkippedGitLabRepository,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import {
+  configAllowsGitLabProject,
+  parseLegacyGitLabProjectId,
+} from '@/lib/code-reviews/core/repository-selection';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
   fetchGitLabProjects,
@@ -2101,32 +2104,35 @@ async function writeStoredProjectAccessToken(
       // Revalidate the unenrolled fallback under the integration lifecycle lock: an enrollment,
       // tombstone, reconnect or deselection that committed after the initial read must roll back
       // this write instead of returning a token the live policy no longer allows.
-      const projectIdNumber = /^[1-9][0-9]*$/.test(unenrolledFence.projectId)
-        ? Number(unenrolledFence.projectId)
-        : Number.NaN;
-      const [reviewerConfig] = Number.isSafeInteger(projectIdNumber)
-        ? await tx
-            .select({
-              config: agent_configs.config,
-              projectSelected: gitLabReviewProjectSelected(projectIdNumber),
-            })
-            .from(agent_configs)
-            .where(
-              and(
-                unenrolledFence.actor.organizationId
-                  ? eq(agent_configs.owned_by_organization_id, unenrolledFence.actor.organizationId)
-                  : eq(agent_configs.owned_by_user_id, unenrolledFence.actor.userId),
-                eq(agent_configs.agent_type, 'code_review'),
-                eq(agent_configs.platform, PLATFORM.GITLAB),
-                eq(agent_configs.is_enabled, true)
+      const projectIdNumber = parseLegacyGitLabProjectId(unenrolledFence.projectId);
+      const [reviewerConfig] =
+        projectIdNumber !== null
+          ? await tx
+              .select({
+                config: agent_configs.config,
+                projectSelected: gitLabReviewProjectSelected(projectIdNumber),
+              })
+              .from(agent_configs)
+              .where(
+                and(
+                  unenrolledFence.actor.organizationId
+                    ? eq(
+                        agent_configs.owned_by_organization_id,
+                        unenrolledFence.actor.organizationId
+                      )
+                    : eq(agent_configs.owned_by_user_id, unenrolledFence.actor.userId),
+                  eq(agent_configs.agent_type, 'code_review'),
+                  eq(agent_configs.platform, PLATFORM.GITLAB),
+                  eq(agent_configs.is_enabled, true)
+                )
               )
-            )
-            .limit(1)
-        : [];
+              .limit(1)
+          : [];
       const stillUnenrolled =
         !hasForgeGrantMetadataKey(currentMetadata, GITLAB_FORGE_GRANT_METADATA_KEY) &&
         currentIntegration.integration_status === 'active' &&
         currentIntegration.auth_invalid_at === null &&
+        projectIdNumber !== null &&
         reviewerConfig !== undefined &&
         configAllowsGitLabProject(
           reviewerConfig.config,

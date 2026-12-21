@@ -19,6 +19,12 @@ import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrati
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { repositoryIdKey } from '@/lib/code-reviews/core/repository-id';
+import {
+  configManuallyAddedGitLabProjectIds,
+  configSelectedGitLabProjectIds,
+  parseRepositorySelection,
+} from '@/lib/code-reviews/core/repository-selection';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import {
   db,
@@ -31,11 +37,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 
-const selectionSchema = z.object({
-  repository_selection_mode: z.enum(['all', 'selected']).optional(),
-  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
-  manually_added_repositories: z.array(z.object({ id: z.number() })).optional(),
-});
 const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type AgentConfig = typeof agent_configs.$inferSelect;
@@ -62,17 +63,24 @@ function noReviewTarget() {
   });
 }
 
-function selection(config: unknown, platform: string) {
-  const parsed = selectionSchema.safeParse(config);
-  if (!parsed.success) throw noReviewTarget();
-  const selected = parsed.data.repository_selection_mode === 'selected';
-  if (!selected && platform === 'bitbucket') throw noReviewTarget();
-  if (!selected) return null;
-  const ids = new Set(parsed.data.selected_repository_ids?.map(String));
-  if (platform === 'gitlab') {
-    for (const repo of parsed.data.manually_added_repositories ?? []) ids.add(String(repo.id));
+type ReviewSelection = {
+  keys: Set<string> | null;
+  manuallyAddedKeys: ReadonlySet<string>;
+  config: unknown;
+};
+
+function selection(config: unknown, platform: string): ReviewSelection {
+  const parsed = parseRepositorySelection(config, platform);
+  if (parsed.kind === 'invalid') throw noReviewTarget();
+  if (parsed.kind === 'all') {
+    return { keys: null, manuallyAddedKeys: new Set(), config };
   }
-  return ids;
+  const keys = new Set(parsed.allowed);
+  const manuallyAddedKeys =
+    platform === 'gitlab'
+      ? new Set(configManuallyAddedGitLabProjectIds(config).map(repositoryIdKey))
+      : new Set<string>();
+  return { keys, manuallyAddedKeys, config };
 }
 
 async function reviewInstallations(
@@ -138,43 +146,72 @@ function desiredReviewWorkGrants(params: {
   installations: Awaited<ReturnType<typeof reviewInstallations>>;
   platform: string;
   intent: 'enable' | 'scope';
-  next: Set<string> | null;
-  before: Set<string> | null | undefined;
+  next: ReviewSelection;
+  before: ReviewSelection | undefined;
 }): DesiredWorkGrant[] {
   const { installations, platform, intent, next, before } = params;
+  const nextKeys = next.keys;
+  const beforeKeys = before?.keys;
   const desired: DesiredWorkGrant[] = [];
   const covered = new Set<string>();
   for (const integration of installations) {
-    const available = integration.repositories?.map(repo => String(repo.id)) ?? [];
-    const selected = next ? available.filter(id => next.has(id)) : available;
-    if (!selected.length) continue;
     if (platform === 'gitlab') {
+      const integrationKeys = new Set(
+        (integration.repositories ?? []).map(repo => repositoryIdKey(repo.id))
+      );
+      const selectedKeys = (nextKeys ? [...nextKeys] : [...integrationKeys]).filter(
+        key => integrationKeys.has(key) || next.manuallyAddedKeys.has(key)
+      );
+      if (selectedKeys.length === 0) continue;
       if (!integration.repositories_synced_at) throw noReviewTarget();
       const metadata = gitLabMetadataSchema.safeParse(integration.metadata ?? {});
       if (!metadata.success) throw noReviewTarget();
+      const projectIdByKey = new Map(
+        configSelectedGitLabProjectIds(next.config).map(
+          projectId => [repositoryIdKey(projectId), projectId] as const
+        )
+      );
       try {
-        for (const id of selected) {
+        for (const key of selectedKeys) {
+          const projectId = projectIdByKey.get(key);
+          if (projectId === undefined) throw noReviewTarget();
           buildGitLabPlatformRepositoryId({
             instanceUrl: metadata.data.gitlab_instance_url,
-            projectId: Number(id),
+            projectId,
           });
         }
       } catch {
         throw noReviewTarget();
       }
+      for (const key of selectedKeys) covered.add(key);
+      desired.push({
+        target: `review-installation:${integration.id}`,
+        integrationId: integration.id,
+        authorize:
+          intent === 'enable' || !beforeKeys || !nextKeys || !sameSelection(beforeKeys, nextKeys),
+      });
+      continue;
     }
-    for (const id of selected) covered.add(id);
+    const repositories = integration.repositories ?? [];
+    const selected = nextKeys
+      ? repositories.filter(repo => nextKeys.has(repositoryIdKey(repo.id)))
+      : repositories;
+    if (!selected.length) continue;
+    for (const repo of selected) covered.add(repositoryIdKey(repo.id));
     desired.push({
       target: `review-installation:${integration.id}`,
       integrationId: integration.id,
       authorize:
         intent === 'enable' ||
-        !before ||
-        !next ||
-        available.some(id => before.has(id) !== next.has(id)),
+        !beforeKeys ||
+        !nextKeys ||
+        repositories.some(repo => {
+          const key = repositoryIdKey(repo.id);
+          return (beforeKeys?.has(key) ?? false) !== (nextKeys?.has(key) ?? false);
+        }),
     });
   }
-  if (!desired.length || (next && covered.size !== next.size)) throw noReviewTarget();
+  if (!desired.length || (nextKeys && covered.size !== nextKeys.size)) throw noReviewTarget();
   return desired;
 }
 
@@ -220,7 +257,13 @@ export function reviewWorkGrantConsent(
           platform
         );
         const before = existing?.is_enabled ? selection(existing.config, platform) : undefined;
-        if (!(intent === 'scope' && existing?.is_enabled && sameSelection(before ?? null, next))) {
+        if (
+          !(
+            intent === 'scope' &&
+            existing?.is_enabled &&
+            sameSelection(before?.keys ?? null, next.keys)
+          )
+        ) {
           const installations = await reviewInstallations(db, owner, platform, false);
           targets = desiredReviewWorkGrants({
             installations,
@@ -260,7 +303,11 @@ export function reviewWorkGrantConsent(
       }
       const next = selection(row.config, platform);
       const before = previous?.is_enabled ? selection(previous.config, platform) : undefined;
-      if (intent === 'scope' && previous?.is_enabled && sameSelection(before ?? null, next))
+      if (
+        intent === 'scope' &&
+        previous?.is_enabled &&
+        sameSelection(before?.keys ?? null, next.keys)
+      )
         return [];
 
       const desired = desiredReviewWorkGrants({

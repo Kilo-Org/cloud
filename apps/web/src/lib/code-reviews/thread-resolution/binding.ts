@@ -19,6 +19,10 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { manualThreadResolutionRefusal } from './manual-eligibility';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
 import {
+  parseRepositorySelection,
+  selectionAllowsRepository,
+} from '@/lib/code-reviews/core/repository-selection';
+import {
   readGitHubThreadResolutionState,
   selectGitHubCandidates,
 } from '@/lib/provider-review/github-thread-resolution';
@@ -63,20 +67,18 @@ function repositoryStillSelected(
   config: CodeReviewAgentConfig,
   review: CloudAgentCodeReview
 ): boolean {
-  if (config.repository_selection_mode !== 'selected') return true;
-
-  const selected = config.selected_repository_ids ?? [];
   if (review.platform === 'github') {
+    const selection = parseRepositorySelection(config, 'github');
+    if (selection.kind === 'all') return true;
     if (!review.provider_repository_id) return false;
     const repositoryId = Number(review.provider_repository_id);
-    return Number.isSafeInteger(repositoryId) && selected.includes(repositoryId);
+    return Number.isSafeInteger(repositoryId) && selectionAllowsRepository(selection, repositoryId);
   }
 
   if (review.platform === 'gitlab') {
     const projectId = review.platform_project_id;
     if (projectId === null) return false;
-    if (selected.includes(projectId)) return true;
-    return (config.manually_added_repositories ?? []).some(item => item.id === projectId);
+    return selectionAllowsRepository(parseRepositorySelection(config, 'gitlab'), projectId);
   }
 
   return false;

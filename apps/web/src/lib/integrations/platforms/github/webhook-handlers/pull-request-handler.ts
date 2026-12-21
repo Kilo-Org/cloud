@@ -52,6 +52,10 @@ import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-wo
 import { updateCheckRunId } from '@/lib/code-reviews/db/code-reviews';
 import { resolvePullRequestCheckoutRef } from './pull-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import {
+  parseRepositorySelection,
+  selectionAllowsRepository,
+} from '@/lib/code-reviews/core/repository-selection';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
@@ -168,22 +172,18 @@ export async function handlePullRequestCodeReview(
       headBranch: pull_request.head.ref,
     });
 
-    if (
-      config?.repository_selection_mode === 'selected' &&
-      Array.isArray(config?.selected_repository_ids)
-    ) {
-      const isRepositoryAllowed = config.selected_repository_ids.includes(repository.id);
+    const repositorySelection = parseRepositorySelection(config, 'github');
+    if (!selectionAllowsRepository(repositorySelection, repository.id)) {
+      logExceptInTest(
+        `Repository ${repository.full_name} (ID: ${repository.id}) not in allowed list for ${owner.type} ${owner.id}`
+      );
+      return NextResponse.json(
+        { message: 'Repository not configured for code reviews' },
+        { status: 200 }
+      );
+    }
 
-      if (!isRepositoryAllowed) {
-        logExceptInTest(
-          `Repository ${repository.full_name} (ID: ${repository.id}) not in allowed list for ${owner.type} ${owner.id}`
-        );
-        return NextResponse.json(
-          { message: 'Repository not configured for code reviews' },
-          { status: 200 }
-        );
-      }
-
+    if (repositorySelection.kind === 'selected') {
       logExceptInTest(
         `Repository ${repository.full_name} (ID: ${repository.id}) is in allowed list, proceeding with review`
       );

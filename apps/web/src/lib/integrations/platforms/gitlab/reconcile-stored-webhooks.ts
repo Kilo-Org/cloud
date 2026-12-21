@@ -8,6 +8,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, sql } from 'drizzle-orm';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import { configSelectedGitLabProjectIds } from '@/lib/code-reviews/core/repository-selection';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import type { Owner } from '@/lib/integrations/core/types';
 import { deleteProjectWebhook } from './adapter';
@@ -345,30 +346,6 @@ async function restoreDeletedGitLabWebhooks(input: {
   });
 }
 
-function readSelectedGitLabProjectIds(config: unknown): number[] {
-  if (
-    config === null ||
-    typeof config !== 'object' ||
-    Array.isArray(config) ||
-    !('selected_repository_ids' in config)
-  ) {
-    return [];
-  }
-  const rawIds = config.selected_repository_ids;
-  if (!Array.isArray(rawIds)) return [];
-  const ids: number[] = [];
-  for (const entry of rawIds) {
-    const parsed =
-      typeof entry === 'number'
-        ? entry
-        : typeof entry === 'string' && /^[1-9][0-9]*$/.test(entry)
-          ? Number(entry)
-          : Number.NaN;
-    if (Number.isSafeInteger(parsed) && parsed > 0) ids.push(parsed);
-  }
-  return ids;
-}
-
 export async function cleanupManagedGitLabWebhooksForOwner(input: {
   owner: Owner;
   userId: string;
@@ -460,7 +437,7 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
         .where(eq(agent_configs.id, input.agentConfigId))
         .limit(1);
       if (liveConfig && liveConfig.configRevision !== input.expectedConfigRevision) {
-        const liveSelectedIds = readSelectedGitLabProjectIds(liveConfig.config);
+        const liveSelectedIds = configSelectedGitLabProjectIds(liveConfig.config);
         const deletedSet = new Set(result.deletedProjectIds);
         const projectsToRestore = liveSelectedIds.filter(id => deletedSet.has(id));
         if (projectsToRestore.length > 0) {

@@ -2073,8 +2073,9 @@ limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or fe
 the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
 connection of its organization's IdP, and only a `workos` transmitter may name one, so one
 organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
-both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
-supported events.
+both routes `404`. `GET /ssf/receiver` then names the push endpoint, expected SET `audience`, and
+supported CAEP 1.0 + RISC 1.0 events (`/.well-known/ssf-configuration` is reserved by SSF 1.0 §7.1
+for Transmitters and is not served by UTS).
 
 Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
 `secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
@@ -2086,8 +2087,10 @@ and at most 30 seconds in the future. An invalid SET answers `400 { err, descrip
 `202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
 after that every request from it answers `429` with `Retry-After` before its body is read.
 
-`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
-`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+CAEP 1.0 `session-revoked`, `credential-change` (other than `create`), `assurance-level-change`
+with `change_direction: decrease`, `device-compliance-change` to `not-compliant`, and
+`token-claims-change`, as well as RISC 1.0 `account-disabled`, `account-purged`,
+`account-credential-change-required`, `sessions-revoked`, and `identifier-changed`, end every browser
 and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
 `end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
 caller can send), and publish the feed entries. Like Apple's consent revocation, the device

@@ -682,6 +682,7 @@ export const thirdPartyClients = uts.table(
     status: clientStatus()
       .notNull()
       .default(sql`'active'::uts.client_status`),
+    cacheSeconds: integer('cache_seconds').notNull().default(3600),
   },
   table => [
     index('third_party_clients_blocked_idx')
@@ -708,6 +709,10 @@ export const thirdPartyClients = uts.table(
     ),
     check('third_party_clients_etag_check', sql`(length(etag) <= 256)`),
     check('third_party_clients_cache_window', sql`(cache_expires_at >= fetched_at)`),
+    check(
+      'third_party_clients_cache_seconds_check',
+      sql`((cache_seconds >= 300) AND (cache_seconds <= 86400))`
+    ),
   ]
 );
 

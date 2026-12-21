@@ -81,6 +81,7 @@ const FRESH_THIRD_PARTY_CLIENT_ROW = [
   '2026-01-01 00:00:00+00',
   true,
   true,
+  3600,
   true,
 ];
 
@@ -789,6 +790,7 @@ describe('third-party client resolution connection release', () => {
     status: 'active',
     record: activeRecord,
     etag: '"v1"',
+    cacheSeconds: 3600,
     fetchedAt: '2026-01-01 00:00:00+00',
     fresh,
   });
@@ -885,6 +887,7 @@ describe('third-party client resolution connection release', () => {
             '2026-01-01 00:00:00+00',
             true,
             true,
+            600,
             false,
           ],
         ];

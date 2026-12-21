@@ -172,6 +172,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     deviceGrant: false,
   },
   etag: '"v1"',
+  cacheSeconds: 3600,
   fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
 });

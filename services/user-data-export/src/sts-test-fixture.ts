@@ -1,9 +1,10 @@
-import type { UserDataExportSecretName } from './secrets';
-import type { ExportEnv } from './worker';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+import type { UserDataExportSecretsEnv, UserDataExportSecretName } from './secrets';
 
-export function testSts(
-  values: Partial<Record<UserDataExportSecretName, string>>
-): NonNullable<ExportEnv['STS']> {
+type TestStsBinding = NonNullable<UserDataExportSecretsEnv['STS']> &
+  NonNullable<WebInternalAuthEnv['STS']>;
+
+export function testSts(values: Partial<Record<UserDataExportSecretName, string>>): TestStsBinding {
   return {
     async getBundle() {
       return {

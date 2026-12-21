@@ -159,8 +159,9 @@ export async function handleGenerationFailure(input: {
 
 /**
  * Deployment bindings and vars come from the generated `Cloudflare.Env` so a binding added to
- * `wrangler.jsonc` but missing from `worker-configuration.d.ts` fails typecheck here. String
- * literals widen to `string` so development and test overrides stay assignable.
+ * `worker-configuration.d.ts` flows through without being listed here. String literals widen to
+ * `string` so development and test overrides stay assignable. `wrangler-config.test.ts` checks
+ * that every binding and var in `wrangler.jsonc` is declared in the generated file.
  */
 type GeneratedDeploymentEnv = {
   [K in keyof Cloudflare.Env]: Cloudflare.Env[K] extends string ? string : Cloudflare.Env[K];
@@ -181,13 +182,16 @@ type OverriddenDeploymentEnvKey =
   | 'STS'
   | 'UTS_FEED';
 
-type GeneratedDeployment = Pick<
+/** Fails typecheck when an overridden key is absent from the generated env. */
+type AssertGeneratedEnvKeys<K extends keyof GeneratedDeploymentEnv> = K;
+
+type GeneratedDeployment = Omit<
   GeneratedDeploymentEnv,
-  OverriddenDeploymentEnvKey | 'EXPORT_BUCKET' | 'R2_ACCOUNT_ID' | 'R2_BUCKET_NAME'
+  AssertGeneratedEnvKeys<OverriddenDeploymentEnvKey>
 >;
 
 export type ExportEnv = UserDataExportSecretsEnv &
-  Omit<GeneratedDeployment, OverriddenDeploymentEnvKey> & {
+  GeneratedDeployment & {
     PRIMARY_STATE_DB: HyperdriveBinding;
     /** Export warehouse. Read only, frozen at its load cutoff. */
     EXPORT_WAREHOUSE_DB: HyperdriveBinding;

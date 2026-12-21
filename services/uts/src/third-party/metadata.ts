@@ -408,7 +408,11 @@ export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
  * document, failing closed (`null`) if absent or unsafe.
  */
 export function backchannelLogoutUriOfDocument(document: unknown): string | null {
-  if (typeof document !== 'object' || document === null || !('backchannel_logout_uri' in document)) {
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    !('backchannel_logout_uri' in document)
+  ) {
     return null;
   }
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;

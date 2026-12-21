@@ -37,11 +37,7 @@ import {
 } from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import { and, eq, gt, sql } from 'drizzle-orm';
-import {
-  browserSessions,
-  thirdPartyClients,
-  thirdPartyGrantFamilies,
-} from '../db/schema';
+import { browserSessions, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { DeviceContext } from '../grants/store';
 import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
@@ -480,9 +476,7 @@ export type SignInStore = {
     options?: Pick<IssuerSessionRead, 'renew'>
   ): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
-  listBackchannelLogoutTargets?(
-    sessionTokenHash: Uint8Array
-  ): Promise<BackchannelLogoutTarget[]>;
+  listBackchannelLogoutTargets?(sessionTokenHash: Uint8Array): Promise<BackchannelLogoutTarget[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   /** Stores the single-use challenge of one native email start (design 5.5). */
   createEmailChallenge(input: {

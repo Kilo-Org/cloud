@@ -1,7 +1,4 @@
-import {
-  OIDC_BACKCHANNEL_LOGOUT_EVENT,
-  UTS_LOGOUT_TOKEN_JWT_TYPE,
-} from '@kilocode/uts-contracts';
+import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { SignJWT, decodeJwt, decodeProtectedHeader, generateKeyPair } from 'jose';
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,7 +6,10 @@ import {
   dispatchBackchannelLogouts,
   sendBackchannelLogout,
 } from '../../src/oauth/backchannel-logout-dispatch';
-import { ClientMetadataSchema, backchannelLogoutUriOfDocument } from '../../src/third-party/metadata';
+import {
+  ClientMetadataSchema,
+  backchannelLogoutUriOfDocument,
+} from '../../src/third-party/metadata';
 
 const ISSUER = 'https://uts.kiloapps.io';
 const CLIENT_ID = 'https://rp.example.com/client.json';
@@ -56,8 +56,12 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
 
   it('signs and POSTs a spec-compliant logout+jwt without nonce, never follows redirects, and bounds fanout', async () => {
     const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
-    const posted: Array<{ url: string; method?: string; redirect?: RequestRedirect; body: string }> =
-      [];
+    const posted: Array<{
+      url: string;
+      method?: string;
+      redirect?: RequestRedirect;
+      body: string;
+    }> = [];
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
       posted.push({
         url: String(input),
@@ -76,7 +80,11 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
         signLogoutToken: async claims => ({
           status: 'signed',
           token: await new SignJWT(claims as unknown as Record<string, unknown>)
-            .setProtectedHeader({ alg: 'EdDSA', typ: UTS_LOGOUT_TOKEN_JWT_TYPE, kid: 'uts-token-00-k' })
+            .setProtectedHeader({
+              alg: 'EdDSA',
+              typ: UTS_LOGOUT_TOKEN_JWT_TYPE,
+              kid: 'uts-token-00-k',
+            })
             .sign(pair.privateKey),
         }),
         fetchImpl: fetcher,

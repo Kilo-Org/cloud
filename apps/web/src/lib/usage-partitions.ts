@@ -1,3 +1,7 @@
+import {
+  buildUsageDailyPartitionDefinition,
+  buildUsageHourlyPartitionDefinition,
+} from '@kilocode/db';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
 import { format } from 'date-fns';
@@ -180,14 +184,9 @@ export async function provisionUsageHourlyPartitions(
 
   for (let offset = 0; offset <= 2; offset++) {
     const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
-    const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
-    const name = `usage_hourly_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    const { name, statement } = buildUsageHourlyPartitionDefinition(target);
     try {
-      await fromDb.execute(
-        sql.raw(
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${target.toISOString()}') TO ('${nextMonth.toISOString()}')`
-        )
-      );
+      await fromDb.execute(sql.raw(statement));
       created.push(name);
     } catch (error) {
       errors.push({ name, error });
@@ -206,14 +205,9 @@ export async function provisionUsageDailyPartitions(
 
   for (let offset = 0; offset <= 2; offset++) {
     const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
-    const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
-    const name = `usage_daily_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    const { name, statement } = buildUsageDailyPartitionDefinition(target);
     try {
-      await fromDb.execute(
-        sql.raw(
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${target.toISOString().slice(0, 10)}') TO ('${nextMonth.toISOString().slice(0, 10)}')`
-        )
-      );
+      await fromDb.execute(sql.raw(statement));
       created.push(name);
     } catch (error) {
       errors.push({ name, error });

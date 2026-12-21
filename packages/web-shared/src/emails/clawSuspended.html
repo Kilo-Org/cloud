@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kilo OSS Sponsorship Offer</title>
+    <title>{{ title }}</title>
   </head>
   <body
     class="kc-page kc-strong"
@@ -15,7 +15,7 @@
       color: #1a1a1a;
     "
   >
-    <table width="100%" cellpadding="0" cellspacing="0" class="kc-page">
+    <table class="kc-page" width="100%" cellpadding="0" cellspacing="0">
       <tr>
         <td align="center" style="padding: 40px 20px">
           <table width="520" cellpadding="0" cellspacing="0">
@@ -23,6 +23,7 @@
             <tr>
               <td style="padding: 40px 40px 20px">
                 <h1
+                  class="kc-strong"
                   style="
                     margin: 0;
                     font-size: 24px;
@@ -32,9 +33,8 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-strong"
                 >
-                  Kilo OSS Sponsorship Offer
+                  {{ heading }}
                 </h1>
               </td>
             </tr>
@@ -42,6 +42,7 @@
             <tr>
               <td style="padding: 0 40px 30px">
                 <p
+                  class="kc-text"
                   style="
                     margin: 0 0 16px;
                     font-size: 14px;
@@ -51,69 +52,16 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-text"
                 >
-                  Congratulations! You've been selected for the
-                  <strong class="kc-strong" style="color: #1a1a1a"
-                    >Kilo OSS Sponsorship Program</strong
-                  >
-                  at the
-                  <strong class="kc-strong" style="color: #1a1a1a">{{ tier_name }} tier</strong>.
-                </p>
-                <p
-                  style="
-                    margin: 0 0 16px;
-                    font-size: 14px;
-                    line-height: 20px;
-                    color: #333;
-                    font-family:
-                      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
-                      sans-serif;
-                  "
-                  class="kc-text"
-                >
-                  You've been added as the
-                  <strong class="kc-strong" style="color: #1a1a1a">Owner</strong> of a new Kilo
-                  Enterprise Organization. Your sponsorship includes:
-                </p>
-                <p
-                  style="
-                    margin: 0 0 16px;
-                    font-size: 14px;
-                    line-height: 20px;
-                    color: #333;
-                    font-family:
-                      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
-                      sans-serif;
-                  "
-                  class="kc-text"
-                >
-                  •
-                  <strong class="kc-strong" style="color: #1a1a1a"
-                    >{{ seats }} Enterprise Seats</strong
-                  >
-                  (a ${{ seat_value }} value){{ credits_section }}
-                </p>
-                <p
-                  style="
-                    margin: 0 0 20px;
-                    font-size: 14px;
-                    line-height: 20px;
-                    color: #333;
-                    font-family:
-                      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
-                      sans-serif;
-                  "
-                  class="kc-text"
-                >
-                  Sign in to access your organization:
+                  {{ intro }}
                 </p>
                 <!-- CTA Button -->
                 <table width="100%" cellpadding="0" cellspacing="0">
                   <tr>
                     <td align="center" style="padding: 10px 0 20px">
                       <a
-                        href="{{ accept_invite_url }}"
+                        href="{{ claw_url }}"
+                        class="kc-btn"
                         style="
                           display: inline-block;
                           padding: 10px 20px;
@@ -127,14 +75,14 @@
                             -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                             sans-serif;
                         "
-                        class="kc-btn"
                       >
-                        Accept Invite
+                        {{ cta_label }}
                       </a>
                     </td>
                   </tr>
                 </table>
                 <p
+                  class="kc-text"
                   style="
                     margin: 0 0 16px;
                     font-size: 14px;
@@ -144,12 +92,12 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-text"
                 >
-                  To accept the offer and complete onboarding, please enable these features for your
-                  open-source repo:
+                  If no action is taken, your instance will be permanently deleted on
+                  <strong class="kc-strong" style="color: #1a1a1a">{{ destruction_date }}</strong>.
                 </p>
                 <p
+                  class="kc-text"
                   style="
                     margin: 0;
                     font-size: 14px;
@@ -159,22 +107,9 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-text"
                 >
-                  •
-                  <strong class="kc-strong" style="color: #1a1a1a">GitHub Integration</strong>:
-                  <a
-                    href="{{ integrations_url }}"
-                    class="kc-strong"
-                    style="color: #1a1a1a; text-decoration: underline"
-                    >Enable GitHub</a
-                  ><br />• <strong class="kc-strong" style="color: #1a1a1a">Code Reviews</strong>:
-                  <a
-                    href="{{ code_reviews_url }}"
-                    class="kc-strong"
-                    style="color: #1a1a1a; text-decoration: underline"
-                    >Enable Code Reviews</a
-                  >
+                  If you have any questions, please don't hesitate to reply to this email. We are
+                  here to help!
                 </p>
               </td>
             </tr>
@@ -182,6 +117,7 @@
             <tr>
               <td class="kc-divider" style="padding: 0 40px 40px; border-top: 1px solid #ebebea">
                 <p
+                  class="kc-text"
                   style="
                     margin: 20px 0 0;
                     font-size: 14px;
@@ -191,9 +127,8 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-text"
                 >
-                  Excited to build together!<br /><br />~ Brian<br />DevRel @ Kilo
+                  — The Kilo Team
                 </p>
               </td>
             </tr>
@@ -207,6 +142,7 @@
                 style="padding: 30px 20px; border-top: 1px solid #eee"
               >
                 <p
+                  class="kc-faint"
                   style="
                     margin: 0;
                     font-size: 11px;
@@ -215,7 +151,6 @@
                       -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
                       sans-serif;
                   "
-                  class="kc-faint"
                 >
                   © {{ year }} Kilo Code, Inc<br />455 Market St, Ste 1940 PMB 993504<br />San
                   Francisco, CA 94105, USA

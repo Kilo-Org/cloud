@@ -797,7 +797,7 @@ export type MailboxProofQuarantine = {
 };
 
 /** Reads the UTS mailbox-proof quarantine state the settlement paths enforce. */
-async function readMailboxProofQuarantine(
+export async function readMailboxProofQuarantine(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<MailboxProofQuarantine> {

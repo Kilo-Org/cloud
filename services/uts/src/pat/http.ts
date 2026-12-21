@@ -13,9 +13,8 @@ import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
-  BEARER_CHALLENGE,
-  INVALID_TOKEN_CHALLENGE,
-  REFUSED_CHALLENGE,
+  refuseServiceWorkload,
+  serviceTokenFailure,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import { patRecordIsLive, patTouchFailure } from './last-used';
@@ -91,16 +90,12 @@ async function serve(
 ): Promise<Response> {
   const caller = await deps.callers(authorization, deps.scope);
   signal.throwIfAborted();
-  switch (caller.status) {
-    case 'missing':
-      return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
-    case 'unavailable':
-      return lookupResponse(caller);
+  if (caller.status === 'unavailable') return lookupResponse(caller);
+  if (caller.status !== 'verified' && caller.status !== 'workload_refused') {
+    return serviceTokenFailure(caller, deps.scope);
+  }
+  if (caller.status === 'workload_refused') {
+    return refuseServiceWorkload(deps.scope, caller.workload);
   }
   const target = Object.hasOwn(deps.targetsByWorkload, caller.workload)
     ? deps.targetsByWorkload[caller.workload]
@@ -109,7 +104,7 @@ async function serve(
     (deps.environment === 'development' && deps.allowLocalDevelopment !== true) ||
     target === undefined
   ) {
-    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
+    return refuseServiceWorkload(deps.scope, caller.workload);
   }
 
   const body = PatLookupRequestSchema.safeParse(await readRequest(request, signal));
@@ -171,10 +166,10 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
   }
   const authorization = request.headers.get('authorization');
   if (authorization === null) {
-    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
+    return serviceTokenFailure({ status: 'missing' }, deps.scope);
   }
   if (authorization.length > MAX_AUTHORIZATION_LENGTH) {
-    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
+    return serviceTokenFailure({ status: 'invalid' }, deps.scope);
   }
 
   const controller = new AbortController();

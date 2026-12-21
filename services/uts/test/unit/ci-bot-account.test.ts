@@ -72,6 +72,10 @@ describe('internal bot provisioning', () => {
       ensure
     );
     expect(response.status).toBe(403);
+    expect(response.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+    await expect(response.json()).resolves.toEqual({ error: 'insufficient_scope' });
     expect(ensure).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,7 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import { device_sessions, device_refresh_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import { eq, and, isNull, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
@@ -955,10 +956,10 @@ export async function revokeDeviceSession(
  * @returns the number of deleted rows.
  */
 export async function cleanupExpiredDeviceRefreshTokens(): Promise<number> {
-  const deleted = await db
-    .delete(device_refresh_tokens)
-    .where(lt(device_refresh_tokens.expires_at, new Date().toISOString()))
-    .returning({ token_hash: device_refresh_tokens.token_hash });
-
-  return deleted.length;
+  return deleteRowsInBatches({
+    executor: db,
+    table: device_refresh_tokens,
+    where: lt(device_refresh_tokens.expires_at, new Date().toISOString()),
+    orderBy: sql`${device_refresh_tokens.expires_at} ASC`,
+  });
 }

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import {
   native_admission_challenges,
   native_attested_keys,
@@ -1154,10 +1155,10 @@ export class KeyCollisionError extends Error {
  * Delete expired admission challenges. Called by the cron job.
  */
 export async function cleanupExpiredAdmissionChallenges(): Promise<number> {
-  const result = await db
-    .delete(native_admission_challenges)
-    .where(lt(native_admission_challenges.expires_at, new Date().toISOString()))
-    .returning({ challenge: native_admission_challenges.challenge });
-
-  return result.length;
+  return deleteRowsInBatches({
+    executor: db,
+    table: native_admission_challenges,
+    where: lt(native_admission_challenges.expires_at, new Date().toISOString()),
+    orderBy: sql`${native_admission_challenges.expires_at} ASC`,
+  });
 }

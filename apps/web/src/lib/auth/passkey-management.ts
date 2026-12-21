@@ -10,6 +10,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -652,9 +653,10 @@ export async function consumePasskeyManagementAuthorization(
 export async function deleteExpiredPasskeyManagementAuthorizations(
   cutoff: string
 ): Promise<number> {
-  const deleted = await db
-    .delete(passkey_management_authorizations)
-    .where(lt(passkey_management_authorizations.expires_at, cutoff))
-    .returning({ id: passkey_management_authorizations.id });
-  return deleted.length;
+  return deleteRowsInBatches({
+    executor: db,
+    table: passkey_management_authorizations,
+    where: lt(passkey_management_authorizations.expires_at, cutoff),
+    orderBy: sql`${passkey_management_authorizations.expires_at} ASC`,
+  });
 }

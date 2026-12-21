@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import * as z from 'zod';
 import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import {
   kilocode_users,
   passkey_credentials,
@@ -89,9 +90,12 @@ function parseSecret(secret: unknown): string | null {
  * creation that only needed its own insert.
  */
 export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
-  const result = await db
-    .delete(pending_auth_links)
-    .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
+  const deleted = await deleteRowsInBatches({
+    executor: db,
+    table: pending_auth_links,
+    where: sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`,
+    orderBy: sql`${pending_auth_links.expires_at} ASC`,
+  });
   await settleExpiredUtsAuthHandoffs();
   // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
   // Keep only the newest expired fence per linked method until a newer proof supersedes it.
@@ -118,7 +122,7 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
     ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
 
-  return result.rowCount ?? 0;
+  return deleted;
 }
 
 export async function createPendingLink(params: {

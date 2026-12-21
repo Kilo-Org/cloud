@@ -12,6 +12,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import type {
   AdminStepUpState,
   PrivilegedActionClass,
@@ -310,15 +311,19 @@ export async function cleanupExpiredSessionStepUpRows(
 ): Promise<{ challenges: number; proofs: number }> {
   const cutoff = new Date(now.getTime() - STEP_UP_RETENTION_AFTER_EXPIRY_MS).toISOString();
 
-  const challenges = await db
-    .delete(session_step_up_challenges)
-    .where(lt(session_step_up_challenges.expires_at, cutoff))
-    .returning({ id: session_step_up_challenges.id });
+  const challenges = await deleteRowsInBatches({
+    executor: db,
+    table: session_step_up_challenges,
+    where: lt(session_step_up_challenges.expires_at, cutoff),
+    orderBy: sql`${session_step_up_challenges.expires_at} ASC`,
+  });
 
-  const proofs = await db
-    .delete(session_step_up_proofs)
-    .where(lt(session_step_up_proofs.expires_at, cutoff))
-    .returning({ id: session_step_up_proofs.id });
+  const proofs = await deleteRowsInBatches({
+    executor: db,
+    table: session_step_up_proofs,
+    where: lt(session_step_up_proofs.expires_at, cutoff),
+    orderBy: sql`${session_step_up_proofs.expires_at} ASC`,
+  });
 
-  return { challenges: challenges.length, proofs: proofs.length };
+  return { challenges, proofs };
 }

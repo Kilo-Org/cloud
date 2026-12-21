@@ -30,6 +30,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import {
   storeBrowserSessionRetirement,
   type BrowserSessionRetirement,
@@ -1965,23 +1966,21 @@ export async function retireBrowserAuthority(
 
 export async function cleanupExpiredBrowserAuthorityRows(now: Date): Promise<void> {
   const cutoff = now.toISOString();
-  await db.transaction(async tx => {
-    // An expired binding names no browser that could still continue its sign-out, so an expired
-    // reservation of any kind goes with it, a rotated sign-out everywhere included.
-    await tx
-      .delete(web_browser_authorities)
-      .where(
-        and(
-          or(
-            isNull(web_browser_authorities.reservation_hash),
-            lte(web_browser_authorities.reservation_expires_at, sql`now()`)
-          ),
-          lt(web_browser_authorities.binding_expires_at, cutoff)
-        )
-      );
-    await tx
-      .delete(web_browser_continuations)
-      .where(lt(web_browser_continuations.expires_at, cutoff));
+  // An expired binding names no browser that could still continue its sign-out, so an expired
+  // reservation of any kind goes with it, a rotated sign-out everywhere included.
+  await deleteRowsInBatches({
+    executor: db,
+    table: web_browser_authorities,
+    where: sql`(${or(
+      isNull(web_browser_authorities.reservation_hash),
+      lte(web_browser_authorities.reservation_expires_at, sql`now()`)
+    )}) AND ${lt(web_browser_authorities.binding_expires_at, cutoff)}`,
+  });
+  await deleteRowsInBatches({
+    executor: db,
+    table: web_browser_continuations,
+    where: lt(web_browser_continuations.expires_at, cutoff),
+    orderBy: sql`${web_browser_continuations.expires_at} ASC`,
   });
 }
 

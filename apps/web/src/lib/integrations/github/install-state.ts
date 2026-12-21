@@ -2,6 +2,7 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import { sql, eq, and, isNull, inArray } from 'drizzle-orm';
 import { github_install_states, type GitHubInstallState } from '@kilocode/db/schema';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
@@ -186,9 +187,10 @@ export async function consumeInstallState(
  * Returns the count of deleted rows.
  */
 export async function cleanupExpiredInstallStates(): Promise<number> {
-  const result = await db
-    .delete(github_install_states)
-    .where(sql`${github_install_states.expires_at} <= NOW()`);
-
-  return result.rowCount ?? 0;
+  return deleteRowsInBatches({
+    executor: db,
+    table: github_install_states,
+    where: sql`${github_install_states.expires_at} <= NOW()`,
+    orderBy: sql`${github_install_states.expires_at} ASC`,
+  });
 }

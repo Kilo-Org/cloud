@@ -37,6 +37,7 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   ssoAuthorityForUser,
@@ -889,23 +890,23 @@ export async function cleanupExpiredPasskeyRows(): Promise<{
 }> {
   const cutoff = new Date().toISOString();
 
-  const challenges = await db
-    .delete(passkey_challenges)
-    .where(lt(passkey_challenges.expires_at, cutoff))
-    .returning({ id: passkey_challenges.id });
+  const challenges = await deleteRowsInBatches({
+    executor: db,
+    table: passkey_challenges,
+    where: lt(passkey_challenges.expires_at, cutoff),
+    orderBy: sql`${passkey_challenges.expires_at} ASC`,
+  });
 
-  const tickets = await db
-    .delete(passkey_sign_in_tickets)
-    .where(lt(passkey_sign_in_tickets.expires_at, cutoff))
-    .returning({ id: passkey_sign_in_tickets.id });
+  const tickets = await deleteRowsInBatches({
+    executor: db,
+    table: passkey_sign_in_tickets,
+    where: lt(passkey_sign_in_tickets.expires_at, cutoff),
+    orderBy: sql`${passkey_sign_in_tickets.expires_at} ASC`,
+  });
 
   const managementAuthorizations = await deleteExpiredPasskeyManagementAuthorizations(cutoff);
 
-  return {
-    challenges: challenges.length,
-    tickets: tickets.length,
-    managementAuthorizations,
-  };
+  return { challenges, tickets, managementAuthorizations };
 }
 
 /** Passkeys registered by a user, newest first. */

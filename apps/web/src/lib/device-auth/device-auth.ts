@@ -1,5 +1,6 @@
 import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import {
   device_auth_requests,
   kilocode_users,
@@ -1040,10 +1041,10 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
  * Should be called periodically (e.g., via cron job).
  */
 export async function cleanupExpiredDeviceAuthRequests(): Promise<number> {
-  const result = await db
-    .delete(device_auth_requests)
-    .where(not(requestIsLiveAt(new Date().toISOString())))
-    .returning({ id: device_auth_requests.id });
-
-  return result.length;
+  return deleteRowsInBatches({
+    executor: db,
+    table: device_auth_requests,
+    where: not(requestIsLiveAt(new Date().toISOString())),
+    orderBy: sql`${device_auth_requests.expires_at} ASC`,
+  });
 }

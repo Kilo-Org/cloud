@@ -2364,12 +2364,9 @@ describe('dev sentinel', () => {
 // ── Cleanup ────────────────────────────────────────────────────────────────
 
 describe('cleanupExpiredAdmissionChallenges', () => {
-  test('deletes expired challenges', async () => {
+  test('deletes expired challenges in bounded batches', async () => {
     const { cleanupExpiredAdmissionChallenges } = await import('./native-admission');
-    const whereMock = jest.fn().mockReturnValue({
-      returning: jest.fn().mockResolvedValue([{ challenge: 'ch1' }, { challenge: 'ch2' }]),
-    });
-    jest.mocked(db.delete).mockReturnValue({ where: whereMock } as any);
+    jest.mocked(db.execute).mockResolvedValueOnce({ rowCount: 2 } as any);
 
     const count = await cleanupExpiredAdmissionChallenges();
     expect(count).toBe(2);

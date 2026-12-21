@@ -2,6 +2,7 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from '@kilocode/web-shared/lib/batched-delete';
 import { app_shell_handoff_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { ScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 import { isAppShellPath } from './shell-paths';
@@ -66,13 +67,11 @@ export type ConsumedAppShellHandoff = {
  * would only serve an audit the token digest cannot support.
  */
 export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
-  const result = await db
-    .delete(app_shell_handoff_tokens)
-    .where(
-      sql`${app_shell_handoff_tokens.expires_at} <= NOW() OR ${app_shell_handoff_tokens.consumed_at} IS NOT NULL`
-    );
-
-  return result.rowCount ?? 0;
+  return deleteRowsInBatches({
+    executor: db,
+    table: app_shell_handoff_tokens,
+    where: sql`${app_shell_handoff_tokens.expires_at} <= NOW() OR ${app_shell_handoff_tokens.consumed_at} IS NOT NULL`,
+  });
 }
 
 function tokenHash(token: string): string {

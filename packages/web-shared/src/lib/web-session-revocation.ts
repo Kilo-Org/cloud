@@ -1,4 +1,5 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { deleteRowsInBatches } from './batched-delete';
 import {
   kilocode_users,
   web_session_revoked_sessions,
@@ -147,11 +148,12 @@ export async function deleteWebSessionRevocationsForUser(
  * cron sweep keeps the table bounded. Resolves the number of rows deleted.
  */
 export async function cleanupExpiredWebSessionRevocations(now: Date = new Date()): Promise<number> {
-  const deleted = await db
-    .delete(web_session_revoked_sessions)
-    .where(lt(web_session_revoked_sessions.expires_at, now.toISOString()))
-    .returning({ session_id_hash: web_session_revoked_sessions.session_id_hash });
-  return deleted.length;
+  return deleteRowsInBatches({
+    executor: db,
+    table: web_session_revoked_sessions,
+    where: lt(web_session_revoked_sessions.expires_at, now.toISOString()),
+    orderBy: sql`${web_session_revoked_sessions.expires_at} ASC`,
+  });
 }
 
 /**
@@ -191,7 +193,7 @@ export async function cleanupExpiredWebSessionSignOutAttempts(
   const cutoff = new Date(now.getTime() - retentionMs).toISOString();
   let totalDeleted = 0;
   for (let batch = 0; batch < maxBatches; batch++) {
-    const { rows } = await db.execute<{ attempt_key: string }>(sql`
+    const result = await db.execute(sql`
       WITH expired AS (
         SELECT kilo_user_id, attempt_key
         FROM web_session_signout_attempts
@@ -204,10 +206,10 @@ export async function cleanupExpiredWebSessionSignOutAttempts(
       USING expired
       WHERE attempts.kilo_user_id = expired.kilo_user_id
         AND attempts.attempt_key = expired.attempt_key
-      RETURNING attempts.attempt_key
     `);
-    totalDeleted += rows.length;
-    if (rows.length < batchSize) break;
+    const deleted = result.rowCount ?? 0;
+    totalDeleted += deleted;
+    if (deleted < batchSize) break;
   }
   return totalDeleted;
 }

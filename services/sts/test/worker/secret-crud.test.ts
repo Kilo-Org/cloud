@@ -3554,6 +3554,49 @@ describe('secret-crud serve flow', () => {
     expect(reads).toBe(0);
   });
 
+  it('HTTP 401 identity rejections emit RFC 6750 conformant Bearer challenges', async () => {
+    const call = async (headers: Record<string, string>) =>
+      await handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ environment: 'production' }),
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => [],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+
+    // Missing credentials and unsupported schemes carry no error code, only a realm.
+    const authenticationRequired: Record<string, string>[] = [
+      {},
+      { authorization: 'Basic workload-token', 'x-uts-staff-authorization': 'Bearer staff-token' },
+      { authorization: 'Bearer workload-token', 'x-uts-staff-authorization': 'Basic staff-token' },
+    ];
+    for (const headers of authenticationRequired) {
+      const response = await call(headers);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer realm="sts"');
+      await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
+    }
+
+    // A presented but malformed or unverifiable Bearer credential reports invalid_token.
+    const invalidToken: Record<string, string>[] = [
+      { authorization: 'Bearer', 'x-uts-staff-authorization': 'Bearer staff-token' },
+      { authorization: 'Bearer tok en', 'x-uts-staff-authorization': 'Bearer staff-token' },
+      { authorization: 'Bearer workload-token', 'x-uts-staff-authorization': 'Bearer staff-token' },
+    ];
+    for (const headers of invalidToken) {
+      const response = await call(headers);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
+    }
+  });
+
   it('HTTP route rejects missing credentials without loading keys or reading the body', async () => {
     let loads = 0;
     let reads = 0;
@@ -3577,7 +3620,7 @@ describe('secret-crud serve flow', () => {
       waitUntil: () => undefined,
     });
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer realm="sts"');
     expect(response.headers.get('content-type')).toBe('application/json');
     expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3613,7 +3656,7 @@ describe('secret-crud serve flow', () => {
     });
     // No key verifies the workload token, so the route refuses before any body read.
     expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
     expect(loads).toBe(1);
     expect(reads).toBe(0);
   });
@@ -3691,24 +3734,24 @@ describe('secret-crud serve flow', () => {
   );
 
   it('HTTP route rejects malformed Bearer credentials without loading keys or reading the body', async () => {
-    const malformed = [
-      ['Basic workload-token', 'Bearer staff-token'],
-      ['Bearer workload-token', 'Basic staff-token'],
-      ['BearerX workload-token', 'Bearer staff-token'],
-      ['Bearer workload-token', 'BearerX staff-token'],
-      ['Bearer', 'Bearer staff-token'],
-      ['Bearer workload-token', 'Bearer'],
-      ['bearer   ', 'Bearer staff-token'],
-      ['Bearer workload-token', 'bearer   '],
-      ['Bearer tok en', 'Bearer staff-token'],
-      ['Bearer workload-token', 'Bearer staff token'],
-      ['Bearer workload-token', 'Bearer staff\ttoken'],
-      ['Bearer\tworkload-token', 'Bearer staff-token'],
-      ['bearer\tworkload-token', 'Bearer staff-token'],
-      ['Bearer workload-token', 'Bearer\tstaff-token'],
-      ['Bearer \tworkload-token', 'Bearer staff-token'],
+    const cases: [string, string, string][] = [
+      ['Basic workload-token', 'Bearer staff-token', 'Bearer realm="sts"'],
+      ['Bearer workload-token', 'Basic staff-token', 'Bearer realm="sts"'],
+      ['BearerX workload-token', 'Bearer staff-token', 'Bearer realm="sts"'],
+      ['Bearer workload-token', 'BearerX staff-token', 'Bearer realm="sts"'],
+      ['Bearer', 'Bearer staff-token', 'Bearer error="invalid_token"'],
+      ['Bearer workload-token', 'Bearer', 'Bearer error="invalid_token"'],
+      ['bearer   ', 'Bearer staff-token', 'Bearer error="invalid_token"'],
+      ['Bearer workload-token', 'bearer   ', 'Bearer error="invalid_token"'],
+      ['Bearer tok en', 'Bearer staff-token', 'Bearer error="invalid_token"'],
+      ['Bearer workload-token', 'Bearer staff token', 'Bearer error="invalid_token"'],
+      ['Bearer workload-token', 'Bearer staff\ttoken', 'Bearer error="invalid_token"'],
+      ['Bearer\tworkload-token', 'Bearer staff-token', 'Bearer error="invalid_token"'],
+      ['bearer\tworkload-token', 'Bearer staff-token', 'Bearer error="invalid_token"'],
+      ['Bearer workload-token', 'Bearer\tstaff-token', 'Bearer error="invalid_token"'],
+      ['Bearer \tworkload-token', 'Bearer staff-token', 'Bearer error="invalid_token"'],
     ];
-    for (const [authorization, staffAuthorization] of malformed) {
+    for (const [authorization, staffAuthorization, challenge] of cases) {
       let loads = 0;
       let reads = 0;
       const response = await handleSecretCrudRequest({
@@ -3735,7 +3778,7 @@ describe('secret-crud serve flow', () => {
         waitUntil: () => undefined,
       });
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3975,7 +4018,7 @@ describe('secret-crud serve flow', () => {
     for (const typ of [undefined, 'JWT', 'secevent+jwt', 'sts-jwks-snapshot+jws']) {
       const { response, reads } = await callList(await signWorkload(typ));
       expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });

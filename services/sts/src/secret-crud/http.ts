@@ -64,13 +64,22 @@ function crudClientFor(
   return client;
 }
 
-function bearer(request: Request, header: string): string | null {
+type ParsedBearer =
+  | { status: 'ok'; token: string }
+  | { status: 'absent' }
+  | { status: 'malformed' };
+
+function bearer(request: Request, header: string): ParsedBearer {
   const value = request.headers.get(header);
-  if (value === null) return null;
-  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
-  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
-  const match = /^Bearer +(\S+)$/i.exec(value.trim());
-  return match === null ? null : match[1];
+  if (value === null) return { status: 'absent' };
+  // RFC 9110 §11.1: authentication schemes are case-insensitive. A header using another
+  // scheme is unsupported authentication information, not a malformed Bearer credential.
+  const trimmed = value.trim();
+  if (!/^Bearer(?:\s|$)/i.test(trimmed)) return { status: 'absent' };
+  // RFC 6750 §2.1: one or more spaces (1*SP) follow the scheme, then a non-empty token
+  // with no whitespace.
+  const match = /^Bearer +(\S+)$/i.exec(trimmed);
+  return match === null ? { status: 'malformed' } : { status: 'ok', token: match[1] };
 }
 
 async function verifyWorkloadToken(
@@ -99,13 +108,23 @@ async function verifyWorkloadToken(
   }
 }
 
-function json(result: SecretCrudResult, statusOverride?: number): Response {
+function json(
+  result: SecretCrudResult,
+  statusOverride?: number,
+  challenge: 'authentication_required' | 'invalid_token' = 'authentication_required'
+): Response {
   const status = statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
-  if (status === 401) headers['www-authenticate'] = 'Bearer';
+  // RFC 6750 §3 requires at least one auth-param on a Bearer challenge. §3.1 forbids an
+  // error code when the request lacks authentication information or uses another scheme,
+  // and uses error="invalid_token" when a presented Bearer token is malformed or rejected.
+  if (status === 401) {
+    headers['www-authenticate'] =
+      challenge === 'invalid_token' ? 'Bearer error="invalid_token"' : 'Bearer realm="sts"';
+  }
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
   return new Response(JSON.stringify(result), { status, headers });
@@ -140,24 +159,27 @@ export async function handleSecretCrudRequest(params: {
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
-  if (workloadToken === null || staffToken === null) {
-    return json({ status: 'identity_rejected' });
+  if (workloadToken.status !== 'ok' || staffToken.status !== 'ok') {
+    const challenge =
+      workloadToken.status === 'malformed' || staffToken.status === 'malformed'
+        ? 'invalid_token'
+        : 'authentication_required';
+    return json({ status: 'identity_rejected' }, undefined, challenge);
   }
   const tokenJwks = await params.loadTokenJwks();
   if (tokenJwks === null) return json({ status: 'unavailable', retryAfterSeconds: 30 });
-  if (!(await verifyWorkloadToken(workloadToken, config, tokenJwks))) {
-    return json({ status: 'identity_rejected' });
+  if (!(await verifyWorkloadToken(workloadToken.token, config, tokenJwks))) {
+    return json({ status: 'identity_rejected' }, undefined, 'invalid_token');
   }
   // `staff-token.ts` reads the presented scope without its signature only to pick the
   // verifier route; the verifier re-checks it from the signed claims, and the route gate in
   // `serve.ts` enforces the exact scope each path accepts.
-  const staffResult = await verifyUtsStaffToken(staffToken, env, config, params.waitUntil);
+  const staffResult = await verifyUtsStaffToken(staffToken.token, env, config, params.waitUntil);
   if (!staffResult.ok) {
-    return json(
-      staffResult.kind === 'unavailable'
-        ? { status: 'unavailable', retryAfterSeconds: 30 }
-        : { status: 'identity_rejected' }
-    );
+    if (staffResult.kind === 'unavailable') {
+      return json({ status: 'unavailable', retryAfterSeconds: 30 });
+    }
+    return json({ status: 'identity_rejected' }, undefined, 'invalid_token');
   }
 
   // Both credentials verified above: only now is the body read. An oversized, stalled or

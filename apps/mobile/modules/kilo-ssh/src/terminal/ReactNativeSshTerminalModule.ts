@@ -1,6 +1,6 @@
 import { requireNativeModule } from 'expo';
 
-import  { type TerminalSize } from './terminal.types';
+import { type TerminalSize } from './terminal.types';
 
 type Subscription = { remove(): void };
 

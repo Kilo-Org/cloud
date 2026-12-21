@@ -1,6 +1,6 @@
 import { type NativeModule, requireNativeModule } from 'expo';
 
-import  {
+import {
   type GeneratedKey,
   type NativeConnectConfig,
   type NativeExecOutput,

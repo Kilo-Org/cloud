@@ -29,18 +29,14 @@ beforeEach(() => {
   vi.resetAllMocks();
   native.downloadIds.length = 0;
   native.uploadIds.length = 0;
-  native.sftpDownload.mockImplementation(
-    (...args: [string, string, string, string]) => {
-      native.downloadIds.push(args[3]);
-      return Promise.resolve(42);
-    }
-  );
-  native.sftpUpload.mockImplementation(
-    (...args: [string, string, string, string]) => {
-      native.uploadIds.push(args[3]);
-      return Promise.resolve(7);
-    }
-  );
+  native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
+    native.downloadIds.push(args[3]);
+    return Promise.resolve(42);
+  });
+  native.sftpUpload.mockImplementation((...args: [string, string, string, string]) => {
+    native.uploadIds.push(args[3]);
+    return Promise.resolve(7);
+  });
   native.addListener.mockReturnValue({ remove: vi.fn() });
 });
 
@@ -99,12 +95,10 @@ describe('sftp transfers', () => {
   it('cancels the running transfer when the signal aborts mid-flight', async () => {
     const controller = new AbortController();
     const pending = Promise.withResolvers<number>();
-    native.sftpDownload.mockImplementation(
-      (...args: [string, string, string, string]) => {
-        native.downloadIds.push(args[3]);
-        return pending.promise;
-      }
-    );
+    native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
+      native.downloadIds.push(args[3]);
+      return pending.promise;
+    });
 
     const transfer = download('sftp-1', '/remote/a.txt', 'file:///a.txt', {
       signal: controller.signal,

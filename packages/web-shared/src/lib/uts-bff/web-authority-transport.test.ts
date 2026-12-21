@@ -31,6 +31,24 @@ describe('readBoundedAuthorityJson', () => {
     expect(reader.releaseLock).toHaveBeenCalledTimes(1);
   });
 
+  it('cancels the body when the declared Content-Length exceeds the byte cap', async () => {
+    const cancel = jest.fn().mockResolvedValue(undefined);
+    const getReader = jest.fn();
+    const response = {
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-length' ? '999' : null),
+      },
+      body: { cancel, getReader },
+      json: async () => {
+        throw new Error('json fallback must not run');
+      },
+    } as unknown as Response;
+
+    await expect(readBoundedAuthorityJson(response, 10)).resolves.toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(getReader).not.toHaveBeenCalled();
+  });
+
   it('parses a complete body and releases the lock', async () => {
     const reader = {
       read: jest

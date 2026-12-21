@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_FIREWALL_WRAPPERS,
+  MANIFEST_TS_PATH,
+  renderTypedManifest,
   scanDirectFirewallUsages,
   scanSourceForDirectFirewallUsage,
   validateManifestParity,
@@ -54,6 +57,13 @@ test('vercel-firewall-rules.json and firewall-rate-limit-manifest.ts stay in exa
 
   assert.deepEqual([...webJsonIds].sort(), [...webTsIds].sort());
   assert.deepEqual([...gwJsonIds].sort(), [...gwTsIds].sort());
+
+  const checkedInTs = readFileSync(resolve(REPO_ROOT, MANIFEST_TS_PATH), 'utf8');
+  assert.equal(
+    checkedInTs,
+    renderTypedManifest(manifest),
+    `${MANIFEST_TS_PATH} is stale; run: node scripts/firewall-rule-inventory.mjs --write`
+  );
 
   for (const [projectName, project] of Object.entries(manifest.projects)) {
     for (const rule of project.rules) {

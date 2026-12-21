@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GITLAB_CREDENTIAL_BROKER_AUDIENCE as RootGitLabCredentialBrokerAudience } from './index.js';
+import { EXPORT_DISPATCH_TARGET_TTL_SECONDS } from './export-dispatch-target.js';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
@@ -9,6 +10,8 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
+  USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS,
+  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
 } from './internal-service-token-audiences.js';
 
 describe('internal service token audiences', () => {
@@ -42,5 +45,11 @@ describe('internal service token audiences', () => {
 
   it('exports one purpose-bound session-ingest user-deletion audience', () => {
     expect(SESSION_INGEST_USER_DELETION_AUDIENCE).toBe('session-ingest:user-deletion');
+  });
+
+  it('derives the export dispatch target TTL and future-iat bound from one source', () => {
+    expect(USER_DATA_EXPORT_ASSERTION_TTL_SECONDS).toBe(300);
+    expect(EXPORT_DISPATCH_TARGET_TTL_SECONDS).toBe(USER_DATA_EXPORT_ASSERTION_TTL_SECONDS);
+    expect(USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS).toBe(30);
   });
 });

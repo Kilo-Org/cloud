@@ -4,6 +4,7 @@ import {
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import {
+  USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS,
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -47,9 +48,6 @@ export const userDataExportGate = createUtsUserGate({
   routes: USER_DATA_EXPORT_UTS_ROUTES,
 });
 
-/** The legacy assertion's clock limit: `iat` at most 30 s ahead. */
-const MAX_FUTURE_IAT_SECONDS = 30;
-
 /**
  * Whether verified UTS claims stay inside the legacy assertion's bounds: `iat` at most 30 s ahead,
  * and at most 5 minutes from `iat` to `exp`, so a UTS token never lives longer than the assertion
@@ -60,7 +58,7 @@ export function withinExportAssertionBounds(
   nowSeconds: number = Math.floor(Date.now() / 1000)
 ): boolean {
   return (
-    claims.iat <= nowSeconds + MAX_FUTURE_IAT_SECONDS &&
+    claims.iat <= nowSeconds + USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS &&
     claims.exp - claims.iat <= USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
   );
 }

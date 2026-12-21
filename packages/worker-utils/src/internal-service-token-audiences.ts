@@ -28,4 +28,6 @@ export const GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE =
   'git-token-service:github-user-authorizations:disconnect';
 export const USER_DATA_EXPORT_AUDIENCE = 'user-data-export';
 export const USER_DATA_EXPORT_ASSERTION_TTL_SECONDS = 5 * 60;
+/** The export assertion's clock limit: `iat` at most 30 s ahead for issuer and verifier. */
+export const USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS = 30;
 export const SESSION_INGEST_USER_DELETION_AUDIENCE = 'session-ingest:user-deletion';

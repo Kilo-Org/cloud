@@ -20,6 +20,7 @@ import {
 } from '@kilocode/worker-utils/export-dispatch-target';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
+  USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS,
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -112,7 +113,7 @@ async function mintBrowserExportAssertion(
   if (mint.kind !== 'issued') return null;
   const { iat, exp, jti } = mint.claims;
   if (
-    iat > Math.floor(Date.now() / 1000) + 30 ||
+    iat > Math.floor(Date.now() / 1000) + USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS ||
     exp - iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
   ) {
     return null;

@@ -17,6 +17,7 @@ import {
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
 import {
+  USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS,
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -149,7 +150,7 @@ async function legacyUserId(token: string, nextAuthSecret: string): Promise<stri
   if (
     payload.iat === undefined ||
     payload.exp === undefined ||
-    payload.iat > now + 30 ||
+    payload.iat > now + USER_DATA_EXPORT_ASSERTION_MAX_FUTURE_IAT_SECONDS ||
     payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
   ) {
     return null;

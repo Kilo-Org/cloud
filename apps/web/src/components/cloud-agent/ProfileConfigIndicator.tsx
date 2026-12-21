@@ -1,6 +1,12 @@
 'use client';
 
 import { SlidersHorizontal } from 'lucide-react';
+import {
+  buildProfileConfigIndicatorState as buildSharedProfileConfigIndicatorState,
+  type BuildProfileConfigIndicatorStateInput as SharedBuildProfileConfigIndicatorStateInput,
+  type ProfileConfigIndicatorLayer,
+  type ProfileConfigIndicatorKind,
+} from '@kilocode/app-shared/agent-profile';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -15,94 +21,57 @@ type ProfileConfigIndicatorState = {
   needsAttention: boolean;
 };
 
-export type BuildProfileConfigIndicatorStateInput = {
-  selectedProfileName?: string | null;
-  repoBoundProfileName?: string | null;
-  hasManualEnvVars: boolean;
-  hasManualSetupCommands: boolean;
-  hasSelectedProfileId: boolean;
-  isProfilesLoading?: boolean;
-  hasProfileError?: boolean;
-  hasRepoBindingError?: boolean;
-};
+export type BuildProfileConfigIndicatorStateInput = SharedBuildProfileConfigIndicatorStateInput;
 
-export function buildProfileConfigIndicatorState({
-  selectedProfileName,
-  repoBoundProfileName,
-  hasManualEnvVars,
-  hasManualSetupCommands,
-  hasSelectedProfileId,
-  isProfilesLoading = false,
-  hasProfileError = false,
-  hasRepoBindingError = false,
-}: BuildProfileConfigIndicatorStateInput): ProfileConfigIndicatorState | null {
-  const hasManualConfig = hasManualEnvVars || hasManualSetupCommands;
-  const layers: ConfigLayer[] = [];
+const PROFILE_CONFIG_INDICATOR_LABELS = {
+  'profile-active': 'Profile active',
+  'profiles-active': 'Profiles active',
+  'custom-config-active': 'Custom config active',
+  'config-needs-attention': 'Config needs attention',
+} satisfies Record<ProfileConfigIndicatorKind, ProfileConfigIndicatorState['label']>;
 
-  if (repoBoundProfileName) {
-    layers.push({ label: 'Repo profile', detail: repoBoundProfileName });
-  }
-
-  if (selectedProfileName) {
-    layers.push({ label: 'Selected profile', detail: selectedProfileName });
-  }
-
-  if (hasManualConfig) {
-    const manualLayers: string[] = [];
-    if (hasManualEnvVars) {
-      manualLayers.push('environment variables');
+function toConfigLayer(layer: ProfileConfigIndicatorLayer): ConfigLayer {
+  switch (layer.kind) {
+    case 'repo-profile': {
+      return { label: 'Repo profile', detail: layer.profileName };
     }
-    if (hasManualSetupCommands) {
-      manualLayers.push('setup commands');
+    case 'selected-profile': {
+      return { label: 'Selected profile', detail: layer.profileName };
     }
-    layers.push({ label: 'Manual overrides', detail: manualLayers.join(' and ') });
+    case 'manual-overrides': {
+      const manualLayers: string[] = [];
+      if (layer.hasManualEnvVars) {
+        manualLayers.push('environment variables');
+      }
+      if (layer.hasManualSetupCommands) {
+        manualLayers.push('setup commands');
+      }
+      return { label: 'Manual overrides', detail: manualLayers.join(' and ') };
+    }
+    case 'repo-profile-attention': {
+      return { label: 'Repo profile', detail: 'Open Settings to review' };
+    }
+    case 'profile-selection-attention': {
+      return { label: 'Profile selection', detail: 'Open Settings to review' };
+    }
+    default: {
+      const exhaustive: never = layer;
+      throw new Error(`Unhandled profile indicator layer: ${JSON.stringify(exhaustive)}`);
+    }
   }
+}
 
-  const selectedProfileNeedsAttention =
-    hasSelectedProfileId && !selectedProfileName && !isProfilesLoading;
-  const profileNames = new Set<string>();
-  if (repoBoundProfileName) {
-    profileNames.add(repoBoundProfileName);
-  }
-  if (selectedProfileName) {
-    profileNames.add(selectedProfileName);
-  }
-  const profileLayerCount = profileNames.size;
-  const hasKnownProfileLayer = profileLayerCount > 0;
-  const hasKnownProfileOrSelection = hasKnownProfileLayer || hasSelectedProfileId;
-  const profileErrorNeedsAttention = hasProfileError && hasKnownProfileOrSelection;
-  const repoBindingNeedsAttention = hasRepoBindingError && !repoBoundProfileName;
-  const fallbackAttentionLayer: ConfigLayer = repoBindingNeedsAttention
-    ? { label: 'Repo profile', detail: 'Open Settings to review' }
-    : { label: 'Profile selection', detail: 'Open Settings to review' };
-
-  if (profileErrorNeedsAttention || repoBindingNeedsAttention || selectedProfileNeedsAttention) {
-    return {
-      label: 'Config needs attention',
-      layers: layers.length > 0 ? layers : [fallbackAttentionLayer],
-      needsAttention: true,
-    };
-  }
-
-  if (layers.length === 0) {
+export function buildProfileConfigIndicatorState(
+  input: BuildProfileConfigIndicatorStateInput
+): ProfileConfigIndicatorState | null {
+  const state = buildSharedProfileConfigIndicatorState(input);
+  if (state === null) {
     return null;
   }
-
-  if (isProfilesLoading && !hasManualConfig) {
-    return null;
-  }
-
-  const label =
-    profileLayerCount > 1
-      ? 'Profiles active'
-      : profileLayerCount === 1 && !hasManualConfig
-        ? 'Profile active'
-        : 'Custom config active';
-
   return {
-    label,
-    layers,
-    needsAttention: false,
+    label: PROFILE_CONFIG_INDICATOR_LABELS[state.kind],
+    layers: state.layers.map(toConfigLayer),
+    needsAttention: state.needsAttention,
   };
 }
 

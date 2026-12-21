@@ -2,7 +2,6 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   GatewayUserByokProviderIdSchema,
-  getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
   type GatewayUserByokProviderId,
@@ -321,9 +320,7 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
         key,
         routeOrder,
         decision: key.isEnabled ? 'serves' : 'disabled',
-        ignoredByRequest:
-          key.isEnabled &&
-          inputs.requestIgnoredProviders.has(getVercelProviderIdForUserByok(key.providerId)),
+        ignoredByRequest: key.isEnabled && inputs.requestIgnoredProviders.has(key.providerId),
       });
     }
   }

@@ -20,9 +20,23 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
 // The untrusted CLI runs as this unprivileged user, never as root (PID 1). The image
-// creates the same uid/gid and locks /app/server.mjs so the child cannot read or modify it.
-const BENCH_UID = 10001;
-const BENCH_GID = 10001;
+// sets the same uid/gid through BENCH_UID/BENCH_GID and locks /app/server.mjs so the child
+// cannot read or modify it. Missing or invalid configuration fails closed before startup.
+function parseBenchId(name) {
+  const raw = process.env[name];
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw new Error(`${name} must be a positive 32-bit integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 0xffffffff) {
+    throw new Error(`${name} must be a positive 32-bit integer`);
+  }
+  return value;
+}
+
+const BENCH_UID = parseBenchId('BENCH_UID');
+const BENCH_GID = parseBenchId('BENCH_GID');
+
 // Shared writable directories where an untrusted child could leave state between cases.
 const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm', '/run/lock', '/dev/mqueue'];
 const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';

@@ -247,6 +247,8 @@ function expectNoKeyWindow(body: unknown) {
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
+  vi.stubEnv('BENCH_UID', '10001');
+  vi.stubEnv('BENCH_GID', '10001');
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
@@ -373,14 +375,18 @@ it('drops privileges and gives each case a sanitized environment and private sta
   vi.stubEnv('INHERITED_SECRET', 'do-not-leak');
   vi.stubEnv('KILO_AUTH_CONTENT', 'inherited-auth');
   vi.stubEnv('KILO_DISABLE_AUTOUPDATE', '1');
+  vi.stubEnv('BENCH_UID', '12345');
+  vi.stubEnv('BENCH_GID', '23456');
   await loadServer();
   const pending = request('/run', runBody);
   await flushServer();
   expect(mocks.spawn).toHaveBeenCalledOnce();
   const options = mocks.spawn.mock.calls[0][2];
-  expect(options.uid).toBe(10001);
-  expect(options.gid).toBe(10001);
+  expect(options.uid).toBe(12345);
+  expect(options.gid).toBe(23456);
   expect(options.env.INHERITED_SECRET).toBeUndefined();
+  expect(options.env.BENCH_UID).toBeUndefined();
+  expect(options.env.BENCH_GID).toBeUndefined();
   expect(options.env.KILO_AUTH_CONTENT).not.toContain('inherited-auth');
   expect(options.env.KILO_DISABLE_AUTOUPDATE).toBe('1');
   const home = '/tmp/benchmark-auth-test/home';
@@ -402,7 +408,7 @@ it('drops privileges and gives each case a sanitized environment and private sta
     `${home}/.local/state`,
     `${home}/tmp`,
   ]) {
-    expect(mocks.chown).toHaveBeenCalledWith(dir, 10001, 10001);
+    expect(mocks.chown).toHaveBeenCalledWith(dir, 12345, 23456);
     expect(mocks.chmod).toHaveBeenCalledWith(dir, 0o700);
   }
   mocks.children[0].emit('close', 0);
@@ -411,6 +417,36 @@ it('drops privileges and gives each case a sanitized environment and private sta
     recursive: true,
     force: true,
   });
+});
+
+it.each(['', '0', '-1', '1.5', 'abc', '4294967296'])(
+  'fails closed at startup when BENCH_UID is invalid (%s)',
+  async value => {
+    vi.stubEnv('BENCH_UID', value);
+    await expect(loadServer()).rejects.toThrow(/BENCH_UID/);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.handler).toBeUndefined();
+  }
+);
+
+it('fails closed at startup when BENCH_UID or BENCH_GID is missing', async () => {
+  delete process.env.BENCH_UID;
+  await expect(loadServer()).rejects.toThrow(/BENCH_UID/);
+  expect(mocks.spawn).not.toHaveBeenCalled();
+  expect(mocks.handler).toBeUndefined();
+  vi.resetModules();
+  vi.stubEnv('BENCH_UID', '10001');
+  delete process.env.BENCH_GID;
+  await expect(loadServer()).rejects.toThrow(/BENCH_GID/);
+  expect(mocks.spawn).not.toHaveBeenCalled();
+  expect(mocks.handler).toBeUndefined();
+});
+
+it('fails closed at startup when BENCH_GID is invalid', async () => {
+  vi.stubEnv('BENCH_GID', '4294967296');
+  await expect(loadServer()).rejects.toThrow(/BENCH_GID/);
+  expect(mocks.spawn).not.toHaveBeenCalled();
+  expect(mocks.handler).toBeUndefined();
 });
 
 it('reaps surviving child-user processes and purges shared temp state after a case settles', async () => {

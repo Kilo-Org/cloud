@@ -3925,12 +3925,12 @@ describe('secret-crud serve flow', () => {
         environment: 'production',
         operation: 'update',
         folder: '/workloads/fly-app',
-        key: 'STALE_HTTP_KEY',
+        key: 'APP_SECRET',
         reasonCode: 'config_fix',
         ticketRef: 'PR#9470',
       },
       staff('requester-serve'),
-      deps([])
+      d
     );
     if (submitForStale.status !== 'ok' || submitForStale.request === undefined) {
       throw new Error(`submit failed: ${JSON.stringify(submitForStale)}`);
@@ -3940,7 +3940,7 @@ describe('secret-crud serve flow', () => {
       STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
       { requestId: staleRequestId, decision: 'approve' },
       staff('admin-1'),
-      deps([])
+      d
     );
     if (challengeForStale.status !== 'ok' || challengeForStale.approvalNonce === undefined) {
       throw new Error(`challenge failed: ${JSON.stringify(challengeForStale)}`);

@@ -7,7 +7,11 @@ import {
   organizations,
   platform_bot_grants,
   platform_integrations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { UTS_ENDPOINTS, UTS_WORK_GRANT_REVOKE_PATH } from '@kilocode/uts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   existingBrowserSessionSetup,
@@ -21,8 +25,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as WebBrowserAuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import { webStsDeployment } from '@/lib/internal-api-auth';
+import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   enrollBotGrant,
+  flushPendingBotGrantRevocations,
   lookupBotGrant,
   retireInstallationBotGrants,
   revokeBotGrant,
@@ -42,6 +49,14 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
   ),
   readBrowserAuthority: jest.fn(),
+}));
+
+jest.mock('@/lib/internal-api-auth', () => ({
+  webStsDeployment: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: jest.fn(),
 }));
 
 const organizationId = randomUUID();
@@ -89,6 +104,12 @@ beforeEach(async () => {
   mockCreateWorkflowGrant.mockResolvedValue({ kind: 'ok', value: randomUUID() });
   jest.mocked(existingBrowserSessionSetup).mockReturnValue(browserSessionSetup());
   jest.mocked(readBrowserAuthority).mockReset();
+  jest.mocked(stsServiceTokenFrom).mockReset().mockResolvedValue('fixture-service-token');
+  jest.mocked(webStsDeployment).mockReset().mockResolvedValue({
+    environment: 'development',
+    issuer: STS_ISSUERS.development,
+    origin: 'https://example.test',
+  });
   await db.insert(kilocode_users).values(
     [owner, member].map(id => ({
       id,
@@ -274,6 +295,7 @@ it('denies and records a revoked tombstone when the actor is claimed during the 
     provider_installation_id: providerInstallation,
     provider_account_id: 'actor-owner',
     kilo_user_id: null,
+    authorizer_id: owner,
     organization_id: organizationId,
   });
   expect(tombstone?.revoked_at).not.toBeNull();
@@ -400,4 +422,196 @@ it('rejects a superseded grant and does not revive retired consent after unsuspe
     .where(eq(platform_integrations.id, integrationId));
   await expect(validateBotGrant({ ...ownerProof, grantId: replacement })).resolves.toBe(false);
   await expect(validateBotGrant(memberProof)).resolves.toBe(false);
+});
+
+const OLD_TIMESTAMP = '2020-01-01T00:00:00.000+00';
+
+async function insertRevokedBotGrant(input: {
+  grant_id: string;
+  authorizer_id?: string | null;
+  kilo_user_id?: string | null;
+  revoked_at?: string;
+  revoke_due_at?: string;
+}) {
+  await db.insert(platform_bot_grants).values({
+    grant_id: input.grant_id,
+    environment: 'development',
+    platform: 'slack',
+    platform_integration_id: integrationId,
+    provider_installation_id: providerInstallation,
+    provider_account_id: `revoked-${input.grant_id}`,
+    kilo_user_id: input.kilo_user_id ?? null,
+    authorizer_id: input.authorizer_id ?? null,
+    organization_id: organizationId,
+    revoked_at: input.revoked_at ?? OLD_TIMESTAMP,
+    revoke_due_at: input.revoke_due_at ?? OLD_TIMESTAMP,
+  });
+}
+
+function mockRevokeStatuses(statuses: Map<string, number>) {
+  return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    expect(String(input)).toBe(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`);
+    expect(init?.method).toBe('POST');
+    expect(init?.headers).toEqual({
+      Authorization: 'Bearer fixture-service-token',
+      'Content-Type': 'application/json',
+    });
+    const body = JSON.parse(String(init?.body)) as { grant_id: string; target: string };
+    expect(body.target).toBe(`installation:${integrationId}`);
+    return new Response(null, { status: statuses.get(body.grant_id) ?? 500 });
+  });
+}
+
+it('deletes acknowledged revocations and backs off unconfirmed and failed rows', async () => {
+  const acknowledged = randomUUID();
+  const unconfirmed = randomUUID();
+  const failed = randomUUID();
+  const deferred = randomUUID();
+  await insertRevokedBotGrant({ grant_id: acknowledged });
+  await insertRevokedBotGrant({ grant_id: unconfirmed });
+  await insertRevokedBotGrant({ grant_id: failed });
+  await insertRevokedBotGrant({
+    grant_id: deferred,
+    revoke_due_at: new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString(),
+  });
+
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const fetchSpy = mockRevokeStatuses(
+    new Map([
+      [acknowledged, 204],
+      [unconfirmed, 404],
+      [failed, 503],
+      [deferred, 204],
+    ])
+  );
+  try {
+    await flushPendingBotGrantRevocations();
+    const rows = await db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        revoke_due_at: platform_bot_grants.revoke_due_at,
+      })
+      .from(platform_bot_grants)
+      .where(inArray(platform_bot_grants.grant_id, [acknowledged, unconfirmed, failed, deferred]));
+    expect(rows.map(row => row.grant_id).sort()).toEqual([deferred, unconfirmed, failed].sort());
+    const threshold = Date.now() + 24 * 60 * 60 * 1000;
+    for (const row of rows) {
+      expect(new Date(row.revoke_due_at).getTime()).toBeGreaterThan(threshold);
+    }
+    const fetched = fetchSpy.mock.calls.map(
+      ([, init]) => (JSON.parse(String(init?.body)) as { grant_id: string }).grant_id
+    );
+    expect(fetched).toHaveLength(3);
+    expect(fetched).not.toContain(deferred);
+    expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+    expect(stsServiceTokenFrom).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchSpy.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+it('deletes confirmed cascade-deleted 404s but keeps unconfirmed/rolled-back rows', async () => {
+  const confirmed = `oauth/confirmed-${randomUUID()}`;
+  const pending = `oauth/pending-${randomUUID()}`;
+  const rolledBack = `oauth/rolled-back-${randomUUID()}`;
+  const confirmedGrant = randomUUID();
+  const pendingGrant = randomUUID();
+  const rolledBackGrant = randomUUID();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  let fetchSpy: ReturnType<typeof mockRevokeStatuses> | undefined;
+  try {
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'user', subject: confirmed, source_version: 1, deleted: true },
+      { stream: 'user', subject: pending, source_version: 1, deleted: true },
+      { stream: 'user', subject: rolledBack, source_version: 1, deleted: false },
+    ]);
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: pending,
+      source_version: 1,
+      kind: 'account_deleted',
+      body: {},
+    });
+    await insertRevokedBotGrant({ grant_id: confirmedGrant, authorizer_id: confirmed });
+    await insertRevokedBotGrant({ grant_id: pendingGrant, authorizer_id: pending });
+    await insertRevokedBotGrant({ grant_id: rolledBackGrant, authorizer_id: rolledBack });
+
+    fetchSpy = mockRevokeStatuses(
+      new Map([
+        [confirmedGrant, 404],
+        [pendingGrant, 404],
+        [rolledBackGrant, 404],
+      ])
+    );
+    await flushPendingBotGrantRevocations();
+
+    const rows = await db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        revoke_due_at: platform_bot_grants.revoke_due_at,
+      })
+      .from(platform_bot_grants)
+      .where(
+        inArray(platform_bot_grants.grant_id, [confirmedGrant, pendingGrant, rolledBackGrant])
+      );
+    expect(rows.map(row => row.grant_id).sort()).toEqual([pendingGrant, rolledBackGrant].sort());
+    const threshold = Date.now() + 24 * 60 * 60 * 1000;
+    for (const row of rows) {
+      expect(new Date(row.revoke_due_at).getTime()).toBeGreaterThan(threshold);
+    }
+    expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+  } finally {
+    fetchSpy?.mockRestore();
+    warn.mockRestore();
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, pending));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(inArray(uts_web_authority_versions.subject, [confirmed, pending, rolledBack]));
+  }
+});
+
+it('backs off poison 404 rows so fresher revocations still drain in the same run', async () => {
+  const poisonIds = Array.from({ length: 25 }, () => randomUUID());
+  for (const grantId of poisonIds) await insertRevokedBotGrant({ grant_id: grantId });
+  const freshGrant = randomUUID();
+  await insertRevokedBotGrant({
+    grant_id: freshGrant,
+    kilo_user_id: owner,
+    authorizer_id: owner,
+    revoked_at: '2021-01-01T00:00:00.000+00',
+    revoke_due_at: '2021-01-01T00:00:00.000+00',
+  });
+
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const statuses = new Map<string, number>(poisonIds.map(id => [id, 404] as const));
+  statuses.set(freshGrant, 204);
+  const fetchSpy = mockRevokeStatuses(statuses);
+  try {
+    await flushPendingBotGrantRevocations();
+    const fetched = fetchSpy.mock.calls.map(
+      ([, init]) => (JSON.parse(String(init?.body)) as { grant_id: string }).grant_id
+    );
+    expect(fetched).toContain(freshGrant);
+
+    const rows = await db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        revoke_due_at: platform_bot_grants.revoke_due_at,
+      })
+      .from(platform_bot_grants)
+      .where(inArray(platform_bot_grants.grant_id, [...poisonIds, freshGrant]));
+    expect(rows.map(row => row.grant_id)).not.toContain(freshGrant);
+    expect(rows).toHaveLength(poisonIds.length);
+    const threshold = Date.now() + 24 * 60 * 60 * 1000;
+    for (const row of rows) {
+      expect(new Date(row.revoke_due_at).getTime()).toBeGreaterThan(threshold);
+    }
+    expect(stsServiceTokenFrom).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('bot_grant_revoke_unavailable');
+  } finally {
+    fetchSpy.mockRestore();
+    warn.mockRestore();
+  }
 });

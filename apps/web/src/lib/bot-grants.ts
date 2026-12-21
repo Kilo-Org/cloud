@@ -25,6 +25,8 @@ import {
   platform_bot_grants,
   platform_integrations,
   user_auth_provider,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
   type User,
 } from '@kilocode/db/schema';
 import {
@@ -32,7 +34,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
 export type BotPlatform = 'slack' | 'github' | 'discord';
@@ -202,49 +204,122 @@ type BotGrantRow = Pick<
   'grant_id' | 'platform_integration_id'
 >;
 
+const BOT_GRANT_REVOCATION_BATCH_SIZE = 20;
+const BOT_GRANT_REVOCATION_MAX_BATCHES = 5;
+
+type RevocationBatchOutcome = 'continue' | 'stop';
+
 async function flushRevocations(
   issuer: string,
-  stsIssuer: string,
+  token: string,
   rows: BotGrantRow[]
-): Promise<void> {
-  if (rows.length === 0) return;
-  try {
-    const token = await stsServiceTokenFrom(stsIssuer, {
-      audience: 'uts',
-      scope: UTS_WORK_GRANT_REVOKE_SCOPE,
-    });
-    const results = await Promise.allSettled(
-      rows.map(async row => {
-        const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
-          method: 'POST',
-          redirect: 'error',
-          cache: 'no-store',
-          signal: AbortSignal.timeout(3_000),
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            grant_id: row.grant_id,
-            target: `installation:${row.platform_integration_id}`,
-          }),
-        });
-        await response.body?.cancel();
-        // A rollback can make the route itself return 404 without revoking the grant.
-        if (response.status !== 204) return false;
-        await db
-          .delete(platform_bot_grants)
-          .where(
-            and(
-              eq(platform_bot_grants.grant_id, row.grant_id),
-              isNotNull(platform_bot_grants.revoked_at)
+): Promise<RevocationBatchOutcome> {
+  const acknowledgedIds: string[] = [];
+  const notFound: BotGrantRow[] = [];
+  const retainedIds: string[] = [];
+  let non404Failures = 0;
+
+  const results = await Promise.allSettled(
+    rows.map(async row => {
+      const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(3_000),
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grant_id: row.grant_id,
+          target: `installation:${row.platform_integration_id}`,
+        }),
+      });
+      await response.body?.cancel();
+      return response.status;
+    })
+  );
+  results.forEach((result, index) => {
+    const row = rows[index];
+    if (!row) return;
+    if (result.status === 'rejected') {
+      non404Failures += 1;
+      retainedIds.push(row.grant_id);
+      return;
+    }
+    if (result.value === 204) acknowledgedIds.push(row.grant_id);
+    else if (result.value === 404) notFound.push(row);
+    else {
+      non404Failures += 1;
+      retainedIds.push(row.grant_id);
+    }
+  });
+
+  if (acknowledgedIds.length > 0) {
+    try {
+      await db
+        .delete(platform_bot_grants)
+        .where(
+          and(
+            inArray(platform_bot_grants.grant_id, acknowledgedIds),
+            isNotNull(platform_bot_grants.revoked_at)
+          )
+        );
+    } catch {
+      retainedIds.push(...acknowledgedIds);
+    }
+  }
+
+  if (notFound.length > 0) {
+    let deletedIds: Set<string> | null = null;
+    try {
+      // An acknowledged terminal authority version means the issuer already cascaded
+      // this author's grants, so a 404 is safe to retire.
+      const deleted = await db
+        .delete(platform_bot_grants)
+        .where(
+          and(
+            inArray(
+              platform_bot_grants.grant_id,
+              notFound.map(row => row.grant_id)
+            ),
+            isNotNull(platform_bot_grants.revoked_at),
+            sql`EXISTS (
+          SELECT FROM ${uts_web_authority_versions} v
+          WHERE v.stream = 'user'
+            AND v.subject = coalesce(${platform_bot_grants.kilo_user_id}, ${platform_bot_grants.authorizer_id})
+            AND v.deleted AND NOT EXISTS (
+              SELECT FROM ${uts_web_authority_outbox} q
+              WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
             )
-          );
-        return true;
-      })
-    );
-    if (results.some(result => result.status === 'rejected' || !result.value))
-      console.warn('bot_grant_revoke_unavailable');
-  } catch {
+        )`
+          )
+        )
+        .returning({ grant_id: platform_bot_grants.grant_id });
+      deletedIds = new Set(deleted.map(row => row.grant_id));
+    } catch {
+      deletedIds = null;
+    }
+    for (const row of notFound) {
+      if (!deletedIds?.has(row.grant_id)) retainedIds.push(row.grant_id);
+    }
+  }
+
+  if (retainedIds.length > 0) {
+    try {
+      await db
+        .update(platform_bot_grants)
+        .set({ revoke_due_at: sql`now() + interval '25 hours'` })
+        .where(
+          and(
+            inArray(platform_bot_grants.grant_id, retainedIds),
+            isNotNull(platform_bot_grants.revoked_at)
+          )
+        );
+    } catch {
+      // Best effort; the next run retries the rows.
+    }
     console.warn('bot_grant_revoke_unavailable');
   }
+
+  return non404Failures === rows.length && rows.length > 0 ? 'stop' : 'continue';
 }
 
 type EnrollBotGrantInput = Installation & {
@@ -368,6 +443,7 @@ export async function enrollBotGrant(
           provider_installation_id: input.providerInstallationId,
           provider_account_id: input.providerAccountId,
           kilo_user_id: null,
+          authorizer_id: input.subject,
           organization_id: input.organizationId,
           revoked_at: sql`now()`,
         })
@@ -387,6 +463,7 @@ export async function enrollBotGrant(
       provider_installation_id: input.providerInstallationId,
       provider_account_id: input.providerAccountId,
       kilo_user_id: input.subject,
+      authorizer_id: input.subject,
       organization_id: input.organizationId,
     });
     return 'linked';
@@ -459,21 +536,43 @@ export async function flushPendingBotGrantRevocations(): Promise<void> {
   const environment = utsBrowserSessionServingEnvironment();
   const deployment = await webStsDeployment();
   if (!environment || !deployment || !matchesUtsEnvironment(deployment, environment)) return;
-  const rows = await db
-    .select({
-      grant_id: platform_bot_grants.grant_id,
-      platform_integration_id: platform_bot_grants.platform_integration_id,
-    })
-    .from(platform_bot_grants)
-    .where(
-      and(
-        eq(platform_bot_grants.environment, environment),
-        isNotNull(platform_bot_grants.revoked_at)
+  const selectBatch = () =>
+    db
+      .select({
+        grant_id: platform_bot_grants.grant_id,
+        platform_integration_id: platform_bot_grants.platform_integration_id,
+      })
+      .from(platform_bot_grants)
+      .where(
+        and(
+          eq(platform_bot_grants.environment, environment),
+          isNotNull(platform_bot_grants.revoked_at),
+          lte(platform_bot_grants.revoke_due_at, sql`now()`)
+        )
       )
-    )
-    .orderBy(platform_bot_grants.revoked_at, platform_bot_grants.grant_id)
-    .limit(20);
-  await flushRevocations(UTS_ENDPOINTS[environment].issuer, deployment.issuer, rows);
+      .orderBy(platform_bot_grants.revoke_due_at, platform_bot_grants.grant_id)
+      .limit(BOT_GRANT_REVOCATION_BATCH_SIZE);
+
+  let rows = await selectBatch();
+  if (rows.length === 0) return;
+
+  let token: string;
+  try {
+    token = await stsServiceTokenFrom(deployment.issuer, {
+      audience: 'uts',
+      scope: UTS_WORK_GRANT_REVOKE_SCOPE,
+    });
+  } catch {
+    console.warn('bot_grant_revoke_unavailable');
+    return;
+  }
+
+  const issuer = UTS_ENDPOINTS[environment].issuer;
+  for (let batch = 0; batch < BOT_GRANT_REVOCATION_MAX_BATCHES && rows.length > 0; batch++) {
+    const outcome = await flushRevocations(issuer, token, rows);
+    if (outcome === 'stop' || rows.length < BOT_GRANT_REVOCATION_BATCH_SIZE) break;
+    rows = await selectBatch();
+  }
 }
 
 export async function retireBotActorLink(input: {

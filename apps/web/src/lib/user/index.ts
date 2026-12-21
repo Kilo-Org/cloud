@@ -2459,6 +2459,7 @@ export async function anonymizeCloudUserData(
     .set({
       kilo_user_id: null,
       provider_account_id: null,
+      authorizer_id: sql`coalesce(${platform_bot_grants.authorizer_id}, ${userId})`,
       revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
     })
     .where(eq(platform_bot_grants.kilo_user_id, userId));

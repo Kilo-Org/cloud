@@ -5433,6 +5433,8 @@ export const platform_bot_grants = pgTable(
     organization_id: uuid(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+    authorizer_id: text(),
+    revoke_due_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   t => [
     uniqueIndex('platform_bot_grants_active_actor_idx')
@@ -5440,6 +5442,10 @@ export const platform_bot_grants = pgTable(
       .where(sql`${t.revoked_at} IS NULL`),
     index('platform_bot_grants_integration_idx').on(t.platform_integration_id),
     index('platform_bot_grants_user_idx').on(t.kilo_user_id),
+    index('platform_bot_grants_pending_revoke_idx')
+      .on(t.environment, t.revoke_due_at, t.grant_id)
+      .where(sql`${t.revoked_at} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

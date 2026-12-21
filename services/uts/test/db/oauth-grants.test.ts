@@ -3531,7 +3531,7 @@ describe('RFC 9396 authorization details from /authorize to /token', () => {
       await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-web' })
     ).toBeNull();
 
-    // App role cannot mutate params or delete an unexpired row (DB triggers).
+    // App role cannot mutate params (column-level privilege) or delete an unexpired row (trigger).
     expect(
       await sqlStateOf(() =>
         app.query(
@@ -3539,20 +3539,28 @@ describe('RFC 9396 authorization details from /authorize to /token', () => {
           [hash]
         )
       )
-    ).toBe('23514');
+    ).toBe('42501');
     expect(
       await sqlStateOf(() =>
         app.query(`DELETE FROM uts.pushed_authorization_requests WHERE request_hash = $1`, [hash])
       )
     ).toBe('23514');
 
-    // Owning client consumes once; second consume returns null.
-    expect(await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })).toBe(
-      'scope=kilo-gateway%3Ainference'
-    );
+    // Owning client consumes once; second consume returns null and consumed_at cannot be reset.
+    expect(
+      await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
+    ).toBe('scope=kilo-gateway%3Ainference');
     expect(
       await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
     ).toBeNull();
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.pushed_authorization_requests SET consumed_at = NULL WHERE request_hash = $1`,
+          [hash]
+        )
+      )
+    ).toBe('23514');
 
     // Expired rows are never consumed.
     const expiredHash = randomBytes(32);

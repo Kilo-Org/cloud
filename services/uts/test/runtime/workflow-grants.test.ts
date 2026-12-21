@@ -1198,6 +1198,19 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     }
   });
 
+  it('canonicalizes an uppercase organization UUID before passing it to the store', async () => {
+    const store = recordingGrants();
+    const response = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated(['git-token-service:gitlab.credentials.read'], ORG.toUpperCase()),
+        await productionMigrationToken()
+      ),
+      migrationDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(201);
+    expect(store.migrations[0]?.org).toBe(ORG);
+  });
+
   it('refuses a scope set that names no single forge connection', async () => {
     const cases: [string[], string | undefined][] = [
       [
@@ -1312,6 +1325,30 @@ describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
       },
     ]);
     expect(publish).toHaveBeenCalledWith([revocation]);
+  });
+
+  it('canonicalizes uppercase grant and organization UUIDs for revocation', async () => {
+    const store = recordingGrants();
+    const grantResponse = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken(),
+      { grant_id: GRANT.toUpperCase(), user_id: 'app-user-42' }
+    );
+    expect(grantResponse.status).toBe(200);
+    expect(store.migratedRevocations[0]).toMatchObject({ grantId: GRANT });
+
+    const derivedResponse = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken(),
+      {
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: ['git-token-service:gitlab.credentials.read'],
+        org: ORG.toUpperCase(),
+      }
+    );
+    expect(derivedResponse.status).toBe(200);
+    expect(store.migratedRevocations[1]).toMatchObject({ org: ORG });
   });
 
   it('derives the grant id from the connection fields the backfill re-presents', async () => {

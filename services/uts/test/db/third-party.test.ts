@@ -3094,8 +3094,8 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     // live feed entries for the ended session and revoked family.
     const retry = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
     expect(retry.targets).toEqual([]);
-    expect(retry.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionAId)).toBe(
-      true
-    );
+    expect(
+      retry.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionAId)
+    ).toBe(true);
   });
 });

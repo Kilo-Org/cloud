@@ -753,7 +753,10 @@ async function signIdToken(
   // positional parameter to `idTokenClaims`.
   const mintedWithSid: Minted = {
     ...minted,
-    oidc: minted.oidc === undefined ? { nonce: null, email: null, sid: grantId } : { ...minted.oidc, sid: grantId },
+    oidc:
+      minted.oidc === undefined
+        ? { nonce: null, email: null, sid: grantId }
+        : { ...minted.oidc, sid: grantId },
   };
   const claims = await idTokenClaims(
     deps.config,

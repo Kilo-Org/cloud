@@ -12,11 +12,7 @@ import {
   thirdPartyGrantFamilies,
   workflowGrants,
 } from '../db/schema';
-import {
-  type FeedMode,
-  revokeFirstPartyGrants,
-  revokeThirdPartyFamilies,
-} from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../grants/end';
 import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
   type BackchannelLogoutTarget,

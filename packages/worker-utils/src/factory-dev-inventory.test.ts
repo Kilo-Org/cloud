@@ -23,6 +23,7 @@ describe('liveFactoryRepositories', () => {
       })
     );
     vi.stubGlobal('fetch', fetchMock);
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
 
     await expect(liveFactoryRepositories(origin, installation)).resolves.toEqual([
@@ -32,6 +33,10 @@ describe('liveFactoryRepositories', () => {
       redirect: 'manual',
       signal: expect.any(AbortSignal),
     });
-    expect(clearTimeoutSpy).toHaveBeenCalled();
+    // Assert on the fetch timeout's own timer id: `readBoundedStream` also calls
+    // `clearTimeout(undefined)`, which would satisfy a bare `toHaveBeenCalled()`.
+    const timerId = setTimeoutSpy.mock.results[0]?.value;
+    expect(timerId).toBeDefined();
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(timerId);
   });
 });

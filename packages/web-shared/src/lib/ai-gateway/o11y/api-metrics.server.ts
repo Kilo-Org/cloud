@@ -7,6 +7,52 @@ import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-servi
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
+import { isErrorFinishReason } from '../finishReason';
+
+/** Mirrors `StreamOutcomeSchema` in services/o11y/src/api-metrics-routes.ts (the wire contract). */
+export const STREAM_OUTCOMES = [
+  'completed',
+  'error_finish',
+  'upstream_error',
+  'empty',
+  'aborted',
+] as const;
+export type StreamOutcome = (typeof STREAM_OUTCOMES)[number];
+
+export type StreamUsageStats = Pick<MicrodollarUsageStats, 'inference_provider'> &
+  Partial<
+    Pick<
+      MicrodollarUsageStats,
+      'status_code' | 'hasError' | 'finish_reason' | 'responseContent' | 'cancelled'
+    >
+  >;
+
+/**
+ * The effective status and stream outcome for one response. An HTTP 200 SSE stream can still
+ * carry an in-stream error: usage parsing overwrites `status_code` with the numeric error code,
+ * so a stats `status_code >= 400` wins over the initial HTTP status.
+ */
+export function deriveStreamOutcome(
+  stats: StreamUsageStats | null,
+  httpStatusCode: number
+): { statusCode: number; streamOutcome?: StreamOutcome } {
+  if (!stats) return { statusCode: httpStatusCode };
+  const inStreamStatus =
+    typeof stats.status_code === 'number' && stats.status_code >= 400
+      ? stats.status_code
+      : undefined;
+  const statusCode = inStreamStatus ?? httpStatusCode;
+  if (stats.cancelled === true) return { statusCode, streamOutcome: 'aborted' };
+  if (inStreamStatus !== undefined) return { statusCode, streamOutcome: 'upstream_error' };
+  if (isErrorFinishReason(stats.finish_reason))
+    return { statusCode, streamOutcome: 'error_finish' };
+  if (stats.hasError) return { statusCode, streamOutcome: 'upstream_error' };
+  const finishReason = stats.finish_reason;
+  if (stats.responseContent === '' && (typeof finishReason !== 'string' || finishReason === '')) {
+    return { statusCode, streamOutcome: 'empty' };
+  }
+  return { statusCode, streamOutcome: 'completed' };
+}
 
 export type ApiMetricsTokens = {
   inputTokens?: number;
@@ -32,6 +78,7 @@ export type ApiMetricsParams = {
   ttfbMs: number;
   completeRequestMs: number;
   statusCode: number;
+  streamOutcome?: StreamOutcome;
   tokens?: ApiMetricsTokens;
 };
 
@@ -317,7 +364,7 @@ export function emitGatewayApiMetrics(params: ApiMetricsParams) {
 
 export function emitApiMetricsForResponse(
   params: Omit<ApiMetricsParams, 'completeRequestMs'>,
-  statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null>,
+  statsPromise: Promise<StreamUsageStats | null>,
   requestStartedAt: number
 ) {
   if (!sends()) {
@@ -332,8 +379,11 @@ export function emitApiMetricsForResponse(
       .then(async stats => {
         const completeRequestMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
 
+        const derived = deriveStreamOutcome(stats, params.statusCode);
         await sendApiMetrics({
           ...params,
+          statusCode: derived.statusCode,
+          streamOutcome: derived.streamOutcome ?? params.streamOutcome,
           inferenceProvider: stats?.inference_provider ?? undefined,
           completeRequestMs,
         } satisfies ApiMetricsParams);

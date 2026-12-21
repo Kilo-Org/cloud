@@ -18,6 +18,15 @@ export const ProviderNameSchema = z
   .max(PROVIDER_NAME_MAX_LENGTH)
   .regex(PROVIDER_NAME_PATTERN, 'contains characters that are not allowed in a provider name');
 
+/** How a streamed gateway response ended; absent from older senders. */
+export const StreamOutcomeSchema = z.enum([
+  'completed',
+  'error_finish',
+  'upstream_error',
+  'empty',
+  'aborted',
+]);
+
 export const ApiMetricsParamsSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.string().min(1).optional(),
@@ -34,6 +43,7 @@ export const ApiMetricsParamsSchema = z.object({
   ttfbMs: z.number().int().nonnegative(),
   completeRequestMs: z.number().int().nonnegative(),
   statusCode: z.number().int().min(100).max(599),
+  streamOutcome: StreamOutcomeSchema.optional(),
   tokens: z
     .object({
       inputTokens: z.number().int().nonnegative().optional(),

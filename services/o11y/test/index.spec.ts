@@ -205,6 +205,7 @@ describe('o11y worker', () => {
       'openai',
       '0',
       'user_123',
+      '',
     ]);
     expect(call.doubles).toEqual([45, 123, 200]);
 
@@ -298,6 +299,53 @@ describe('o11y worker', () => {
     const call = aeSpy.writeDataPoint.mock.calls[0][0];
     expect(call.blobs[3]).toBe('1'); // isError
     expect(call.doubles[2]).toBe(500);
+  });
+
+  it('writes streamOutcome to blob8 without shifting earlier blobs', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const env = makeTestEnv({ O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(
+        makeValidApiMetricsBody({ statusCode: 502, streamOutcome: 'upstream_error' })
+      ),
+    });
+
+    const response = await workerFetch(request, env, createExecutionContext());
+    expect(response.status).toBe(204);
+    const call = aeSpy.writeDataPoint.mock.calls[0][0];
+    expect(call.blobs).toEqual([
+      'openai',
+      'anthropic/claude-sonnet-4.5',
+      'kilo-gateway',
+      '1',
+      'openai',
+      '0',
+      'user_123',
+      'upstream_error',
+    ]);
+    expect(call.doubles).toEqual([45, 123, 502]);
+  });
+
+  it('rejects an unknown streamOutcome', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const env = makeTestEnv({ O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(makeValidApiMetricsBody({ streamOutcome: 'melted' })),
+    });
+
+    const response = await workerFetch(request, env, createExecutionContext());
+    expect(response.status).toBe(400);
+    expect(aeSpy.writeDataPoint).not.toHaveBeenCalled();
   });
 
   it('requires admin token for api-metrics ingest', async () => {

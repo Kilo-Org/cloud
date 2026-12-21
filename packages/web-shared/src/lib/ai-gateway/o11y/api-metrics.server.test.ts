@@ -8,7 +8,13 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
+import {
+  deriveStreamOutcome,
+  emitApiMetricsForResponse,
+  getToolsAvailable,
+  getToolsUsed,
+  type StreamUsageStats,
+} from './api-metrics.server';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';
@@ -437,6 +443,88 @@ describe('emitApiMetricsForResponse', () => {
       expect(body).not.toContain('test-token');
     }
   );
+
+  test.each([
+    {
+      name: 'in-stream 502 overwrites the initial HTTP 200',
+      stats: {
+        status_code: 502,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 502, streamOutcome: 'upstream_error' },
+    },
+    {
+      name: 'error finish reason keeps the HTTP status',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: 'content_filter',
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'error_finish' },
+    },
+    {
+      name: 'cancelled stream is aborted',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: 'partial',
+        cancelled: true,
+      },
+      expected: { statusCode: 200, streamOutcome: 'aborted' },
+    },
+    {
+      name: 'no content and no finish reason is empty',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'empty' },
+    },
+    {
+      name: 'content with a stop finish is completed',
+      stats: {
+        status_code: 200,
+        hasError: false,
+        finish_reason: 'stop',
+        responseContent: 'hello',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'completed' },
+    },
+    {
+      name: 'reported error without a numeric code is an upstream error',
+      stats: {
+        status_code: 200,
+        hasError: true,
+        finish_reason: null,
+        responseContent: '',
+        cancelled: null,
+      },
+      expected: { statusCode: 200, streamOutcome: 'upstream_error' },
+    },
+  ])('stream outcome: $name', async ({ stats, expected }) => {
+    const fullStats: StreamUsageStats = { inference_provider: 'Fireworks', ...stats };
+    expect(deriveStreamOutcome(fullStats, params.statusCode)).toEqual(expected);
+
+    emitApiMetricsForResponse(params, Promise.resolve(fullStats), performance.now());
+    await jest.mocked(after).mock.calls[0]?.[0];
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockedFetch.mock.calls[0][1]?.body as string)).toMatchObject(expected);
+  });
+
+  test('stream outcome: missing stats keep the HTTP status and omit the outcome', () => {
+    expect(deriveStreamOutcome(null, 429)).toEqual({ statusCode: 429 });
+  });
 
   test('emits metrics for a missing body without a provider', async () => {
     emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());

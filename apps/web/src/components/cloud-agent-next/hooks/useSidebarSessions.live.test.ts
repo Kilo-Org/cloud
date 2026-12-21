@@ -1,8 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Provider, createStore } from 'jotai';
-import { dbSessionsAtom } from '../store/db-session-atoms';
 import { sidebarListInput, sidebarWorkspaceListInput } from './sidebar-queries';
 import { workspaceSummaryFixture, WORKSPACE_FIXTURE_TIME } from './workspace-summary-test-fixtures';
 import { useSidebarSessions } from './useSidebarSessions';
@@ -48,9 +46,8 @@ const mockTrpc = {
 };
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 
-it('reads hydrated summaries and standalone sessions directly from React Query, not Jotai', () => {
+it('reads hydrated summaries and standalone sessions directly from React Query', () => {
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
-  const store = createStore();
   const summary = workspaceSummaryFixture();
   const filters = { organizationId: null, createdOnPlatform: undefined, gitUrl: undefined };
   const listInput = sidebarListInput({ ...filters, updatedSince: WORKSPACE_FIXTURE_TIME });
@@ -73,18 +70,11 @@ it('reads hydrated summaries and standalone sessions directly from React Query, 
     result = useSidebarSessions({ updatedSince: WORKSPACE_FIXTURE_TIME });
     return null;
   }
-  renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(Provider, { store }, createElement(Probe))
-    )
-  );
+  renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Probe)));
   expect(result?.sessions).toEqual([]);
   expect(result?.workspaceRows[0]).toEqual(summary);
   expect(result?.cachedSessions).toEqual([]);
   expect(result?.workspaceOrder).toBe('activity');
-  expect(store.get(dbSessionsAtom)).toEqual([]);
   expect(mockLiveUpdates).toHaveBeenCalledWith(
     expect.objectContaining({
       listInput: expect.objectContaining({ standaloneOnly: true }),

@@ -8,17 +8,14 @@ import {
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
-import type { DbSession, DbSessionV2 } from './store/db-session-atoms';
 
 type SessionQueryContext = {
   queryClient: QueryClient;
   trpc: Pick<TRPCOptionsProxy<RootRouter>, 'cliSessionsV2' | 'activeSessions' | 'workspaceFolders'>;
 };
 type SessionOutputs = inferRouterOutputs<RootRouter>['cliSessionsV2'];
-type DbSessions = (DbSession | DbSessionV2)[];
 type RemoveDeletedSessionInput = SessionQueryContext & {
   sessionId: string;
-  setDbSessions: (update: (sessions: DbSessions) => DbSessions) => void;
 };
 type RemoveDeletedSessionsInput = Omit<RemoveDeletedSessionInput, 'sessionId'> & {
   sessionIds: readonly string[];
@@ -79,7 +76,6 @@ export async function removeDeletedSession({
   sessionId,
   queryClient,
   trpc,
-  setDbSessions,
 }: RemoveDeletedSessionInput): Promise<void> {
   await Promise.all([
     queryClient.cancelQueries(trpc.cliSessionsV2.list.pathFilter()),
@@ -88,7 +84,6 @@ export async function removeDeletedSession({
     queryClient.cancelQueries(trpc.activeSessions.list.pathFilter()),
   ]);
 
-  setDbSessions(sessions => sessions.filter(session => session.session_id !== sessionId));
   queryClient.setQueriesData<SessionOutputs['list']>(
     trpc.cliSessionsV2.list.pathFilter(),
     current =>

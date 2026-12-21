@@ -109,10 +109,10 @@ function refusalReason({ hasFragment, method, rawPathname, allowedCatalogQuery }
 // A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
 // authority, this only keeps a stale local grant from being used at all.
 const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
-// The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
-// packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
-// literal is repeated here with the exact same spelling; the worker rejects anything that
-// is not a UUID.
+// Legacy defaults for envelopes from an older Worker that did not negotiate these header
+// names. They match `BENCHMARK_ADMISSION_HEADER` and `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
+// packages/auto-routing-contracts/src/benchmark-inference.ts; the Worker sends the canonical
+// names in the case-inference envelope, and the container prefers those.
 const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
 // The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
 // upstream reply), never taken from provider text, and it is never forwarded to the CLI.
@@ -250,15 +250,15 @@ function revokeCaseProxy(proxy, reason) {
 
 // A Worker refusal may name why it stopped the case. An admitted upstream reply never may,
 // even if a provider echoes the header, so only a refusal's marker is trusted.
-function trustedStop(response) {
-  const admission = response.headers.get(ADMISSION_HEADER);
+function trustedStop(proxy, response) {
+  const admission = response.headers.get(proxy.admissionHeader);
   if (admission !== null && admission !== 'refused') return null;
   const reason = response.headers.get(CASE_STOP_HEADER);
   return CASE_STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
 }
 
 function recordTrustedStop(proxy, response) {
-  const stop = trustedStop(response);
+  const stop = trustedStop(proxy, response);
   if (stop === null) return;
   proxy.stop = stop;
   console.warn(
@@ -363,7 +363,7 @@ async function proxyRequest(req, res, proxy) {
         ? {
             authorization: proxy.authorization,
             [proxy.invocationHeader]: proxy.invocation,
-            [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
+            [proxy.modelRequestIdHeader]: crypto.randomUUID(),
           }
         : organizationCatalogRead
           ? { authorization: upstream.organizationAuthorization }
@@ -862,12 +862,34 @@ function isResultCallback(value) {
 
 function parseCaseProxy(value) {
   if (typeof value !== 'object' || value === null) return null;
-  const { url, authorization, invocation, invocationHeader, catalog } = value;
+  const {
+    url,
+    authorization,
+    invocation,
+    invocationHeader,
+    admissionHeader,
+    modelRequestIdHeader,
+    catalog,
+  } = value;
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) return null;
   if (typeof authorization !== 'string' || !/^Bearer \S+$/.test(authorization)) return null;
   if (typeof invocation !== 'string' || invocation.length === 0) return null;
   const header = typeof invocationHeader === 'string' ? invocationHeader.toLowerCase() : '';
   if (!PROXY_HEADER_NAME.test(header)) return null;
+  const admission =
+    admissionHeader === undefined
+      ? ADMISSION_HEADER
+      : typeof admissionHeader === 'string'
+        ? admissionHeader.toLowerCase()
+        : '';
+  if (!PROXY_HEADER_NAME.test(admission)) return null;
+  const modelRequestId =
+    modelRequestIdHeader === undefined
+      ? MODEL_REQUEST_ID_HEADER
+      : typeof modelRequestIdHeader === 'string'
+        ? modelRequestIdHeader.toLowerCase()
+        : '';
+  if (!PROXY_HEADER_NAME.test(modelRequestId)) return null;
   if (decodeCaseInvocation(invocation) === null) return null;
   let catalogTransport = null;
   if (catalog !== undefined && catalog !== null) {
@@ -914,6 +936,8 @@ function parseCaseProxy(value) {
     authorization,
     invocation,
     invocationHeader: header,
+    admissionHeader: admission,
+    modelRequestIdHeader: modelRequestId,
     catalog: catalogTransport,
     revoked: false,
     stop: null,

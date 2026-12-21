@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+} from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
@@ -13,6 +17,7 @@ import {
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerRunBody,
   containerScopeKey,
   debugRunCli,
   decodeContainerScopeHeader,
@@ -384,6 +389,38 @@ describe('case-inference proxy catalog validation', () => {
         catalog: { url: proxy.catalog.url, authorization: proxy.catalog.authorization },
       })
     ).toBeNull();
+  });
+
+  it('validates negotiated admission and model-request-id header names as lowercase tokens', () => {
+    expect(
+      caseInferenceProxyProblem({
+        ...proxy,
+        admissionHeader: 'x-kilo-benchmark-custom-admission',
+        modelRequestIdHeader: 'x-kilo-benchmark-custom-request-id',
+      })
+    ).toBeNull();
+    for (const overrides of [
+      { admissionHeader: 'X-Kilo-Benchmark-Admission' },
+      { admissionHeader: 'bad header' },
+      { modelRequestIdHeader: '' },
+      { modelRequestIdHeader: 'x-bad\r\nheader' },
+    ]) {
+      expect(caseInferenceProxyProblem({ ...proxy, ...overrides })).not.toBeNull();
+    }
+  });
+
+  it('populates the container envelope with the canonical header names by default', () => {
+    const body = containerRunBody({
+      model: 'test-model',
+      benchCase: DECIDER_CASES[0]!,
+      kiloToken: 'token',
+      kiloApiUrl: 'https://api.test',
+      inferenceProxy: { ...proxy },
+    });
+    expect(body.inferenceProxy).toMatchObject({
+      admissionHeader: BENCHMARK_ADMISSION_HEADER,
+      modelRequestIdHeader: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+    });
   });
 
   it.each([
@@ -1129,7 +1166,11 @@ describe('fetchProbeThroughRunner', () => {
     expect(await readJsonBody(request)).toEqual({
       execution: probeParams.execution,
       endpoint: 'responses',
-      inference: caseInference,
+      inference: {
+        ...caseInference,
+        admissionHeader: BENCHMARK_ADMISSION_HEADER,
+        modelRequestIdHeader: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+      },
       body: probeParams.body,
       timeoutMs: DECIDER_CLI_TIMEOUT_MS,
     });

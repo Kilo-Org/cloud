@@ -7,6 +7,7 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
   DEFAULT_BENCHMARK_ORG_ID,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -1927,6 +1928,77 @@ const caseInferenceProxy = {
   invocationHeader: 'x-kilo-benchmark-case',
   catalog: { url: 'https://catalog.test', authorization: 'Bearer bot-token' },
 };
+
+it('honors negotiated admission and model-request-id header names from the case envelope', async () => {
+  const admissionHeader = 'x-kilo-benchmark-custom-admission';
+  const modelRequestIdHeader = 'x-kilo-benchmark-custom-request-id';
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const stopReasons = (): string[] =>
+    warn.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('"event":"benchmark_case_stopped"'))
+      .map(line => (JSON.parse(line) as { reason: string }).reason);
+  const reason = BENCHMARK_CASE_STOP_REASONS[0];
+  const fetch = vi
+    .fn<(url: string | URL, init?: RequestInit) => Promise<Response>>()
+    .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+    .mockResolvedValueOnce(
+      new Response('{}', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          [admissionHeader]: 'admitted',
+          [BENCHMARK_CASE_STOP_HEADER]: reason,
+        },
+      })
+    )
+    .mockResolvedValueOnce(
+      new Response('{}', {
+        status: 409,
+        headers: {
+          'content-type': 'application/json',
+          [admissionHeader]: 'refused',
+          [BENCHMARK_CASE_STOP_HEADER]: reason,
+        },
+      })
+    );
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: { ...caseInferenceProxy, admissionHeader, modelRequestIdHeader },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  const [, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  const headers = init.headers as Record<string, string>;
+  expect(headers[modelRequestIdHeader]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  );
+  expect(headers[BENCHMARK_MODEL_REQUEST_ID_HEADER]).toBeUndefined();
+
+  // An admitted reply under the negotiated admission header never trusts the stop marker.
+  warn.mockClear();
+  expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toEqual({
+    status: 200,
+    body: '{}',
+  });
+  expect(stopReasons()).toEqual([]);
+
+  // A refusal under the negotiated admission header records the trusted stop.
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 409,
+    body: '{}',
+  });
+  expect(stopReasons()).toEqual([reason]);
+
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
 
 it('sends inference to the worker case route with the capability and never the CLI token', async () => {
   const fetch = vi.fn(async () => new Response('{}', { status: 200 }));

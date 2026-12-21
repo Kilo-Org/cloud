@@ -5,6 +5,7 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
   isBenchmarkCaseStopReason,
   type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
@@ -328,6 +329,10 @@ export type CaseInferenceProxy = {
   invocation: string;
   /** The shared invocation header name; defaults to {@link BENCHMARK_CASE_HEADER}. */
   invocationHeader?: string;
+  /** The shared admission header name; defaults to {@link BENCHMARK_ADMISSION_HEADER}. */
+  admissionHeader?: string;
+  /** The shared model-request-id header name; defaults to {@link BENCHMARK_MODEL_REQUEST_ID_HEADER}. */
+  modelRequestIdHeader?: string;
   /**
    * Platform-bot transport for the exact catalog read routes, never for inference. The
    * optional organization pair is a second credential: the organization catalog route is
@@ -365,6 +370,9 @@ export function containerRunBody(request: ContainerRunRequest) {
           inferenceProxy: {
             ...request.inferenceProxy,
             invocationHeader: request.inferenceProxy.invocationHeader ?? BENCHMARK_CASE_HEADER,
+            admissionHeader: request.inferenceProxy.admissionHeader ?? BENCHMARK_ADMISSION_HEADER,
+            modelRequestIdHeader:
+              request.inferenceProxy.modelRequestIdHeader ?? BENCHMARK_MODEL_REQUEST_ID_HEADER,
           },
         }),
     resultCallback: request.resultCallback ?? null,
@@ -968,6 +976,19 @@ export function caseInferenceProxyProblem(proxy: CaseInferenceProxy): string | n
   ) {
     return 'inference invocation header must be a lowercase token';
   }
+  if (
+    proxy.admissionHeader !== undefined &&
+    (typeof proxy.admissionHeader !== 'string' || !PROBE_HEADER_NAME.test(proxy.admissionHeader))
+  ) {
+    return 'inference admission header must be a lowercase token';
+  }
+  if (
+    proxy.modelRequestIdHeader !== undefined &&
+    (typeof proxy.modelRequestIdHeader !== 'string' ||
+      !PROBE_HEADER_NAME.test(proxy.modelRequestIdHeader))
+  ) {
+    return 'inference model request id header must be a lowercase token';
+  }
   if (proxy.catalog !== undefined) {
     if (
       typeof proxy.catalog.url !== 'string' ||
@@ -1042,6 +1063,8 @@ export async function fetchProbeThroughRunner(
         inference: {
           ...inference,
           invocationHeader: inference.invocationHeader ?? BENCHMARK_CASE_HEADER,
+          admissionHeader: inference.admissionHeader ?? BENCHMARK_ADMISSION_HEADER,
+          modelRequestIdHeader: inference.modelRequestIdHeader ?? BENCHMARK_MODEL_REQUEST_ID_HEADER,
         },
         body: params.body,
         timeoutMs: params.timeoutMs ?? DECIDER_CLI_TIMEOUT_MS,

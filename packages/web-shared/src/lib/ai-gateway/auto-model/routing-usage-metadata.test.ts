@@ -6,6 +6,10 @@ import {
   ROUTING_CANDIDATES_MAX_LENGTH,
   RoutingUsageMetadataSchema,
 } from '@kilocode/usage-contracts';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 
 const decision = {
@@ -203,6 +207,25 @@ describe('routing usage metadata projection', () => {
     'excludes out-of-scope selection %s',
     id => expect(toRoutingUsageMetadata(id, response())).toEqual(empty())
   );
+  test('follows the catalog ids rather than duplicated literal aliases', () => {
+    const efficientId = KILO_AUTO_EFFICIENT_MODEL.id;
+    const frontierId = KILO_AUTO_FRONTIER_MODEL.id;
+    try {
+      KILO_AUTO_EFFICIENT_MODEL.id = 'kilo-auto/efficient-drifted';
+      KILO_AUTO_FRONTIER_MODEL.id = 'kilo-auto/frontier-drifted';
+      expect(toRoutingUsageMetadata('kilo-auto/efficient-drifted', response()).picked_model).toBe(
+        'vendor/picked'
+      );
+      expect(toRoutingUsageMetadata('kilo-auto/frontier-drifted', response()).picked_model).toBe(
+        'vendor/picked'
+      );
+      expect(toRoutingUsageMetadata(efficientId, response()).picked_model).toBeNull();
+      expect(toRoutingUsageMetadata(frontierId, response()).picked_model).toBeNull();
+    } finally {
+      KILO_AUTO_EFFICIENT_MODEL.id = efficientId;
+      KILO_AUTO_FRONTIER_MODEL.id = frontierId;
+    }
+  });
   test('excludes custom pool entries even under a mislabeled platform selection', () => {
     expect(
       toRoutingUsageMetadata(

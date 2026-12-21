@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { SERVICE_FEE_DESCRIPTION } from '@kilocode/web-shared/lib/service-fees/constants';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -1219,7 +1220,7 @@ export function buildCreditsTopUpServiceFeeSection(params: {
   }
 
   return new RawHtml(
-    buildCreditsTopUpInfoRow('Service fee (5%)', `$${formatUsd(params.serviceFeeCents)} USD`) +
+    buildCreditsTopUpInfoRow(SERVICE_FEE_DESCRIPTION, `$${formatUsd(params.serviceFeeCents)} USD`) +
       buildCreditsTopUpInfoRow('Total paid', `$${formatUsd(params.grossPaidCents)} USD`)
   );
 }

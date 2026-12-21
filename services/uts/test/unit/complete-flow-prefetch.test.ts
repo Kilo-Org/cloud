@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { browserSessions } from '../../src/db/schema';
+import { accounts, browserSessions, signInFlows, signInMethods } from '../../src/db/schema';
 import type { IdentityStore } from '../../src/db/client';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import type { CompleteFlowInput, ProviderIdentity } from '../../src/signin/providers/store';
@@ -14,7 +14,7 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
 const ACTIVATION = '33333333-3333-4333-8333-333333333333';
 
-type QueryKind = 'method' | 'browser_sessions';
+type QueryKind = 'method' | 'browser_sessions' | 'link_session';
 type MethodRow = { id: string; email: string | null; importedAt: string | null };
 type SessionRow = { accountId: string; connection: string | null };
 
@@ -27,7 +27,12 @@ function fakeDb(
       let kind: QueryKind = 'method';
       const query = {
         from(table: unknown) {
-          kind = table === browserSessions ? 'browser_sessions' : 'method';
+          kind =
+            table === browserSessions
+              ? 'browser_sessions'
+              : table === signInFlows
+                ? 'link_session'
+                : 'method';
           return query;
         },
         innerJoin() {
@@ -43,10 +48,13 @@ function fakeDb(
   };
 }
 
-function fakeStore(db: unknown, options: { flowRows?: unknown[]; onUpdate?: () => void } = {}) {
+function fakeStore(
+  db: unknown,
+  options: { flowRows?: unknown[]; onUpdate?: () => void; tx?: unknown } = {}
+) {
   let active = 0;
   let txCalls = 0;
-  const tx = {
+  const tx = options.tx ?? {
     update() {
       options.onUpdate?.();
       const query = {
@@ -150,6 +158,184 @@ function deferred<T>() {
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('completeFlow pre-transaction prefetch', () => {
+  const LINK_ACCOUNT = 'account-link';
+  const LINK_CONNECTION = 'conn_link';
+  const LINK_ORGANIZATION = 'org_link';
+  const LINK_RETURN_TO = '/signin/done';
+  const LINK_LIVE_SESSION = {
+    id: SESSION_ID,
+    accountId: LINK_ACCOUNT,
+    importedAt: null,
+    ssoConnectionId: LINK_CONNECTION,
+    ssoOrganizationId: LINK_ORGANIZATION,
+  };
+
+  type LinkSessionRow = typeof LINK_LIVE_SESSION;
+
+  function linkFlowTx(options: { accountId: string; live: LinkSessionRow; ownerId?: string }) {
+    const flow = {
+      workosConnectionId: null,
+      workosOrganizationId: null,
+      appOrganizationId: null,
+      returnTo: LINK_RETURN_TO,
+      intent: 'link' as const,
+      linkSessionId: SESSION_ID,
+      gatePassId: ACTIVATION,
+      activation: null,
+    };
+    return {
+      update() {
+        const query = {
+          set() {
+            return query;
+          },
+          where() {
+            return query;
+          },
+          returning() {
+            return Promise.resolve([flow]);
+          },
+        };
+        return query;
+      },
+      select(selection: Record<string, unknown>) {
+        const keys = Object.keys(selection);
+        let table: unknown;
+        const query = {
+          from(next: unknown) {
+            table = next;
+            return query;
+          },
+          innerJoin() {
+            return query;
+          },
+          where() {
+            return query;
+          },
+          for() {
+            if (table === browserSessions && keys.includes('ssoConnectionId'))
+              return Promise.resolve([options.live]);
+            if (table === accounts && keys.includes('id'))
+              return Promise.resolve([{ id: options.accountId }]);
+            return Promise.resolve([]);
+          },
+          then<Result1 = unknown[], Result2 = never>(
+            onFulfilled?: ((value: unknown[]) => Result1 | PromiseLike<Result1>) | null,
+            onRejected?: ((reason: unknown) => Result2 | PromiseLike<Result2>) | null
+          ) {
+            if (table === browserSessions && keys.includes('accountId'))
+              return Promise.resolve([{ accountId: options.accountId }]).then(
+                onFulfilled,
+                onRejected
+              );
+            if (table === signInMethods)
+              return Promise.resolve([{ id: options.ownerId ?? options.accountId }]).then(
+                onFulfilled,
+                onRejected
+              );
+            return Promise.resolve([]).then(onFulfilled, onRejected);
+          },
+        };
+        return query;
+      },
+    };
+  }
+
+  function linkFlowStore(options: {
+    queries: QueryKind[];
+    liveConnection: string | null;
+    live: LinkSessionRow;
+  }) {
+    const method: MethodRow = { id: options.live.accountId, email: null, importedAt: null };
+    const db = fakeDb(options.queries, kind => {
+      if (kind === 'method') return [method];
+      if (kind === 'link_session')
+        return options.liveConnection === null ? [] : [{ connection: options.liveConnection }];
+      return [];
+    });
+    return fakeStore(db, {
+      tx: linkFlowTx({ accountId: options.live.accountId, live: options.live }),
+    });
+  }
+
+  it('resolves the linking session connection authority for an SSO browser link flow', async () => {
+    const queries: QueryKind[] = [];
+    const sso = vi.fn<SsoAuthority>(async request =>
+      request.kind === 'connection' && request.workosConnectionId === LINK_CONNECTION
+        ? okAuthority({
+            workosOrganizationId: LINK_ORGANIZATION,
+            workosConnectionIds: [LINK_CONNECTION],
+            workosConnectionId: LINK_CONNECTION,
+          })
+        : { outcome: 'not_found' as const }
+    );
+    const { store } = linkFlowStore({
+      queries,
+      liveConnection: LINK_CONNECTION,
+      live: LINK_LIVE_SESSION,
+    });
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.completeFlow(input());
+
+    expect(result).toEqual({ outcome: 'linked', returnTo: LINK_RETURN_TO });
+    expect(queries).toEqual(['method', 'link_session']);
+    expect(sso).toHaveBeenCalledWith({
+      kind: 'connection',
+      workosConnectionId: LINK_CONNECTION,
+    });
+  });
+
+  it('refuses a link flow whose browser session connection authority no longer matches', async () => {
+    const queries: QueryKind[] = [];
+    const sso = vi.fn<SsoAuthority>(async request =>
+      request.kind === 'connection' && request.workosConnectionId === LINK_CONNECTION
+        ? okAuthority({
+            workosOrganizationId: LINK_ORGANIZATION,
+            workosConnectionIds: ['conn_retired'],
+            workosConnectionId: 'conn_retired',
+          })
+        : { outcome: 'not_found' as const }
+    );
+    const { store } = linkFlowStore({
+      queries,
+      liveConnection: LINK_CONNECTION,
+      live: LINK_LIVE_SESSION,
+    });
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    const result = await provider.completeFlow(input());
+
+    expect(result).toEqual({ outcome: 'no_session', returnTo: LINK_RETURN_TO });
+    expect(queries).toEqual(['method', 'link_session']);
+    expect(sso).toHaveBeenCalledWith({
+      kind: 'connection',
+      workosConnectionId: LINK_CONNECTION,
+    });
+  });
+
+  it('fails retryably when a link flow session connection authority is unavailable', async () => {
+    const queries: QueryKind[] = [];
+    const sso = vi.fn<SsoAuthority>(async () => ({ outcome: 'retry' as const }));
+    const { store } = linkFlowStore({
+      queries,
+      liveConnection: LINK_CONNECTION,
+      live: LINK_LIVE_SESSION,
+    });
+    const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
+
+    await expect(provider.completeFlow(input())).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(queries).toEqual(['method', 'link_session']);
+    expect(sso).toHaveBeenCalledWith({
+      kind: 'connection',
+      workosConnectionId: LINK_CONNECTION,
+    });
+  });
+
   it('issues no browser_sessions probe on a non-CLI callback', async () => {
     const queries: QueryKind[] = [];
     const method: MethodRow = { id: 'acc-1', email: 'user@acme.example', importedAt: null };
@@ -159,7 +345,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     );
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
-    const result = await provider.completeFlow(input());
+    const result = await provider.completeFlow(input({ sessionSso: null }));
 
     expect(result).toEqual({ outcome: 'invalid_state' });
     expect(queries).toEqual(['method']);
@@ -189,7 +375,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     });
 
     const result = await provider.completeFlow(
-      input({ provider: 'workos', identity: WORKOS_IDENTITY })
+      input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -221,7 +407,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     });
 
     const result = await provider.completeFlow(
-      input({ provider: 'workos', identity: WORKOS_IDENTITY })
+      input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -305,7 +491,9 @@ describe('completeFlow pre-transaction prefetch', () => {
       signInOrgAdmission: admission,
     });
 
-    const pending = provider.completeFlow(input({ provider: 'workos', identity: WORKOS_IDENTITY }));
+    const pending = provider.completeFlow(
+      input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
+    );
 
     expect(events).toEqual(['connection-authority', 'query:method']);
 
@@ -365,6 +553,7 @@ describe('completeFlow pre-transaction prefetch', () => {
           emailProven: false,
           workosOrganizationId: null,
         },
+        sessionSso: null,
       })
     );
 
@@ -383,7 +572,12 @@ describe('completeFlow pre-transaction prefetch', () => {
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
     const result = await provider.completeFlow(
-      input({ provider: 'workos', identity: WORKOS_IDENTITY, authority: liveAuthority() })
+      input({
+        provider: 'workos',
+        identity: WORKOS_IDENTITY,
+        authority: liveAuthority(),
+        sessionSso: null,
+      })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -399,7 +593,7 @@ describe('completeFlow pre-transaction prefetch', () => {
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
     const result = await provider.completeFlow(
-      input({ provider: 'workos', identity: WORKOS_IDENTITY })
+      input({ provider: 'workos', identity: WORKOS_IDENTITY, sessionSso: null })
     );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
@@ -418,7 +612,9 @@ describe('completeFlow pre-transaction prefetch', () => {
     );
     const provider = identityStoreProviderSignIn(store, null, { freshSso: sso });
 
-    const result = await provider.completeFlow(input({ prefetchedMethod: method }));
+    const result = await provider.completeFlow(
+      input({ prefetchedMethod: method, sessionSso: null })
+    );
 
     expect(result).toEqual({ outcome: 'invalid_state' });
     expect(queries).toEqual([]);

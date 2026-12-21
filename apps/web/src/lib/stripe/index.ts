@@ -150,6 +150,7 @@ import { observeStripeDisputeCreated } from '@/lib/stripe/disputes';
 import {
   createTopUpCheckoutSession,
   isKiloOwnedAutoTopUpInvoice,
+  KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES,
   mergeServiceFeeCommercialMetadata,
   prepareTopUpCheckoutFee,
   resolveFixedUsdPriceDetails,
@@ -1468,8 +1469,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         return settledInvoiceChargeId;
       };
       const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
-      const isAutoTopUpInvoice =
-        invoice.metadata?.type === 'auto-topup' || invoice.metadata?.type === 'org-auto-topup';
+      const isAutoTopUpInvoice = isKiloOwnedAutoTopUpInvoice(invoice);
       if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();
@@ -1515,8 +1515,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       }
 
       // Handle auto-topup (user or organization)
-      const isUserAutoTopup = invoice.metadata?.type === 'auto-topup';
-      const isOrgAutoTopup = invoice.metadata?.type === 'org-auto-topup';
+      const isUserAutoTopup = invoice.metadata?.type === KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES[0];
+      const isOrgAutoTopup = invoice.metadata?.type === KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES[1];
 
       if (isUserAutoTopup || isOrgAutoTopup) {
         const chargeId = await resolveSettledInvoiceChargeId();

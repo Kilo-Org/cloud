@@ -21,11 +21,15 @@ import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-se
 import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
   handleKiloPassInvoiceCreated,
-  SERVICE_FEE_FAILURE_APPLICATION,
   type KiloPassInvoiceCreatedDependencies,
   type KiloPassInvoiceCreatedResult,
   type KiloPassInvoiceCreatedStripe,
 } from '@/lib/service-fees/invoice-created';
+import {
+  isServiceFeeFailureCode,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT,
+} from '@kilocode/web-shared/lib/service-fees/values';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
@@ -278,8 +282,6 @@ export async function attachOrganizationKiloPassServiceFeeToDraftInvoice(
     },
   });
 }
-
-const SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT = 'invoice_not_draft' as const;
 
 export type OrganizationKiloPassSeatCapacityStripe = InvoiceLineItemListClient & {
   invoices: InvoiceLineItemListClient['invoices'] & {
@@ -906,7 +908,7 @@ async function alertSeatCapacitySafely(params: {
 }
 
 function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
+  if (error instanceof Error && isServiceFeeFailureCode(error.message)) {
     return error.message;
   }
   return fallback;

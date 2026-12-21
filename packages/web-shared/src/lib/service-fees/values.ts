@@ -1,5 +1,13 @@
 export const ISO_CURRENCY_PATTERN = /^[a-z]{3}$/;
 
+export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
+export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =
+  'activation_boundary_replace_failed' as const;
+export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
+export const SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED = 'principal_untrusted' as const;
+export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
+export const SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT = 'invoice_not_draft' as const;
+
 const SERVICE_FEE_FAILURE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,99}$/;
 
 /** Trimmed text, or null when the value is not a string or trims to nothing. */

@@ -24,6 +24,10 @@ import {
   type KiloPassInvoiceCreatedStripe,
 } from '@/lib/service-fees/invoice-created';
 import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
+import {
+  SERVICE_FEE_FAILURE_APPLICATION as CANONICAL_SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT as CANONICAL_SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT,
+} from '@kilocode/web-shared/lib/service-fees/values';
 
 const KILO_PASS_PRICE_ID = getKnownStripePriceIdsForKiloPass()[0]!;
 const KILOCLAW_PRICE_ID = getKnownStripePriceIdsForKiloClaw()[0]!;
@@ -411,6 +415,9 @@ describe('handleKiloPassInvoiceCreated', () => {
       status: 'missed',
       assessment: { failureCode: 'invoice_not_draft', outcome: 'missed' },
     });
+    expect(notDraft.assessment).toMatchObject({
+      failureCode: CANONICAL_SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT,
+    });
     expect(seats.assessment).toBeNull();
     expect(claw.assessment).toBeNull();
     expect(storeManaged.assessment).toBeNull();
@@ -521,6 +528,12 @@ describe('handleKiloPassInvoiceCreated', () => {
     expect(create).not.toHaveBeenCalled();
     expect(sendAlert).toHaveBeenCalledWith(
       expect.objectContaining({ failureCode: SERVICE_FEE_FAILURE_APPLICATION })
+    );
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: 'fee_application_failed' })
+    );
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: CANONICAL_SERVICE_FEE_FAILURE_APPLICATION })
     );
   });
 

@@ -36,6 +36,7 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   attachPreparedAutoTopUpInvoiceFee,
+  KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES,
   mergeServiceFeeCommercialMetadata,
   prepareAutoTopUpInvoiceFee,
   type ServiceFeeCheckoutDependencies,
@@ -368,9 +369,9 @@ async function performAutoTopUpForEntity(
       // Credit application is handled by the `invoice.paid` webhook.
       const invoiceMetadata: Record<string, string> =
         entity.type === 'user'
-          ? { type: 'auto-topup', kiloUserId: entity.user.id, traceId }
+          ? { type: KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES[0], kiloUserId: entity.user.id, traceId }
           : {
-              type: 'org-auto-topup',
+              type: KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES[1],
               organizationId: entity.organization.id,
               rootOrganizationId: rootOrganizationId ?? entity.organization.id,
               traceId,

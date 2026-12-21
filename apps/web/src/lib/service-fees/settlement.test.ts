@@ -13,6 +13,10 @@ import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/
 import { createInvoiceServiceFeeAssessmentKey } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT as CANONICAL_SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION as CANONICAL_SERVICE_FEE_FAILURE_RATE_DEVIATION,
+} from '@kilocode/web-shared/lib/service-fees/values';
+import {
   settleKiloPassInvoiceServiceFee,
   SERVICE_FEE_FAILURE_RATE_DEVIATION,
   type KiloPassServiceFeeSettlementDependencies,
@@ -446,6 +450,12 @@ describe('settleKiloPassInvoiceServiceFee', () => {
     expect(sendAlert).toHaveBeenCalledWith(
       expect.objectContaining({ failureCode: SERVICE_FEE_FAILURE_RATE_DEVIATION })
     );
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: 'service_fee_rate_deviation' })
+    );
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: CANONICAL_SERVICE_FEE_FAILURE_RATE_DEVIATION })
+    );
   });
 
   test('reconciles distinct InvoiceItem and finalized line identities idempotently', async () => {
@@ -782,6 +792,9 @@ describe('settleKiloPassInvoiceServiceFee', () => {
     });
     expect(sendAlert).toHaveBeenCalledWith(
       expect.objectContaining({ failureCode: 'missing_assessment' })
+    );
+    expect(sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ failureCode: CANONICAL_SERVICE_FEE_FAILURE_MISSING_ASSESSMENT })
     );
   });
 

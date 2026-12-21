@@ -48,18 +48,23 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/types';
 import {
   isServiceFeeFailureCode,
+  SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED,
   toIsoTimestamp,
   trimToNull,
 } from '@kilocode/web-shared/lib/service-fees/values';
 
+export {
+  SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED,
+};
+
 export const SERVICE_FEE_ACTIVATION_BOUNDARY_WINDOW_SECONDS = 60;
 export const KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES = ['auto-topup', 'org-auto-topup'] as const;
-
-export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
-export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =
-  'activation_boundary_replace_failed' as const;
-export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
-export const SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED = 'principal_untrusted' as const;
 
 export type KiloOwnedAutoTopUpInvoiceType = (typeof KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES)[number];
 

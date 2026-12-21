@@ -25,6 +25,10 @@ import {
   SERVICE_FEE_FAILURE_APPLICATION,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import {
+  isServiceFeeFailureCode,
+  SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT,
+} from '@kilocode/web-shared/lib/service-fees/values';
+import {
   getInvoiceLineInvoiceItemId,
   isEligibleKiloPassInvoiceLine,
   isServiceFeeInvoiceLine,
@@ -196,7 +200,7 @@ export async function handleKiloPassInvoiceCreated(params: {
         assessmentKey,
         stripeIds,
         livemode: params.invoice.livemode,
-        failureCode: 'invoice_not_draft',
+        failureCode: SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT,
         record,
         deps,
         now,
@@ -509,7 +513,7 @@ function unixToDate(value: number | null | undefined): Date | null {
 }
 
 function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
+  if (error instanceof Error && isServiceFeeFailureCode(error.message)) {
     return error.message;
   }
   return fallback;

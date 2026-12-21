@@ -35,6 +35,10 @@ import {
   SERVICE_FEE_FAILURE_APPLICATION,
   type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
+import {
+  SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY as CANONICAL_SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
+  SERVICE_FEE_FAILURE_APPLICATION as CANONICAL_SERVICE_FEE_FAILURE_APPLICATION,
+} from '@kilocode/web-shared/lib/service-fees/values';
 import { buildInheritedInlineServiceFeeTaxInput } from '@kilocode/web-shared/lib/service-fees/tax';
 
 function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
@@ -154,6 +158,7 @@ describe('checkout service-fee helpers', () => {
     expect(isKiloOwnedAutoTopUpInvoice({ metadata: { type: 'auto-topup' } })).toBe(true);
     expect(isKiloOwnedAutoTopUpInvoice({ metadata: { type: 'org-auto-topup' } })).toBe(true);
     expect(isKiloOwnedAutoTopUpInvoice({ metadata: { type: 'kilo-pass' } })).toBe(false);
+    expect(isKiloOwnedAutoTopUpInvoice({ metadata: null })).toBe(false);
   });
 
   test('activation boundary window and decision disagreement', () => {
@@ -296,6 +301,8 @@ describe('prepareTopUpCheckoutFee', () => {
     expect(prepared.checkoutLineItem).toBeUndefined();
     expect(prepared.outcome).toBe('missed');
     expect(prepared.failureCode).toBe(SERVICE_FEE_FAILURE_APPLICATION);
+    expect(prepared.failureCode).toBe('fee_application_failed');
+    expect(prepared.failureCode).toBe(CANONICAL_SERVICE_FEE_FAILURE_APPLICATION);
     expect(prepared.expectedFeeMinor).toBe(500);
     expect(prepared.commercialMetadata).toMatchObject({
       serviceFeeAssessmentKey: prepared.assessmentKey,
@@ -670,6 +677,8 @@ describe('createTopUpCheckoutSession', () => {
     const record = await store.findByAssessmentKey(prepared.assessmentKey);
     expect(record?.outcome).toBe('missed');
     expect(record?.failureCode).toBe(SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY);
+    expect(record?.failureCode).toBe('activation_boundary_replace_failed');
+    expect(record?.failureCode).toBe(CANONICAL_SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY);
   });
 
   test('fee-domain errors do not wrap the base Stripe create', async () => {

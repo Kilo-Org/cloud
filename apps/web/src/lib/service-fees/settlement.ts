@@ -31,11 +31,19 @@ import {
   type InvoiceLineItemListClient,
 } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 import { SERVICE_FEE_SUPPORTED_CURRENCY } from '@kilocode/web-shared/lib/service-fees/types';
+import {
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+} from '@kilocode/web-shared/lib/service-fees/values';
+
+export {
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_RATE_DEVIATION,
+};
 
 export const SERVICE_FEE_RATE_DEVIATION_THRESHOLD_MINOR = 1;
-export const SERVICE_FEE_FAILURE_RATE_DEVIATION = 'service_fee_rate_deviation' as const;
-export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
-export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
 
 export type ServiceFeeSettlementStore = ServiceFeeAssessmentStore & {
   findByStripeInvoiceId?(stripeInvoiceId: string): Promise<ServiceFeeAssessmentRecord | null>;

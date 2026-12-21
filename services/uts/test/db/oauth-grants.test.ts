@@ -3547,9 +3547,9 @@ describe('RFC 9396 authorization details from /authorize to /token', () => {
     ).toBe('23514');
 
     // Owning client consumes once; second consume returns null and consumed_at cannot be reset.
-    expect(
-      await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
-    ).toBe('scope=kilo-gateway%3Ainference');
+    expect(await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })).toBe(
+      'scope=kilo-gateway%3Ainference'
+    );
     expect(
       await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
     ).toBeNull();

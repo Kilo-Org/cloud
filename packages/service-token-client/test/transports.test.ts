@@ -188,9 +188,11 @@ describe('createHttpServiceTokens', () => {
 
   it('reports the already-parsed mint result to the observer, without cloning the response', async () => {
     const onMintResult = vi.fn();
+    let minted: MintResult | undefined;
     const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
       const request = JSON.parse(init?.body as string) as MintRequest;
-      const response = Response.json(issued(request), { status: 200 });
+      minted = issued(request);
+      const response = Response.json(minted, { status: 200 });
       // The old counting path cloned the body to count the mint; the observer must not need to.
       Object.defineProperty(response, 'clone', {
         value: () => {
@@ -210,7 +212,7 @@ describe('createHttpServiceTokens', () => {
     expect(onMintResult).toHaveBeenCalledTimes(1);
     expect(onMintResult).toHaveBeenCalledWith({
       request: { tokens: [WEB] },
-      result: issued({ tokens: [WEB] }),
+      result: minted,
       httpStatus: 200,
       issued: true,
     });

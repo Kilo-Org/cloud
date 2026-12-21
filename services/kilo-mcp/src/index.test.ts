@@ -368,6 +368,39 @@ describe('routing and transport', () => {
     );
     expect(okLocalhost.status).toBe(200);
 
+    // Non-browser dev stack callers (Docker sandboxes & LAN mobile devices) without Origin pass
+    const devHandler = createMcpHandler({
+      catalog: {},
+      webBaseUrl: 'http://localhost:3000',
+      expectedHostname: 'localhost',
+    });
+    for (const devHost of ['host.docker.internal:8815', '192.168.1.10:8815']) {
+      const okDev = await devHandler(
+        new Request(`http://${devHost}/mcp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Host: devHost },
+          body: validBody,
+        }),
+        AUTH
+      );
+      expect(okDev.status).toBe(200);
+
+      // Same host WITH an attacker Origin header is still blocked
+      const blockedBrowserDev = await devHandler(
+        new Request(`http://${devHost}/mcp`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Host: devHost,
+            Origin: 'http://evil.example.com',
+          },
+          body: validBody,
+        }),
+        AUTH
+      );
+      expect(blockedBrowserDev.status).toBe(403);
+    }
+
     const okHttpsOrigin = await handler(
       new Request('https://kilo-mcp.test/mcp', {
         method: 'POST',

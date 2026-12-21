@@ -7,7 +7,7 @@ import {
   STS_SECRET_CRUD_APPROVE,
   secretCrudResultHttpStatus,
 } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ACR_AAL2, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
@@ -80,6 +80,7 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
       issuer: config.issuer,
       jwks_uri: `${config.issuer}/.well-known/jwks.json`,
       token_endpoint: `${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`,
+      response_types_supported: [],
       grant_types_supported: [OAUTH_TOKEN_EXCHANGE_GRANT_TYPE],
       token_endpoint_auth_methods_supported: ['none'],
     });
@@ -122,7 +123,7 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
       `Bearer resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}", error="invalid_token"`
     );
     expect(stsStepUpChallenge(config)).toBe(
-      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="aal2", max_age="600", resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}"`
+      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="${UTS_ACR_AAL2}", max_age="600", resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}"`
     );
   });
 });
@@ -280,5 +281,34 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     );
     expect(badSubject.status).toBe(400);
     expect(await badSubject.json()).toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('enforces route wiring, query-string refusal, repeated params, and 4 KiB body cap via SELF.fetch', async () => {
+    const withQuery = await SELF.fetch(
+      `${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}?grant_type=${OAUTH_TOKEN_EXCHANGE_GRANT_TYPE}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: '',
+      }
+    );
+    expect(withQuery.status).toBe(400);
+    expect(await withQuery.json()).toMatchObject({ error: 'invalid_request' });
+
+    const oversized = await SELF.fetch(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=${OAUTH_TOKEN_EXCHANGE_GRANT_TYPE}&subject_token=${'a'.repeat(5000)}`,
+    });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toMatchObject({ error: 'invalid_request' });
+
+    const repeated = await SELF.fetch(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=${OAUTH_TOKEN_EXCHANGE_GRANT_TYPE}&subject_token=a&subject_token=b&subject_token_type=${OAUTH_TOKEN_TYPE_ID_TOKEN}&scope=gateway:models.read`,
+    });
+    expect(repeated.status).toBe(400);
+    expect(await repeated.json()).toMatchObject({ error: 'invalid_request' });
   });
 });

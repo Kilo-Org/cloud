@@ -60,10 +60,10 @@ type SingleParam =
   | { status: 'repeated' };
 
 function singleParam(params: URLSearchParams, name: string): SingleParam {
-  const values = params.getAll(name).filter(value => value !== '');
-  if (values.length === 0) return { status: 'absent' };
-  if (values.length > 1) return { status: 'repeated' };
-  return { status: 'present', value: values[0] };
+  const raw = params.getAll(name);
+  if (raw.length > 1) return { status: 'repeated' };
+  if (raw.length === 0 || raw[0] === '') return { status: 'absent' };
+  return { status: 'present', value: raw[0] };
 }
 
 function isFormContentType(value: string | null): boolean {
@@ -168,17 +168,26 @@ export async function handleOAuthTokenExchange(params: {
   ) {
     return oauthError('invalid_target', 400, 'audience must match the requested scope audience');
   }
-  const resources = form.getAll('resource').filter(value => value !== '');
+  const rawResources = form.getAll('resource');
+  const resources = rawResources.filter(value => value !== '');
   if (
-    resources.length > 1 ||
+    rawResources.length > 1 ||
     (resources.length === 1 && !matchesAudienceTarget(resources[0], audience))
   ) {
     return oauthError('invalid_target', 400, 'resource must match the requested scope audience');
   }
 
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
+  const started = performance.now();
   const outcome = await verifier.verify(subjectToken.value);
   if (outcome.status === 'unavailable') {
+    console.warn('sts: oauth token request refused: provider lookup failed', {
+      stage: outcome.stage,
+      outcome: outcome.outcome,
+      issuer: config.issuer,
+      elapsedMs: Math.round(performance.now() - started),
+      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
+    });
     return oauthError(
       'temporarily_unavailable',
       503,
@@ -187,7 +196,12 @@ export async function handleOAuthTokenExchange(params: {
     );
   }
   if (outcome.status === 'denied') {
-    if (outcome.subject !== undefined) {
+    if (outcome.subject === undefined) {
+      console.warn('sts: oauth token request refused: token not verified', {
+        environment: config.environment,
+        reason: outcome.reason,
+      });
+    } else {
       recordDenial(env, config, waitUntil, {
         kind: 'token',
         channel: 'http',

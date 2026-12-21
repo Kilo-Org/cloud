@@ -6,7 +6,7 @@ import {
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ACR_AAL2, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import type { StsConfig } from './env';
 
 export const OAUTH_TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange';
@@ -17,6 +17,7 @@ export function stsAuthorizationServerMetadata(config: StsConfig) {
     issuer: config.issuer,
     jwks_uri: `${config.issuer}${JWKS_PATH}`,
     token_endpoint: `${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`,
+    response_types_supported: [],
     grant_types_supported: [OAUTH_TOKEN_EXCHANGE_GRANT_TYPE],
     token_endpoint_auth_methods_supported: ['none'],
   };
@@ -50,7 +51,7 @@ export function stsStepUpChallenge(config: StsConfig): string {
   return [
     'Bearer error="insufficient_user_authentication"',
     'error_description="approver passkey step-up required"',
-    'acr_values="aal2"',
+    `acr_values="${UTS_ACR_AAL2}"`,
     `max_age="${APPROVER_STEP_UP_MAX_AGE_SECONDS}"`,
     `resource_metadata="${stsResourceMetadataUrl(config)}"`,
   ].join(', ');

@@ -173,7 +173,10 @@ function reviewCheckoutOptions(
   };
 }
 
-function probeOptions(options: GitReviewRefOptions, maxOutputBytes: number): ProcessOptions {
+function probeOptions(
+  options: Pick<GitReviewRefOptions, 'workspacePath' | 'signal'>,
+  maxOutputBytes: number
+): ProcessOptions {
   return {
     cwd: options.workspacePath,
     timeoutMs: REVIEW_METADATA_PROBE_TIMEOUT_MS,
@@ -294,8 +297,8 @@ function missingReviewRefError(
  * must equal the supplied SHA, so a ref name that Git interprets from a
  * mismatched-width hex string cannot select another commit.
  */
-async function verifiedLocalReviewCommit(
-  options: GitReviewRefOptions,
+export async function verifiedLocalReviewCommit(
+  options: Pick<GitReviewRefOptions, 'workspacePath' | 'signal' | 'runGit'>,
   expectedHeadSha: string
 ): Promise<string | undefined> {
   if (!FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)) return undefined;
@@ -360,8 +363,9 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
   if (narrow && reviewBaseBranch) {
     // Even with --no-tags, clone --branch accepts a same-named tag if the
     // branch disappeared. Never treat that tag as the tracking branch.
+    const baseRef = `refs/remotes/origin/${reviewBaseBranch}`;
     const base = await options.runGit(
-      ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${reviewBaseBranch}`],
+      ['show-ref', '--verify', '--quiet', baseRef],
       probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
     );
     if (base.exitCode === 1) {
@@ -370,6 +374,15 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
         throw gitOperationError(expanded, 'checkout', redact, options.route);
     } else if (base.exitCode !== 0) {
       throw gitOperationError(base, 'checkout', redact, options.route);
+    } else {
+      // --single-branch --branch leaves origin/HEAD unset. Changes snapshots
+      // and session.diff use this local alias for synthetic refs. Point it at
+      // the only tracked branch, without fetching the remote default as well.
+      const linked = await options.runGit(
+        ['symbolic-ref', 'refs/remotes/origin/HEAD', baseRef],
+        probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
+      );
+      if (linked.exitCode !== 0) throw gitOperationError(linked, 'checkout', redact, options.route);
     }
   }
   const fetchResult = await options.runGit(

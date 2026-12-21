@@ -321,6 +321,69 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
   }
 });
 
+it('expands an isolated blobless review without downloading unrelated or historical blobs', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-expand-'));
+  try {
+    const fixture = await createFetchFixture(root, 2, false, true);
+    const { source, checkout, env } = fixture;
+    const seed = (...args: string[]) => gitOutput(source, args, env);
+    await seed('checkout', '-b', 'review');
+    const historical = await seed('rev-parse', 'HEAD:file-0.txt');
+    await seed('rm', 'file-0.txt');
+    const expectedHeadSha = await advanceFetchFixture(fixture);
+    await seed('checkout', '-b', 'unrelated', 'main');
+    await fs.writeFile(path.join(source, 'unrelated.txt'), 'unrelated content');
+    await seed('add', '.');
+    await seed(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.com',
+      'commit',
+      '-m',
+      'unrelated'
+    );
+    const unrelated = await seed('rev-parse', 'HEAD:unrelated.txt');
+    const checkMissingBlobs = async (cwd: string) => {
+      for (const oid of [unrelated, historical]) {
+        const check = await git(['--no-lazy-fetch', 'cat-file', '-e', oid], {
+          cwd,
+          env,
+          inheritEnv: false,
+        });
+        expect(check.exitCode).not.toBe(0);
+      }
+    };
+    const localCalls: string[][] = [];
+    let checkedScratch = false;
+    const input = isolatedFetchInput(
+      fixture,
+      async (args, options, result) => {
+        if (!args.includes('fetch') || result.exitCode !== 0 || !options.cwd) return;
+        await checkMissingBlobs(options.cwd);
+        checkedScratch = true;
+      },
+      localCalls
+    );
+    const expanded = await fetchIsolatedWorkspace(
+      { ...input, expectedHeadSha },
+      REVIEW_ALL_HEADS_REFSPEC
+    );
+    expect(expanded.exitCode).toBe(0);
+    expect(checkedScratch).toBe(true);
+    await checkMissingBlobs(checkout);
+    // Workload Git cannot redeem the wrapper credential. The verified tree
+    // must be complete even if the origin is no longer accessible.
+    await fs.rename(source, path.join(root, 'offline'));
+    await gitOutput(checkout, ['--no-lazy-fetch', 'checkout', '--detach', expectedHeadSha], env);
+    expect(await fs.readFile(path.join(checkout, 'remote.txt'), 'utf8')).toBe('remote\n');
+    expect(await gitOutput(checkout, ['remote'], env)).toBe('origin');
+    expect(localCalls.flat().join(' ')).not.toContain(input.remoteUrl);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('handles targeted fetches, pruning, and annotated tags', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-refs-'));
   try {

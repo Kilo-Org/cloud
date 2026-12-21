@@ -665,6 +665,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const sessionHome = options.env?.SESSION_HOME;
     const isolated = {
       remoteUrl: credentialFreeGitUrl(repo.url),
+      expectedHeadSha: root.spec.expectedHeadSha,
       remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
       remoteEnv: {
         ...cloneEnv,

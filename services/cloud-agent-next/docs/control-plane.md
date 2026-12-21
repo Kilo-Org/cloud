@@ -1370,8 +1370,12 @@ Fresh, single-repository GitHub and GitLab code reviews with a matching provider
 valid target branch clone the target tip without tags, restore its full history with a blobless
 unshallow, then fetch the provider ref. A missing target can use a remaining clone attempt for
 the default branch.
+The narrow review clone sets its local `origin/HEAD` comparison alias to the verified target
+branch so Changes snapshots and `session.diff` can resolve their base without an extra fetch.
 If a GitHub pull ref disappears, a narrow clone can recover the advertised branch heads
 before repeating local verification of the recorded commit. It never fetches an arbitrary SHA.
+For an isolated blobless retry the wrapper transfers filtered history and the verified commit's
+tree separately, so the workload can check out the files without acquiring remote credentials.
 Review diagnostics report clone scope and elapsed clone, review-ref fetch and checkout times;
 timeouts identify the active phase and whether the command or shared budget expired.
 

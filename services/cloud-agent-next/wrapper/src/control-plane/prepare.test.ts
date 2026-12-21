@@ -43,6 +43,7 @@ import {
 import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
 import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
+import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
 
 const NOW = 1_800_000_000_000;
 import {
@@ -1836,9 +1837,16 @@ describe('createPreparationManager', () => {
           expect(local('merge-base', 'origin/stack/parent', 'HEAD')).toBe(mergeBase);
           expect(local('diff', '--name-only', 'origin/stack/parent...HEAD')).toBe('review.txt');
           expect(local('config', '--get', 'remote.origin.partialclonefilter')).toBe('blob:none');
-          expect(local('for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/tags')).toBe(
-            'refs/remotes/origin/stack/parent'
-          );
+          const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+          expect(snapshot.summary.comparison).toMatchObject({
+            baseRef: 'refs/remotes/origin/stack/parent',
+            mergeBase,
+            head,
+          });
+          expect(snapshot.summary.files.map(file => file.path)).toEqual(['review.txt']);
+          expect(
+            local('for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/tags').split('\n')
+          ).toEqual(['refs/remotes/origin/HEAD', 'refs/remotes/origin/stack/parent']);
           expect(
             execFileSync('git', ['--no-lazy-fetch', 'cat-file', '--batch-check'], {
               cwd: directory,

@@ -1,10 +1,12 @@
 /**
- * Canonical preparation step contract shared by the control plane, the SDK,
- * and the web and mobile clients.
+ * Canonical preparation step contract shared by the SDK and the web and mobile
+ * clients.
  *
  * `PREPARING_STEPS` values and order are wire-compatible with the preparation
  * progress events persisted by the control plane; treat additions as additive
- * and never reorder existing entries.
+ * and never reorder existing entries. The service's wrapper-shared protocol
+ * keeps an identical copy because the isolated wrapper bundle cannot resolve a
+ * workspace package; its parity test holds the two equal.
  */
 export const PREPARING_STEPS = [
   'disk_check',

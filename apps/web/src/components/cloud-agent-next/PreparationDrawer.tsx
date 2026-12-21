@@ -10,11 +10,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
-import { PREPARATION_STEP_KEYS } from '@kilocode/cloud-agent-sdk';
-import type {
-  PreparationAttempt,
-  PreparationStepSnapshot,
-  PreparationStepStatus,
+import {
+  PREPARATION_STEP_KEYS,
+  type PreparationAttempt,
+  type PreparationStepSnapshot,
+  type PreparationStepStatus,
 } from '@kilocode/cloud-agent-sdk';
 import { StatusSpinner } from '@/components/shared/StatusSpinner';
 import { cn } from '@/lib/utils';

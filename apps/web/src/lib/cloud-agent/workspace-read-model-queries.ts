@@ -1056,7 +1056,7 @@ async function loadManifestWorkspaces(
 }
 
 function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
-  return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
+  return db;
 }
 
 export async function readWorkspaceRegistry(
@@ -1431,18 +1431,6 @@ async function manifestStackDirectory(
       (urls === null || (row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl))))
   );
   if (candidates.length === 0) return [];
-  const queriedWorktreeIds = new Set(pullRequestRows.map(row => row.worktreeId));
-  const unqueriedCandidates = candidates.filter(row => !queriedWorktreeIds.has(row.worktreeId));
-  if (unqueriedCandidates.length > 0) {
-    const extraPrs = await readWorkspacePullRequests(
-      scopeDb(),
-      scope,
-      workspacePullRequestPairs(unqueriedCandidates)
-    );
-    for (const [key, pr] of extraPrs) {
-      if (!prs.has(key)) prs.set(key, pr);
-    }
-  }
   const loaded = await resolveManifestWorkspaces(scope, context, candidates, prs);
   return loaded.flatMap(item => {
     if (!included.has(item.row.worktreeId)) return [];

@@ -55,12 +55,47 @@ const TEXT_ENCODER = new TextEncoder();
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
 
+const CAPABILITY_CONFIG_CACHE_MAX = 8;
+const CAPABILITY_CONFIG_CACHE_TTL_MS = DO_CAPABILITY_BUCKET_MS;
+const MINTED_CAPABILITY_CACHE_MAX = 128;
+
 type CapabilityConfig =
   | { kind: 'unconfigured' }
   | { kind: 'malformed' }
   | { kind: 'configured'; current: string | null; secrets: string[] };
 
+const capabilityConfigCache = new Map<string, { config: CapabilityConfig; expiresAt: number }>();
+const mintedCapabilityCache = new Map<string, { token: Promise<string>; expiresAt: number }>();
+
+/** Clears the parsed key-config and minted capability caches (for tests and key changes). */
+export function clearDoCapabilityCache(): void {
+  capabilityConfigCache.clear();
+  mintedCapabilityCache.clear();
+}
+
 function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const cacheKey = JSON.stringify([
+    env.STS_ENVIRONMENT,
+    env.STS_ISSUER,
+    env.STS_DO_CAPABILITY_KEY,
+    env.STS_DO_CAPABILITY_KEY_PREVIOUS,
+  ]);
+  const now = Date.now();
+  const cached = capabilityConfigCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) return cached.config;
+    capabilityConfigCache.delete(cacheKey);
+  }
+  const config = parseCapabilityConfig(env);
+  if (capabilityConfigCache.size >= CAPABILITY_CONFIG_CACHE_MAX) {
+    const oldest = capabilityConfigCache.keys().next().value;
+    if (oldest !== undefined) capabilityConfigCache.delete(oldest);
+  }
+  capabilityConfigCache.set(cacheKey, { config, expiresAt: now + CAPABILITY_CONFIG_CACHE_TTL_MS });
+  return config;
+}
+
+function parseCapabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
   const secrets: string[] = [];
   let current: string | null = null;
   for (const [index, raw] of [
@@ -151,11 +186,32 @@ async function mint(
     throw new Error('sts do capability key is missing or malformed');
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
+  const current = config.current;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  const tag = bytesToBase64url(
-    await capabilityMac(version, config.current, doClass, method, objectName, bucket)
-  );
-  return version === 'v2' ? `v2.${tag}` : tag;
+  const cacheKey = `${version}\n${current}\n${doClass}\n${method}\n${objectName}\n${bucket}`;
+  const cached = mintedCapabilityCache.get(cacheKey);
+  if (cached !== undefined && cached.expiresAt > nowMs) return cached.token;
+  if (cached !== undefined) mintedCapabilityCache.delete(cacheKey);
+  for (const [key, entry] of mintedCapabilityCache) {
+    if (entry.expiresAt <= nowMs) mintedCapabilityCache.delete(key);
+  }
+  const token = (async () => {
+    const tag = bytesToBase64url(
+      await capabilityMac(version, current, doClass, method, objectName, bucket)
+    );
+    return version === 'v2' ? `v2.${tag}` : tag;
+  })();
+  if (mintedCapabilityCache.size >= MINTED_CAPABILITY_CACHE_MAX) {
+    const oldest = mintedCapabilityCache.keys().next().value;
+    if (oldest !== undefined) mintedCapabilityCache.delete(oldest);
+  }
+  mintedCapabilityCache.set(cacheKey, { token, expiresAt: (bucket + 1) * DO_CAPABILITY_BUCKET_MS });
+  try {
+    return await token;
+  } catch (error) {
+    mintedCapabilityCache.delete(cacheKey);
+    throw error;
+  }
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */

@@ -405,6 +405,7 @@ describe('OIDC authorization code flow', () => {
       amr: ['mfa', 'pop', 'user'],
       acr: UTS_ACR_AAL2,
       nonce: 'n1',
+      sid: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       at_hash: Buffer.from(digest.subarray(0, 32)).toString('base64url'),
       email: EMAIL,
       email_verified: true,

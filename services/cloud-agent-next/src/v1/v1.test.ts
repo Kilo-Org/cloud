@@ -17,6 +17,10 @@ import {
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
 import { createSandboxSchema, sandboxProviderSchema, sandboxSizeSchema } from './schemas.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
 import { authenticateV1 } from './auth.js';
 import { registerV1Routes } from './routes.js';
 import { createPatString } from '@kilocode/verify';
@@ -184,6 +188,22 @@ describe('the /v1 repository path contract', () => {
         ],
       }).repositories
     ).toEqual([{ platform: 'gitlab', fullName: 'group/subgroup/project', branch: 'release' }]);
+  });
+
+  it('accepts idle timeouts only within the canonical bounded contract', () => {
+    expect(SANDBOX_IDLE_TIMEOUT_MIN_SECONDS).toBe(60);
+    expect(SANDBOX_IDLE_TIMEOUT_MAX_SECONDS).toBe(1800);
+    for (const value of [SANDBOX_IDLE_TIMEOUT_MIN_SECONDS, SANDBOX_IDLE_TIMEOUT_MAX_SECONDS]) {
+      expect(createSandboxSchema.parse({ idleTimeoutSeconds: value }).idleTimeoutSeconds).toBe(
+        value
+      );
+    }
+    for (const value of [
+      SANDBOX_IDLE_TIMEOUT_MIN_SECONDS - 1,
+      SANDBOX_IDLE_TIMEOUT_MAX_SECONDS + 1,
+    ]) {
+      expect(() => createSandboxSchema.parse({ idleTimeoutSeconds: value })).toThrow();
+    }
   });
 
   it('refuses an empty path segment, a dot segment or a leading slash', () => {

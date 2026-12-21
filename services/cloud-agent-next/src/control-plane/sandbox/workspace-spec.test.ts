@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { workspaceSpecPayloadSchema } from './workspace-spec.js';
+import {
+  WORKSPACE_IDLE_TIMEOUT_MAX_MS,
+  WORKSPACE_IDLE_TIMEOUT_MIN_MS,
+  hasWorkspaceLayers,
+  workspaceEnvironmentId,
+  workspaceIdleTimeoutMs,
+  workspaceSpecPayloadSchema,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 
 function spec(payerId: string) {
   return {
@@ -22,5 +30,74 @@ describe('workspaceSpecPayloadSchema payer', () => {
 
   it.each([[''], ['a'.repeat(257)]])('rejects invalid payer identifier %#', id => {
     expect(workspaceSpecPayloadSchema.safeParse(spec(id)).success).toBe(false);
+  });
+});
+
+describe('workspace environment identity', () => {
+  const pinnedId = '11111111-1111-4111-8111-111111111111';
+  const staleMirrorId = '22222222-2222-4222-8222-222222222222';
+  const pinned = {
+    environmentId: pinnedId,
+    owner: { type: 'user' as const, id: 'usr_owner' },
+    configurationRevision: 1,
+    repository: { platform: 'github' as const, repoFullName: 'acme/repo' },
+  };
+
+  it('prefers the pinned environment reference over a stale mirrored identifier', () => {
+    const parsed = workspaceSpecPayloadSchema.parse({
+      ...spec('usr_owner'),
+      environment: pinned,
+      environmentId: staleMirrorId,
+    });
+    expect(workspaceEnvironmentId(parsed)).toBe(pinnedId);
+    expect(hasWorkspaceLayers(parsed)).toBe(true);
+  });
+
+  it('falls back to the legacy mirrored identifier for rows without a pinned reference', () => {
+    const parsed = workspaceSpecPayloadSchema.parse({
+      ...spec('usr_owner'),
+      environmentId: staleMirrorId,
+    });
+    expect(workspaceEnvironmentId(parsed)).toBe(staleMirrorId);
+    expect(hasWorkspaceLayers(parsed)).toBe(true);
+  });
+});
+
+describe('workspace idle timeout accessor', () => {
+  const parsed = workspaceSpecPayloadSchema.parse(spec('usr_owner'));
+  const record = (idleTimeoutMs: number | null, specIdleTimeoutMs: number | null) =>
+    ({
+      idleTimeoutMs,
+      spec: { ...parsed, idleTimeoutMs: specIdleTimeoutMs },
+    }) as WorkspaceSpecRecord;
+
+  it('prefers the table column over a stale spec copy', () => {
+    expect(workspaceIdleTimeoutMs(record(WORKSPACE_IDLE_TIMEOUT_MAX_MS, 60_000))).toBe(
+      WORKSPACE_IDLE_TIMEOUT_MAX_MS
+    );
+  });
+
+  it('falls back to the spec copy for a legacy row with a null column', () => {
+    expect(workspaceIdleTimeoutMs(record(null, 600_000))).toBe(600_000);
+    expect(workspaceIdleTimeoutMs(null)).toBeNull();
+  });
+
+  it('validates the payload against the same canonical timeout bounds', () => {
+    expect(WORKSPACE_IDLE_TIMEOUT_MIN_MS).toBe(60_000);
+    expect(WORKSPACE_IDLE_TIMEOUT_MAX_MS).toBe(1_800_000);
+    expect(
+      workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 59_999 }).success
+    ).toBe(false);
+    expect(
+      workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 60_000 }).success
+    ).toBe(true);
+    expect(
+      workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 1_800_000 })
+        .success
+    ).toBe(true);
+    expect(
+      workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 1_800_001 })
+        .success
+    ).toBe(false);
   });
 });

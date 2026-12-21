@@ -5,12 +5,18 @@ import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
-import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import {
   isolatedReadOnlyRepositorySchema,
   isolatedRepositoryPolicy,
 } from '../../shared/isolated-repository.js';
+import {
+  WORKSPACE_IDLE_TIMEOUT_MAX_MS,
+  WORKSPACE_IDLE_TIMEOUT_MIN_MS,
+} from '../../shared/sandbox-idle-timeout.js';
+import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
+
+export { WORKSPACE_IDLE_TIMEOUT_MAX_MS, WORKSPACE_IDLE_TIMEOUT_MIN_MS };
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
 
@@ -28,8 +34,20 @@ export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
 
-export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = 60_000;
-export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = 1_800_000;
+/**
+ * The workspace environment identifier. The pinned environment reference is
+ * authoritative; the legacy mirrored field is only a fallback for older rows.
+ */
+type WorkspaceEnvironmentIdentity = {
+  environment?: { environmentId: string } | null;
+  environmentId?: string | null;
+};
+
+export function workspaceEnvironmentId(
+  spec: WorkspaceEnvironmentIdentity | null | undefined
+): string | null {
+  return spec?.environment?.environmentId ?? spec?.environmentId ?? null;
+}
 
 const workspaceOwnerSchema = z
   .object({
@@ -108,8 +126,7 @@ export const workspaceSpecPayloadSchema = z
       spec.repositoryAuthority !== undefined &&
       spec.provider === 'kilo-managed' &&
       spec.mode === 'repository' &&
-      spec.environment === null &&
-      spec.environmentId === null &&
+      workspaceEnvironmentId(spec) === null &&
       spec.profileId === null &&
       spec.environmentSetupCommandCount === 0 &&
       spec.owner.orgId !== null &&
@@ -131,9 +148,9 @@ export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
  * therefore cannot prepare a fresh disk from the persisted preparation alone.
  */
 export function hasWorkspaceLayers(
-  spec: Pick<WorkspaceSpecPayload, 'environmentId' | 'profileId'>
+  spec: Pick<WorkspaceSpecPayload, 'environment' | 'environmentId' | 'profileId'>
 ): boolean {
-  return spec.environmentId !== null || spec.profileId !== null;
+  return workspaceEnvironmentId(spec) !== null || spec.profileId !== null;
 }
 
 export type WorkspaceSpecRecord = {

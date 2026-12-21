@@ -9,7 +9,10 @@ import {
 import { readStsToken, type HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { stsBrokerProof } from '../secrets.js';
 import type { Env } from '../types.js';
-import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import {
+  workspaceEnvironmentId,
+  type WorkspaceSpecPayload,
+} from '../control-plane/sandbox/workspace-spec.js';
 import { authenticationUnavailable, forbidden, notFound, unauthorized } from './errors.js';
 import type { V1Auth } from './auth.js';
 import type { CreateSandboxInput } from './workspaces.js';
@@ -90,8 +93,7 @@ export function matchesFactorySandbox(
     spec.owner.orgId !== null &&
     spec.payer.type === 'org' &&
     spec.payer.id === spec.owner.orgId &&
-    spec.environment === null &&
-    spec.environmentId === null &&
+    workspaceEnvironmentId(spec) === null &&
     spec.profileId === null &&
     spec.repositories.length === 1 &&
     spec.repositories[0]?.fullName.toLowerCase() === grant.repository

@@ -19,6 +19,8 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import {
   hasWorkspaceLayers,
+  workspaceEnvironmentId,
+  workspaceIdleTimeoutMs,
   type IsolatedRepositoryAuthority,
   type WorkspaceSpecPayload,
 } from '../control-plane/sandbox/workspace-spec.js';
@@ -103,8 +105,9 @@ function publicTimestamp(value: string | null): string | null {
 
 /** Projects the persisted specification and passive runtime status. */
 export function sandboxInfo(row: V1WorkspaceRow, runtime: V1WorkspaceSummary | null): SandboxInfo {
-  const spec = runtime?.workspace?.spec;
-  const idleTimeoutMs = spec?.idleTimeoutMs ?? null;
+  const workspace = runtime?.workspace ?? null;
+  const spec = workspace?.spec;
+  const idleTimeoutMs = workspaceIdleTimeoutMs(workspace);
   const deletionState = deletionStateOf(row);
   return {
     id: publicSandboxId(row.worktreeId),
@@ -121,7 +124,7 @@ export function sandboxInfo(row: V1WorkspaceRow, runtime: V1WorkspaceSummary | n
     ...(spec?.repositoryPolicy === undefined ? {} : { repositoryPolicy: spec.repositoryPolicy }),
     repositories: repositoriesFromRuntime(runtime, row.gitUrl),
     label: spec?.label ?? null,
-    environmentId: spec?.environmentId ?? null,
+    environmentId: workspaceEnvironmentId(spec),
     profileId: spec?.profileId ?? null,
     idleTimeoutSeconds: idleTimeoutMs === null ? null : idleTimeoutMs / 1000,
     createdAt: publicTimestamp(row.createdAt),
@@ -423,7 +426,7 @@ function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLay
   const matches =
     spec.mode === layers.mode &&
     spec.directory === layers.directory &&
-    spec.environmentId === (layers.environment?.environmentId ?? null) &&
+    workspaceEnvironmentId(spec) === (layers.environment?.environmentId ?? null) &&
     spec.profileId === layers.profileId &&
     spec.environmentSetupCommandCount === layers.environmentSetupCommandCount &&
     JSON.stringify(spec.environment) === JSON.stringify(layers.environment) &&
@@ -478,7 +481,9 @@ export function workspaceSpecFor(input: {
         }),
     environment: layers.environment,
     environmentSetupCommandCount: layers.environmentSetupCommandCount,
-    environmentId: layers.environment?.environmentId ?? null,
+    // The pinned environment reference is canonical; the legacy mirrored
+    // environmentId field is kept in the schema only to read older rows.
+    environmentId: null,
     profileId: layers.profileId,
     label: input.label,
     idleTimeoutMs: input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
@@ -638,6 +643,7 @@ export async function createSandbox(
 
   if (!alreadyPreparing) {
     if (layers === null) {
+      const adoptedEnvironmentId = workspaceEnvironmentId(spec);
       layers = await withTimeout(
         resolveSandboxLayers(sandboxLayerDeps(env, auth, spec.repositoryAuthority), {
           worktreeId,
@@ -646,7 +652,7 @@ export async function createSandbox(
             allocation: sandboxAllocationSchema.parse(spec.allocation),
             binding: SandboxProviderBindingSchema.parse(spec.providerBinding),
           },
-          ...(spec.environmentId === null ? {} : { environmentId: spec.environmentId }),
+          ...(adoptedEnvironmentId === null ? {} : { environmentId: adoptedEnvironmentId }),
           ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
           repositories: spec.repositories.map(repository => ({
             platform: adoptedRepositoryPlatform(spec, repository, prior?.gitUrl ?? null),
@@ -1123,6 +1129,7 @@ async function rebuiltWake(
   pinnedSpec: WorkspaceSpecPayload
 ): Promise<Awaited<ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']>>> {
   const worktreeId = WorktreeIdSchema.parse(handle.row.worktreeId);
+  const environmentId = workspaceEnvironmentId(pinnedSpec);
   const layers = await withTimeout(
     resolveSandboxLayers(sandboxLayerDeps(env, auth), {
       worktreeId,
@@ -1131,7 +1138,7 @@ async function rebuiltWake(
         allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
         binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
       },
-      ...(pinnedSpec.environmentId == null ? {} : { environmentId: pinnedSpec.environmentId }),
+      ...(environmentId === null ? {} : { environmentId }),
       ...(pinnedSpec.profileId == null ? {} : { profileId: pinnedSpec.profileId }),
       repositories: pinnedSpec.repositories.map(repository => ({
         platform: adoptedRepositoryPlatform(pinnedSpec, repository, handle.row.gitUrl),

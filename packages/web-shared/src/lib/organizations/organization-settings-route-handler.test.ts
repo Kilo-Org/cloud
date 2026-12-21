@@ -51,10 +51,11 @@ import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { NextRequest, NextResponse } from 'next/server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { handleOrganizationCatalogRequest as HandleOrganizationCatalogRequest } from './organization-settings-route-handler';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 
-let handleOrganizationCatalogRequest!: typeof import('./organization-settings-route-handler').handleOrganizationCatalogRequest;
+let handleOrganizationCatalogRequest!: typeof HandleOrganizationCatalogRequest;
 let mockContext: Pick<TRPCContext, 'authViaToken' | 'userBearerFamily' | 'headersList'> = {};
 const mockRefuseVerifiedLegacyGatewayOrganization =
   jest.fn<(organizationId: string | undefined) => Promise<unknown>>();

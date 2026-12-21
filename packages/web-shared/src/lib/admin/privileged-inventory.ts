@@ -884,6 +884,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
+    id: 'internal.abuse.bulkBlock',
+    file: 'apps/web/src/lib/abuse/bulkBlock.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
+    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+  },
+  {
     id: 'internal.botUsers.provisionCiBots',
     file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
     actionClass: 'sensitive_write',

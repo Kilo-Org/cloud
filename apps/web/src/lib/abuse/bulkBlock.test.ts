@@ -296,6 +296,52 @@ describe('bulkBlockUsers (integration)', () => {
     expect(usersById.get(otherAdminUser.id)?.blocked_by_kilo_user_id).toBe(otherAdmin.id);
   });
 
+  test('does not unblock admin or superadmin accounts in a block group', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const targetDate = '2026-01-15';
+    const reason = `test-admin-unblock-${Date.now()}-${Math.random()}`;
+    const platformAdmin = await insertTestUser({
+      is_admin: true,
+      blocked_reason: reason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      blocked_reason: reason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+    const regular = await insertTestUser({
+      blocked_reason: reason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const result = await unblockBulkBlockedUsers(reason, targetDate, admin.id);
+
+    expect(result).toEqual({ updatedCount: 1, unblockedUserIds: [regular.id] });
+    for (const privileged of [platformAdmin, superadmin]) {
+      const row = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, privileged.id),
+      });
+      expect(row).toMatchObject({
+        blocked_reason: reason,
+        blocked_by_kilo_user_id: admin.id,
+      });
+      expect(new Date(row!.blocked_at!).toISOString()).toBe(`${targetDate}T12:00:00.000Z`);
+    }
+    const regularRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, regular.id),
+    });
+    expect(regularRow).toMatchObject({
+      blocked_reason: null,
+      blocked_at: null,
+      blocked_by_kilo_user_id: null,
+    });
+  });
+
   test('never unblocks a retired internal bot regardless of account-copy mode', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const targetDate = '2026-12-12';

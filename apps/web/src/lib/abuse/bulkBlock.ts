@@ -169,6 +169,8 @@ export async function unblockBulkBlockedUsers(
           eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
           sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
+          eq(kilocode_users.is_admin, false),
+          eq(kilocode_users.is_super_admin, false),
           webAccountCopyEnabled()
             ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
             : undefined,

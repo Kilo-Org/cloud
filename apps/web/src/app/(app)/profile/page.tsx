@@ -4,7 +4,7 @@ import { Wrench } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import ProfileCreditsCounter from '@/components/profile/ProfileCreditsCounter';
 import ProfileExpiringCredits from '@/components/profile/ProfileExpiringCredits';
-import { getCustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
+import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
 import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
@@ -64,28 +64,34 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     requestHeaders,
   });
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
-  const sessionRef = await getCredentialCardReference(user.id, auth);
-  const sandboxAccess = await getSandboxCredentialAccess(user.id);
-  // D54: released clients still read the legacy profile key, and a user needs self-service reset
-  // to invalidate one that leaked. It stays available beside the UTS credential card.
-  const legacyKiloToken = await generateApiToken(user, undefined, {
-    expiresIn: TOKEN_EXPIRY.thirtyDays,
-  });
-  const customerInfo = await getCustomerInfo(user, params);
-
-  const oauthDisplayNames = await getOAuthDisplayNames(user.id);
-  const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
 
   const isDevelopment = process.env.NODE_ENV === 'development';
-  const isKiloPassUiEnabled =
-    isDevelopment || (await isFeatureFlagEnabled('kilo-pass-ui', user.id));
+  const [
+    sessionRef,
+    sandboxAccess,
+    legacyKiloToken,
+    paymentsSummary,
+    oauthDisplayNames,
+    isKiloPassUiEnabled,
+    orgs,
+    contributorChampionBadge,
+  ] = await Promise.all([
+    getCredentialCardReference(user.id, auth),
+    getSandboxCredentialAccess(user.id),
+    // D54: released clients still read the legacy profile key, and a user needs self-service reset
+    // to invalidate one that leaked. It stays available beside the UTS credential card.
+    generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+    summarizeUserPayments(user.id),
+    getOAuthDisplayNames(user.id),
+    isDevelopment ? Promise.resolve(true) : isFeatureFlagEnabled('kilo-pass-ui', user.id),
+    getUserOrganizationsWithSeats(user.id),
+    getContributorChampionProfileBadgeForUser({ userId: user.id }),
+  ]);
+  const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
+  const hasPaid = paymentsSummary.payments_count > 0;
+  const hasOrganizations = orgs.length > 0;
 
-  const orgs = customerInfo.hasOrganizations ? await getUserOrganizationsWithSeats(user.id) : [];
-  const contributorChampionBadge = await getContributorChampionProfileBadgeForUser({
-    userId: user.id,
-  });
-
-  const remainingCreditsText = customerInfo.hasOrganizations
+  const remainingCreditsText = hasOrganizations
     ? 'Remaining Personal Credits'
     : 'Remaining Credits';
   return (
@@ -126,8 +132,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         <div className="flex-3">
           <MessageErrorBoundary>
             <CreditPurchaseOptions
-              isFirstPurchase={!customerInfo.hasPaid}
-              showOrganizationWarning={customerInfo.hasOrganizations}
+              isFirstPurchase={!hasPaid}
+              showOrganizationWarning={hasOrganizations}
             />
           </MessageErrorBoundary>
         </div>
@@ -159,7 +165,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         />
       )}
 
-      <SurveyCredits {...customerInfo} />
+      <SurveyCredits user={user} hasPaid={hasPaid} />
 
       <RedeemPromoCode />
 

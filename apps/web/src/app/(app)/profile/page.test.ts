@@ -10,6 +10,19 @@ const mockAccountCredentialsCard = jest.fn(() => null);
 const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
 const mockGetSandboxCredentialAccess = jest.fn();
+const mockSummarizeUserPayments = jest.fn();
+const mockGetUserOrganizationsWithSeats = jest.fn();
+const mockGetOAuthDisplayNames = jest.fn();
+const mockGetContributorChampionProfileBadgeForUser = jest.fn();
+const mockCreditPurchaseOptions = jest.fn(() => null);
+const mockSurveyCredits = jest.fn(() => null);
+
+function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[] = []): unknown[] {
+  if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return out;
+  if (node.type === type) out.push(node.props);
+  React.Children.forEach(node.props.children, child => collectPropsByType(child, type, out));
+  return out;
+}
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -28,6 +41,9 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
 jest.mock('@kilocode/web-shared/lib/customerInfo', () => ({
   getCustomerInfo: mockGetCustomerInfo,
 }));
+jest.mock('@kilocode/web-shared/lib/creditTransactions', () => ({
+  summarizeUserPayments: mockSummarizeUserPayments,
+}));
 jest.mock('@/components/auth/getExtensionUrl', () => ({
   getExtensionUrl: jest.fn(() => ({ ideName: 'VS Code' })),
 }));
@@ -45,11 +61,11 @@ jest.mock('@/components/dev/DevConsumeCreditsButton', () => ({
   DevConsumeCreditsButton: () => null,
 }));
 jest.mock('@/components/dev/DevAddCreditsButton', () => ({ DevAddCreditsButton: () => null }));
-jest.mock('@/components/payment/CreditPurchaseOptions', () => () => null);
+jest.mock('@/components/payment/CreditPurchaseOptions', () => mockCreditPurchaseOptions);
 jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
   MessageErrorBoundary: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/SurveyCredits', () => ({ SurveyCredits: () => null }));
+jest.mock('@/components/SurveyCredits', () => ({ SurveyCredits: mockSurveyCredits }));
 jest.mock('@/components/profile/RedeemPromoCode', () => ({ RedeemPromoCode: () => null }));
 jest.mock('@/components/payment/AutoTopUpToggle', () => ({ AutoTopUpToggle: () => null }));
 jest.mock('@/components/support/SupportCard', () => ({
@@ -84,15 +100,15 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
-jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: jest.fn(() => new Map()) }));
+jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames }));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationsWithSeats: jest.fn(() => []),
+  getUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isFeatureFlagEnabled: jest.fn(() => false),
 }));
 jest.mock('@/lib/contributor-champions/service', () => ({
-  getContributorChampionProfileBadgeForUser: jest.fn(() => null),
+  getContributorChampionProfileBadgeForUser: mockGetContributorChampionProfileBadgeForUser,
 }));
 
 describe('ProfilePage', () => {
@@ -104,6 +120,13 @@ describe('ProfilePage', () => {
     jest.mocked(headers).mockResolvedValue(new Headers());
     jest.mocked(isFeatureFlagEnabled).mockResolvedValue(false);
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
+    mockSummarizeUserPayments.mockResolvedValue({
+      payments_count: 0,
+      payments_total_microdollars: 0,
+    });
+    mockGetUserOrganizationsWithSeats.mockResolvedValue([]);
+    mockGetOAuthDisplayNames.mockResolvedValue(new Map());
+    mockGetContributorChampionProfileBadgeForUser.mockResolvedValue(null);
     mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
       if (auth.user === null) throw new Error('NEXT_REDIRECT');
       return auth.user;
@@ -116,7 +139,6 @@ describe('ProfilePage', () => {
     mockCredentialIssuance.mockResolvedValue(auth);
     mockGetCredentialCardReference.mockResolvedValue(null);
     mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
     const { default: ProfilePage } = await import('./page');
 
     const page = await ProfilePage({
@@ -161,7 +183,6 @@ describe('ProfilePage', () => {
     mockCredentialIssuance.mockResolvedValue(auth);
     mockGetCredentialCardReference.mockResolvedValue(null);
     mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
     const { default: ProfilePage } = await import('./page');
 
     const page = await ProfilePage({
@@ -199,6 +220,16 @@ describe('ProfilePage', () => {
     expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in', { requestHeaders });
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
+    // No retained loader starts before the redirect: no signing or user-specific fan-out
+    // may run for an account that has not passed authorization.
+    expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
+    expect(mockGetSandboxCredentialAccess).not.toHaveBeenCalled();
+    expect(mockSummarizeUserPayments).not.toHaveBeenCalled();
+    expect(mockGetUserOrganizationsWithSeats).not.toHaveBeenCalled();
+    expect(mockGetOAuthDisplayNames).not.toHaveBeenCalled();
+    expect(mockGetContributorChampionProfileBadgeForUser).not.toHaveBeenCalled();
+    const { isFeatureFlagEnabled } = await import('@kilocode/web-shared/lib/posthog-feature-flags');
+    expect(isFeatureFlagEnabled).not.toHaveBeenCalled();
   });
 
   it('reads cookies and headers before async I/O when the request enters the after() phase', async () => {
@@ -224,7 +255,6 @@ describe('ProfilePage', () => {
     });
     mockGetCredentialCardReference.mockResolvedValue(null);
     mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
     const { default: ProfilePage } = await import('./page');
 
     await ProfilePage({
@@ -250,7 +280,6 @@ describe('ProfilePage', () => {
       mockCredentialIssuance.mockResolvedValue(auth);
       mockGetCredentialCardReference.mockResolvedValue(null);
       mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       const { default: ProfilePage } = await import('./page');
 
       const page = await ProfilePage({
@@ -308,7 +337,6 @@ describe('ProfilePage', () => {
         organizations: [{ id: 'org-1', name: 'Example organization' }],
       });
       mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-      mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       // Load the server page after its eager module mocks are installed.
       const { default: ProfilePage } = await import('./page');
       const page = await ProfilePage({
@@ -343,5 +371,157 @@ describe('ProfilePage', () => {
     } finally {
       environment.restore();
     }
+  });
+
+  it('renders from the payment summary and seats without Stripe when Stripe is unavailable', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockRejectedValue(new Error('Stripe is unavailable'));
+    mockSummarizeUserPayments.mockResolvedValue({
+      payments_count: 2,
+      payments_total_microdollars: 50_000_000,
+    });
+    mockGetUserOrganizationsWithSeats.mockResolvedValue([
+      { organizationId: 'org-1', organizationName: 'Example organization' },
+    ]);
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(mockGetCustomerInfo).not.toHaveBeenCalled();
+    expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
+    expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
+      { isFirstPurchase: false, showOrganizationWarning: true },
+    ]);
+    expect(collectPropsByType(page, mockSurveyCredits)).toEqual([{ user, hasPaid: true }]);
+    expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
+      {
+        sessionRef: 'render-session-reference',
+        canSignIn: true,
+        organizations: [{ id: 'org-1', name: 'Example organization' }],
+      },
+    ]);
+  });
+
+  it('starts payment, seat, OAuth and badge loads in overlap while sandbox access is pending', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: true, hasPaid: true, user });
+    mockSummarizeUserPayments.mockResolvedValue({
+      payments_count: 1,
+      payments_total_microdollars: 25_000_000,
+    });
+    mockGetUserOrganizationsWithSeats.mockResolvedValue([
+      { organizationId: 'org-1', organizationName: 'Example organization' },
+    ]);
+    mockGetOAuthDisplayNames.mockResolvedValue(new Map([['github', 'octocat']]));
+    mockGetContributorChampionProfileBadgeForUser.mockResolvedValue({ tier: 'champion' });
+    const sandboxAccess = Promise.withResolvers<{ personal: boolean; organizations: never[] }>();
+    mockGetSandboxCredentialAccess.mockReturnValue(sandboxAccess.promise);
+    const { default: ProfilePage } = await import('./page');
+
+    const pagePromise = ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    try {
+      for (let i = 0; i < 100; i += 1) await Promise.resolve();
+      expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
+      expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
+      expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith(user.id);
+      expect(mockGetOAuthDisplayNames).toHaveBeenCalledWith(user.id);
+      expect(mockGetContributorChampionProfileBadgeForUser).toHaveBeenCalledWith({
+        userId: user.id,
+      });
+    } finally {
+      sandboxAccess.resolve({ personal: false, organizations: [] });
+    }
+    const page = await pagePromise;
+
+    expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
+      { isFirstPurchase: false, showOrganizationWarning: true },
+    ]);
+    expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
+      {
+        sessionRef: null,
+        canSignIn: true,
+        organizations: [{ id: 'org-1', name: 'Example organization' }],
+      },
+    ]);
+  });
+
+  it('renders personal credits and no device organizations for an unpaid user without memberships', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+    const texts: string[] = [];
+    function collectTexts(node: React.ReactNode) {
+      if (typeof node === 'string') texts.push(node);
+      if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
+      React.Children.forEach(node.props.children, collectTexts);
+    }
+    collectTexts(page);
+
+    expect(texts).toContain('Remaining Credits');
+    expect(texts).not.toContain('Remaining Personal Credits');
+    expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
+      { isFirstPurchase: true, showOrganizationWarning: false },
+    ]);
+    expect(collectPropsByType(page, mockSurveyCredits)).toEqual([{ user, hasPaid: false }]);
+    expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
+      { sessionRef: null, canSignIn: true, organizations: [] },
+    ]);
+  });
+
+  it('keeps inherited-only sandbox access off the organization warning and device organizations', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockGetSandboxCredentialAccess.mockResolvedValue({
+      personal: false,
+      organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],
+    });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(collectPropsByType(page, mockAccountCredentialsCard)).toEqual([
+      {
+        sessionRef: null,
+        canSignIn: true,
+        sandboxAccess: {
+          personal: false,
+          organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],
+        },
+      },
+    ]);
+    expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
+      { isFirstPurchase: true, showOrganizationWarning: false },
+    ]);
+    expect(collectPropsByType(page, mockSignedInDevicesCard)).toEqual([
+      { sessionRef: null, canSignIn: true, organizations: [] },
+    ]);
   });
 });

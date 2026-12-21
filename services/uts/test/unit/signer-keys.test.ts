@@ -561,3 +561,58 @@ describe('readThroughIsolateShard', () => {
     if (failed < KEY_SET_ACTIVE_SHARD_COUNT) expect(moved).toBe(failed ^ 1);
   });
 });
+
+describe('ML-DSA-87 (AKP) rollback-floor support', () => {
+  it('parses, imports, signs, and verifies ML-DSA-87 private/public JWKs and id_token_hint', async () => {
+    const { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, compactVerify } =
+      await import('jose');
+    const { tokenKid, UtsPublicJwkSchema, UTS_ID_TOKEN_JWT_TYPE } =
+      await import('@kilocode/uts-contracts');
+    const { PrivateJwkSchema, importSigningKey } = await import('../../src/keys/ed25519');
+    const { verifyIdTokenHint } = await import('../../src/oauth/id-token-hint');
+
+    const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const exported = await exportJWK(pair.privateKey);
+    const privateJwk = PrivateJwkSchema.parse(exported);
+    expect(privateJwk.kty).toBe('AKP');
+
+    const signingKey = await importSigningKey(privateJwk);
+    const thumbprint = await calculateJwkThumbprint({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: privateJwk.kty === 'AKP' ? privateJwk.pub : '',
+    });
+    const kid = tokenKid(0, thumbprint);
+    const publicJwk = UtsPublicJwkSchema.parse({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: privateJwk.kty === 'AKP' ? privateJwk.pub : '',
+      kid,
+      use: 'sig',
+    });
+
+    const issuer = 'https://uts.kiloapps.io';
+    const jwt = await new SignJWT({ iss: issuer, aud: 'kilo-web', sub: 'user-1' })
+      .setProtectedHeader({ alg: 'ML-DSA-87', typ: UTS_ID_TOKEN_JWT_TYPE, kid })
+      .sign(signingKey);
+    const verified = await compactVerify(jwt, pair.publicKey, { algorithms: ['ML-DSA-87'] });
+    expect(JSON.parse(new TextDecoder().decode(verified.payload))).toMatchObject({
+      iss: issuer,
+      aud: 'kilo-web',
+    });
+
+    const fakeConfig = { endpoints: { issuer } } as Parameters<typeof verifyIdTokenHint>[1];
+    const ok = await verifyIdTokenHint(jwt, fakeConfig, async () => ({
+      status: 'found',
+      key: publicJwk,
+    }));
+    expect(ok).toEqual({ status: 'valid', clientId: 'kilo-web' });
+
+    // Mismatched header alg vs stored key alg is rejected
+    const badAlg = await verifyIdTokenHint(jwt, fakeConfig, async () => ({
+      status: 'found',
+      key: { ...publicJwk, kty: 'OKP', crv: 'Ed25519', x: 'AAAA', alg: 'EdDSA' } as never,
+    }));
+    expect(badAlg).toEqual({ status: 'invalid' });
+  });
+});

@@ -12,9 +12,9 @@ import { SignJWT } from 'jose';
 export async function signFeedHead(
   signingKey: CryptoKey,
   kid: string,
-  payload: FeedHeadPayload
+  payload: FeedHeadPayload,
+  alg: 'ML-DSA-87' | 'EdDSA' = signingKey.algorithm.name === 'ML-DSA-87' ? 'ML-DSA-87' : 'EdDSA'
 ): Promise<string> {
-  const alg = signingKey.algorithm.name === 'ML-DSA-87' ? 'ML-DSA-87' : 'EdDSA';
   return await new SignJWT(payload)
     .setProtectedHeader({ alg, typ: FEED_HEAD_TYPE, kid })
     .sign(signingKey);

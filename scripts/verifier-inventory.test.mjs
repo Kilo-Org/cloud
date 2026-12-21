@@ -622,7 +622,10 @@ const EXCEPTIONS = {
     reason:
       'STS, the issuer: verifies an optional RFC 9449 DPoP proof header on POST /v1/token via @kilocode/verify to bind cnf.jkt on newly minted STS service tokens; not a phase 4 resource verifier',
     signals: { 'verify-library': 1 },
-    pins: ["import { verifyDpopProof } from '@kilocode/verify';", 'STS_TOKEN_HTTP_PATH'],
+    pins: [
+      "import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';",
+      'STS_TOKEN_HTTP_PATH',
+    ],
   },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:

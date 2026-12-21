@@ -28,24 +28,33 @@ export type DpopFailureReason =
   | 'dpop_replayed';
 
 /**
- * Single-use `jti` replay guard for DPoP proofs (RFC 9449 §11.1). Returns `true` when `jti` was
- * fresh and recorded, or `false` when it has already been seen inside its validity window.
+ * Single-use `jti` replay guard for DPoP proofs (RFC 9449 §11.1), scoped per `(jkt, jti)`.
+ * Returns `true` when `(jkt, jti)` was fresh and recorded, or `false` when already seen inside
+ * its validity window.
  */
-export type DpopReplayCheck = (jti: string, iat: number) => boolean | Promise<boolean>;
+export type DpopReplayCheck = (
+  jti: string,
+  iat: number,
+  jkt?: string
+) => boolean | Promise<boolean>;
 
 /**
- * Bounded per-isolate DPoP `jti` replay cache covering the ±`TOKEN_CLOCK_SKEW_SECONDS` proof
- * validity window. Evicts expired entries first, then oldest entries when at `maxEntries`.
+ * Bounded, best-effort per-isolate DPoP `(jkt, jti)` replay cache covering the
+ * ±`TOKEN_CLOCK_SKEW_SECONDS` proof validity window. Because Workers run multiple isolates,
+ * callers requiring deployment-wide single-use guarantees should pass a shared `dpopReplay` store
+ * or enforce RFC 9449 §8 server nonces.
  */
 export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
   const seen = new Map<string, number>();
-  return (jti: string, iat: number): boolean => {
+  return (jti: string, iat: number, jkt?: string): boolean => {
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const existing = seen.get(jti);
+    const entryKey = jkt !== undefined ? `${jkt}.${jti}` : jti;
+    const existing = seen.get(entryKey);
     if (existing !== undefined && existing > nowSeconds) return false;
     if (seen.size >= maxEntries) {
       for (const [key, exp] of seen) {
-        if (exp <= nowSeconds) seen.delete(key);
+        if (exp > nowSeconds) break;
+        seen.delete(key);
         if (seen.size < maxEntries) break;
       }
       if (seen.size >= maxEntries) {
@@ -54,7 +63,7 @@ export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
       }
     }
     const expiresAt = Math.max(nowSeconds, iat) + TOKEN_CLOCK_SKEW_SECONDS * 2;
-    seen.set(jti, expiresAt);
+    seen.set(entryKey, expiresAt);
     return true;
   };
 }
@@ -266,7 +275,7 @@ export async function verifyDpopProof(input: {
   const jkt = await computeJwkThumbprint(header.data.jwk);
   if (
     input.consumeJti !== undefined &&
-    !(await input.consumeJti(claims.data.jti, claims.data.iat))
+    !(await input.consumeJti(claims.data.jti, claims.data.iat, jkt))
   ) {
     return { ok: false, reason: 'dpop_replayed' };
   }
@@ -314,7 +323,10 @@ export async function verifyResourceDpopProof(input: {
   if (!constantTimeEqual(checked.ath, expectedAth)) {
     return { ok: false, reason: 'dpop_ath_mismatch' };
   }
-  if (input.consumeJti !== undefined && !(await input.consumeJti(checked.jti, checked.iat))) {
+  if (
+    input.consumeJti !== undefined &&
+    !(await input.consumeJti(checked.jti, checked.iat, checked.jkt))
+  ) {
     return { ok: false, reason: 'dpop_replayed' };
   }
   return { ok: true, jkt: checked.jkt, jti: checked.jti, iat: checked.iat };

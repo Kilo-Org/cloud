@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { cloudAgentSdkRuntime } from './runtime';
 import {
   buildMessageId,
+  MESSAGE_ID_PREFIX,
   MESSAGE_ID_RANDOM_LENGTH,
 } from '@kilocode/session-ingest-contracts/message-id';
 
@@ -12,5 +13,6 @@ export function generateMessageId(): string {
 
 /** A synthetic message identity derived from the native event that produced it. */
 export function messageIDFromEventID(id: unknown): string {
-  return z.string().startsWith('evt_').parse(id).replace(/^evt_/, 'msg_');
+  const eventId = z.string().startsWith('evt_').parse(id);
+  return `${MESSAGE_ID_PREFIX}${eventId.slice('evt_'.length)}`;
 }

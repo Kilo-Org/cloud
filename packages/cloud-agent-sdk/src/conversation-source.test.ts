@@ -7,10 +7,16 @@ import {
   hasUnresolvedKilo2Assets,
   isCompactionSummaryPart,
   kilo2AssetKey,
+  kilo2PartPosition,
   kilo2ToolFileId,
   readKilo2Messages,
 } from './kilo2-source-messages';
-import { kilo2MessageSchema, kilo2PartId } from '@kilocode/session-ingest-contracts';
+import {
+  kilo2MessageSchema,
+  kilo2PartFileId,
+  kilo2PartId,
+  kilo2SummaryPartId,
+} from '@kilocode/session-ingest-contracts';
 import { findLatestContextUsage } from './context-usage';
 
 const session = {
@@ -1392,5 +1398,30 @@ describe('absolute remote native attachments display without their file part', (
     });
     expect(hasIncompleteKilo2Assets(unmappedMediaTool)).toBe(true);
     expect(hasUnresolvedKilo2Assets(unmappedMediaTool)).toBe(true);
+  });
+});
+
+describe('native display part-id grammar', () => {
+  it.each([
+    ['msg_answer_000003', 3],
+    ['msg_answer_000003_summary', 3],
+    ['msg_answer_000003_file_2', 3],
+  ])('decodes %s to position %i', (partId, expected) => {
+    expect(kilo2PartPosition('msg_answer', partId)).toBe(expected);
+  });
+
+  it.each([
+    'msg_answer_00003',
+    'msg_answer_000003_other',
+    'msg_answer_000003_file_',
+    'msg_other_000003',
+  ])('rejects %s', partId => {
+    expect(kilo2PartPosition('msg_answer', partId)).toBeUndefined();
+  });
+
+  it('writes ids with the canonical six-digit position and suffixes', () => {
+    expect(kilo2PartId('msg_answer', 3)).toBe('msg_answer_000003');
+    expect(kilo2SummaryPartId('msg_answer')).toBe('msg_answer_000000_summary');
+    expect(kilo2PartFileId('msg_answer', 3, 2)).toBe('msg_answer_000003_file_2');
   });
 });

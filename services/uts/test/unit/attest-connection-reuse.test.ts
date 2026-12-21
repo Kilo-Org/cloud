@@ -90,7 +90,6 @@ type Handlers = {
     clientIp?: string | null
   ) => ClaimPlayResult | Promise<ClaimPlayResult>;
   settle?: (input: SettleInput) => SettleOutcome;
-  reservePlayDecode?: (accountId: string, clientIp?: string | null) => boolean | Promise<boolean>;
   appAttestKey?: (keyId: Uint8Array) => AppAttestKey | null;
   advanceAppAttestKey?: (input: { keyId: Uint8Array; signCount: number }) => boolean;
   registerAppAttestKey?: (input: {
@@ -127,11 +126,6 @@ function harness(handlers: Handlers): {
         settle: async input => {
           await probe(identityStore, 'settle');
           return handlers.settle === undefined ? unexpected('settle') : handlers.settle(input);
-        },
-        reservePlayDecode: async (accountId, clientIp) => {
-          await probe(identityStore, 'reserve');
-          if (handlers.reservePlayDecode === undefined) return unexpected('reservePlayDecode');
-          return await handlers.reservePlayDecode(accountId, clientIp);
         },
         exempt: async () => unexpected('exempt'),
         appAttestKey: async keyId => {

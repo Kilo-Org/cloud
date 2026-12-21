@@ -4,7 +4,7 @@ import {
   personalGrantSsoAllows,
   personalOriginalConnectionAllows,
 } from '../../src/grants/personal-sso';
-import type { OrgAuthority } from '../../src/sso-authority/ports';
+import { requiresSsoAuthority, type OrgAuthority } from '../../src/sso-authority/ports';
 
 /**
  * The personal-grant SSO decision every grant statement shares. The statement-level wiring
@@ -147,6 +147,19 @@ describe('personalGrantSsoAllows original connection', () => {
         meta
       )
     ).toBe(true);
+  });
+});
+
+describe('requiresSsoAuthority', () => {
+  it.each([
+    ['required', authority({ enforcement: 'required' }), true],
+    ['optional', authority({ enforcement: 'optional' }), false],
+    ['off', authority({ enforcement: 'off' }), false],
+    ['misconfigured', { kind: 'misconfigured', reason: 'organization_not_found' }, true],
+    ['unavailable', { kind: 'unavailable' }, false],
+    ['absent', { kind: 'absent' }, false],
+  ] as const)('treats %s as SSO-required=%s', (_kind, answer, expected) => {
+    expect(requiresSsoAuthority(answer as OrgAuthority)).toBe(expected);
   });
 });
 

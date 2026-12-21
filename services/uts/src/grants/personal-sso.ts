@@ -3,6 +3,7 @@ import type { OrgBinding } from '../sso-authority/prefetch';
 import {
   browserSessionProofMatches,
   proofMatches,
+  requiresSsoAuthority,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
   type AuthorityPorts,
@@ -123,16 +124,6 @@ export function personalSsoFromBrowser(
 type PersonalProof = { connection: string | null; organization: string | null };
 
 /**
- * Whether a domain answer requires SSO, in the same sense `requiredSsoOrganization`
- * (src/subjects/credential-authority.ts) reports: an `ok` answer whose policy requires it, or a
- * misconfigured one, which only a required policy the authority cannot apply produces.
- */
-function domainRequiresSso(domainSso: OrgAuthority): boolean {
-  if (domainSso.kind === 'misconfigured') return true;
-  return domainSso.kind === 'ok' && domainSso.enforcement === 'required';
-}
-
-/**
  * Only the original-connection half of the personal check: whether the WorkOS connection that
  * minted the personal grant is still live. This half runs on EVERY use of a personal grant.
  * `undefined` keeps `originalConnectionLive`'s own meaning under `observe` (a
@@ -206,7 +197,7 @@ export function personalGrantSsoDecision(
     );
     return { ok: true };
   }
-  if (!domainRequiresSso(domainSso)) return { ok: true };
+  if (!requiresSsoAuthority(domainSso)) return { ok: true };
   if (domainSso.kind === 'ok' && proofMatches(domainSso, proof)) return { ok: true };
   const orgId = domainSso.kind === 'ok' ? domainSso.appOrganizationId : undefined;
   console.warn(

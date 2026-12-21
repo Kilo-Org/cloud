@@ -62,11 +62,17 @@ function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffi
 /** One secret key a `bundle.delivered` event names, and whether it proved own-folder provenance. */
 export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
 
-/** The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string. */
+/**
+ * The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string: a
+ * prototype-safe object mapping each (already deduplicated) key to its `0 | 1`
+ * own-folder flag, so SQLite exposes the pair as the scalar `key`/`atom` columns.
+ */
 export function bundleDeliveredKeyValuesJson(
   rows: readonly BundleDeliveredKeyProjection[]
 ): string {
-  return JSON.stringify(rows.map(row => [row.key, row.ownFolder]));
+  const values = Object.create(null) as Record<string, 0 | 1>;
+  for (const row of rows) values[row.key] = row.ownFolder;
+  return JSON.stringify(values);
 }
 
 /**
@@ -492,10 +498,10 @@ export class AuditLog {
   }
 
   private insertDeliveredKeysJson(seq: number, valuesJson: string): void {
-    if (valuesJson === '[]') return;
+    if (valuesJson === '{}') return;
     this.storage.sql.exec(
       `INSERT OR IGNORE INTO bundle_delivered_key (seq, key, own_folder)
-       SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+       SELECT ?, key, atom FROM json_each(?)`,
       seq,
       valuesJson
     );

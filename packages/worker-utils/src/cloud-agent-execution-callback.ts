@@ -2,8 +2,8 @@ import { z } from 'zod';
 import {
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureStageSchema,
-} from './cloud-agent-failure.js';
-import { ClientErrorSchema } from './client-error.js';
+} from './cloud-agent-failure';
+import { ClientErrorSchema } from './client-error';
 
 export const CallbackTextTruncationSchema = z.looseObject({
   originalUtf8ByteLength: z.number().int().nonnegative(),

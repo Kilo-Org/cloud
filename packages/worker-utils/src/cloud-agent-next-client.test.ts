@@ -4,6 +4,7 @@ import {
   createCloudAgentNextFetchClient,
   CloudAgentNextBillingError,
   CloudAgentNextError,
+  ExecutionCallbackPayloadSchema,
   isCloudAgentNextBillingErrorBody,
 } from './cloud-agent-next-client.js';
 import type { CloudAgentPrepareSessionInput } from './cloud-agent-next-client.js';
@@ -447,6 +448,33 @@ describe('CloudAgentNextFetchClient getSessionHealth', () => {
     await expect(client.getSessionHealth({}, { cloudAgentSessionId: 'agent_123' })).rejects.toThrow(
       'Unexpected getSessionHealth response shape'
     );
+  });
+});
+
+describe('execution callback payload contract', () => {
+  it('parses the canonical payload and preserves unknown fields for forwarding', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'exec-1',
+      status: 'completed',
+      futureField: 'kept',
+    });
+
+    expect(parsed.status).toBe('completed');
+    expect(parsed.executionId).toBe('exec-1');
+    expect(parsed).toMatchObject({ futureField: 'kept' });
+  });
+
+  it('accepts a payload without the deprecated executionId or failure', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      status: 'failed',
+    });
+
+    expect(parsed.failure).toBeUndefined();
+    expect(parsed.messageId).toBeUndefined();
   });
 });
 

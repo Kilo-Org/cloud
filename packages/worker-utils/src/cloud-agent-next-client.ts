@@ -34,12 +34,12 @@ export {
   CallbackTextTruncationSchema,
   ExecutionCallbackPayloadSchema,
   ExecutionCallbackStatusSchema,
-} from './cloud-agent-execution-callback.js';
+} from './cloud-agent-execution-callback';
 export type {
   CallbackTextTruncation,
   ExecutionCallbackPayload,
   ExecutionCallbackStatus,
-} from './cloud-agent-execution-callback.js';
+} from './cloud-agent-execution-callback';
 
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({

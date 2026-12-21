@@ -164,11 +164,13 @@ const keysOf = async (response: Response) => UtsJwksSchema.parse(await response.
 /** The `x` of each key the response lists for `signer`. */
 async function xsOf(response: Response, signer: number): Promise<string[]> {
   const prefix = `uts-token-${String(signer).padStart(2, '0')}-`;
-  return (await keysOf(response)).filter(key => key.kid.startsWith(prefix)).map(key => key.x);
+  return (await keysOf(response))
+    .filter(key => key.kid.startsWith(prefix))
+    .map(key => (key.kty === 'OKP' ? key.x : key.pub));
 }
 
 const xs = (signer: number, generation: number) =>
-  signerEntry(signer, generation, T0).keys.map(key => key.x);
+  signerEntry(signer, generation, T0).keys.map(key => (key.kty === 'OKP' ? key.x : key.pub));
 
 /**
  * `Age` from the newest keys, the oldest keys' age beside it, and the cache limits. `max-age` is

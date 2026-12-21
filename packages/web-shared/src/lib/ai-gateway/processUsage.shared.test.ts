@@ -4,6 +4,7 @@ import {
   computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
+  processSseUsageStream,
   readResponseText,
   selectUsageCostFields,
   vercelUsageQuote,
@@ -263,6 +264,121 @@ describe('drainSseStream', () => {
       expect(captureException).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('processSseUsageStream', () => {
+  const state = {
+    messageId: null as string | null,
+    model: null as string | null,
+    responseContent: '',
+    reportedError: false,
+    inference_provider: null as string | null,
+    finish_reason: null as unknown,
+    hasUsage: false,
+  };
+  const streamContext = {
+    kiloUserId: 'user-id',
+    provider: 'openrouter' as const,
+    statusCode: 200,
+    requestStartedAt: undefined,
+  };
+
+  beforeEach(() => {
+    Object.assign(state, {
+      messageId: null,
+      model: null,
+      responseContent: '',
+      reportedError: false,
+      inference_provider: null,
+      finish_reason: null,
+      hasUsage: false,
+    });
+    jest.mocked(captureMessage).mockClear();
+  });
+
+  test('warns when the stream carries no usage and returns common core props', async () => {
+    const requestSpan = { end: jest.fn() } as unknown as Span;
+    state.messageId = 'msg-1';
+    state.model = 'test/model';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {"text":"Hi"}\n\n']]),
+      event => {
+        state.responseContent += (JSON.parse(event.data) as { text: string }).text;
+        return true;
+      },
+      requestSpan,
+      streamContext,
+      state
+    );
+
+    expect(requestSpan.end).toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      {
+        level: 'warning',
+        tags: { source: 'generate_content_usage_processing' },
+        extra: {
+          kiloUserId: 'user-id',
+          provider: 'openrouter',
+          messageId: 'msg-1',
+          model: 'test/model',
+        },
+      }
+    );
+    expect(result).toMatchObject({
+      messageId: 'msg-1',
+      model: 'test/model',
+      responseContent: 'Hi',
+      streamed: true,
+      status_code: 200,
+      hasError: false,
+    });
+  });
+
+  test('flags malformed events as errors even without a reported error', async () => {
+    state.finish_reason = 'stop';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: not-json\n\n']]),
+      () => {
+        throw new Error('malformed event');
+      },
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).toHaveBeenCalledWith(
+      'Malformed upstream usage SSE events',
+      expect.objectContaining({
+        level: 'error',
+        extra: expect.objectContaining({ malformedEventCount: 1 }),
+      })
+    );
+  });
+
+  test('skips the missing-usage warning when the stream reported an error', async () => {
+    state.reportedError = true;
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {}\n\n']]),
+      () => true,
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).not.toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      expect.anything()
+    );
+  });
 });
 
 describe('parseUsageWithRecovery', () => {

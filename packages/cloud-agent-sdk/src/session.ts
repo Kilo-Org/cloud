@@ -29,6 +29,7 @@ import type {
 } from './transport';
 import { createMemoryStorage } from './storage/memory';
 import type { SessionStorage } from './storage/types';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type {
   CloudAgentSessionId,
   KiloSessionId,
@@ -40,8 +41,6 @@ import type {
 
 const REMOTE_SESSION_CREATION_NOT_SUPPORTED =
   'Remote session creation is not supported for the current session';
-const REMOTE_SESSION_EXIT_NOT_SUPPORTED =
-  'Remote session exit is not supported for the current session';
 /**
  * A create needs the active session's own scope. The manager reports this while
  * that scope is not available yet. The message reaches a client's toast

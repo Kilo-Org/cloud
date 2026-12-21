@@ -83,6 +83,10 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
+import type {
+  OrganizationEntitlementOrganization,
+  OrganizationEntitlementSettings,
+} from '@kilocode/organization-entitlement';
 
 /** An invitation is live while it is unaccepted and unexpired. */
 function liveInvitationCondition(organizationId: string) {
@@ -308,12 +312,9 @@ export type ProfileOrganization = {
 
 /** One row of the profile query: the org, the caller's membership, and its current seat status. */
 type ProfileOrganizationRow = {
-  organization: Organization;
-  membership: typeof organization_memberships.$inferSelect;
-  billingEntitlement: Pick<
-    Organization,
-    'created_at' | 'free_trial_end_at' | 'require_seats' | 'settings'
-  > | null;
+  organization: Pick<Organization, 'id' | 'name' | 'parent_organization_id' | 'plan'>;
+  membership: Pick<typeof organization_memberships.$inferSelect, 'role'>;
+  billingEntitlement: OrganizationEntitlementOrganization | null;
   latestSeatPurchaseStatus: OrganizationSeatsPurchase['subscription_status'] | null;
 };
 
@@ -395,12 +396,31 @@ export async function readProfileOrganizationRows(
   const latestSeatPurchaseStatus = excludeAccessBlocked
     ? latestBillingOrganizationSeatPurchaseStatus()
     : sql<OrganizationSeatsPurchase['subscription_status'] | null>`NULL`;
+  const billingEntitlementSettings = sql<OrganizationEntitlementSettings>`CASE
+    WHEN ${billingOrganization.id} IS NULL THEN NULL
+    ELSE jsonb_strip_nulls(jsonb_build_object(
+      'oss_sponsorship_tier', ${billingOrganization.settings}->'oss_sponsorship_tier',
+      'suppress_trial_messaging', ${billingOrganization.settings}->'suppress_trial_messaging'
+    ))
+  END`;
 
   return await fromDb
     .select({
-      organization: organizations,
-      membership: organization_memberships,
-      billingEntitlement: billingOrganizationEntitlementFields(),
+      organization: {
+        id: organizations.id,
+        name: organizations.name,
+        parent_organization_id: organizations.parent_organization_id,
+        plan: organizations.plan,
+      },
+      membership: {
+        role: organization_memberships.role,
+      },
+      billingEntitlement: {
+        created_at: billingOrganization.created_at,
+        free_trial_end_at: billingOrganization.free_trial_end_at,
+        require_seats: billingOrganization.require_seats,
+        settings: billingEntitlementSettings,
+      },
       latestSeatPurchaseStatus,
     })
     .from(organizations)

@@ -61,6 +61,10 @@ describe('isUtsStepUpAdminPath', () => {
       '/admin/read-proxy?q=1',
       '/admin/read-proxy/',
       '/admin/read-proxy/nested',
+      '/admin/signing-keys',
+      '/admin/signing-keys?view=revoked',
+      '/admin/signing-keys/',
+      '/admin/signing-keys/nested',
     ]) {
       expect(isUtsStepUpAdminPath(path)).toBe(true);
     }
@@ -74,6 +78,7 @@ describe('isUtsStepUpAdminPath', () => {
       '/admin/organizations',
       '/admin/secrets-other',
       '/admin/read-proxy-v2',
+      '/admin/signing-keys-other',
       '/admin/secrets/../users',
       '/admin/read-proxy/../users',
       'https://evil.test/admin/secrets',

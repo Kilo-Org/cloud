@@ -5244,5 +5244,24 @@
       "notifications": "whakamōhiotanga|matohi",
       "privacy": "tātaritanga|aroturuki|matatapu"
     }
+  },
+  "codingPlans": {
+    "title": "Ngā Mahere Waehere",
+    "profileSubtitle": "Tirohia ō ohaurunga Mahere Waehere",
+    "intro": "Ngā mahere kaiwhakarato e utua ana ki ngā Kilo Credits.",
+    "emptyTitle": "Kāore he Mahere Waehere",
+    "emptyDescription": "Ka kitea ki konei ngā Mahere Waehere e ohaurunga ana koe.",
+    "sectionLive": "Ngā mahere hohe",
+    "sectionEnded": "Ngā mahere kua mutu",
+    "statusCanceled": "Kua whakakore",
+    "priceMonthly": "{{amount}} ia marama",
+    "priceForDays": "{{amount}} ia {{days}} rā",
+    "billingDateEndedAt": "I mutu i",
+    "billingDateGraceExpires": "Ka mutu te wā tuku",
+    "billingDateAccessEnds": "Ka mutu te uru",
+    "billingDateRenewsAt": "Ka whakahou i",
+    "attentionPastDue": "Me whakaora te utu i mua i te {{date}}.",
+    "attentionPendingCancellation": "Ka hohe tonu te uru tae atu ki te {{date}}.",
+    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere."
   }
 }

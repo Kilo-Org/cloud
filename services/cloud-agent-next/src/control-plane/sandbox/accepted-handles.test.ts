@@ -249,6 +249,29 @@ describe('accepted-handles cache', () => {
     expect(getCount).toBeGreaterThanOrEqual(2);
   });
 
+  it('round-trips a stored connection ordinal and rejects identifiers beyond UTS bounds', async () => {
+    const state = fixture();
+    const fence: AcceptedHandleFence = { ...FENCE, connectionOrdinal: 3 };
+    expect(addAcceptedHandleSync(state.kv, 'scope-1', handle('a', { fence }), 50_000)).toBe(
+      'added'
+    );
+    const stored = await listAcceptedHandlesForScopeIncludingExpired(
+      state.asyncStorage,
+      'scope-1',
+      fence
+    );
+    expect(stored[0]?.fence).toEqual(fence);
+
+    const overlong = fixture({
+      [KEY]: {
+        'scope-1': [handle('b', { fence: { ...FENCE, connectionId: 'x'.repeat(257) } })],
+      },
+    });
+    expect(
+      await listAcceptedHandlesForScopeIncludingExpired(overlong.asyncStorage, 'scope-1', FENCE)
+    ).toEqual([]);
+  });
+
   it('loads and validates the store once per turn and reuses the snapshot for reads and sync adds', async () => {
     const state = fixture({ [KEY]: { 'scope-1': 'malformed' } });
     const view = await loadAcceptedHandles(state.asyncStorage);

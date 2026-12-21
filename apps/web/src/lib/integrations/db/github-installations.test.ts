@@ -1201,6 +1201,90 @@ describe('GitHub installation persistence', () => {
     expect(approvedLink?.disconnectedAt).toBeNull();
   });
 
+  test('resolves leaving-family review links in a single query', async () => {
+    const parent = await createTestOrganization('Single query parent', ownerId, 0);
+    const holder = await createTestOrganization('Single query holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Single query leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, leavingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data());
+
+    const querySpy = jest.spyOn(db.$client, 'query');
+    try {
+      await disconnectLeavingFamilyReviewLinks({
+        organizationId: leavingChild.id,
+        previousRootOrganizationId: parent.id,
+      });
+      expect(querySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  test('ignores a deleted family child as the workflow holder when an organization leaves', async () => {
+    const parent = await createTestOrganization('Deleted holder parent', ownerId, 0);
+    const deletedHolder = await createTestOrganization('Deleted holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Deleted holder leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [deletedHolder.id, leavingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: deletedHolder.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedHolder.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [leavingLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, leavingChild.id));
+    expect(leavingLink?.disconnectedAt).toBeNull();
+  });
+
+  test('includes a deleted previous root as the workflow holder', async () => {
+    const parent = await createTestOrganization('Deleted root parent', ownerId, 0);
+    const leavingChild = await createTestOrganization('Deleted root leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, leavingChild.id));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: parent.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [leavingLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, leavingChild.id));
+    expect(leavingLink?.disconnectedAt).not.toBeNull();
+  });
+
   test('admits a secondary without changing an incumbent automation workflow', async () => {
     const organizationA = await createTestOrganization('Automated GitHub A', ownerId, 0);
     const organizationB = await createTestOrganization('Automated GitHub B', otherOwnerId, 0);

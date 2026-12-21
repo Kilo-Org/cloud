@@ -71,6 +71,36 @@ function parseSessionResult<T extends { sessionId: string; userId: string }>(
   return session;
 }
 
+type FirstPageStreamStateReader = {
+  getSession: () => Promise<unknown>;
+  getPreparationAttempts: () => Promise<unknown>;
+};
+
+/** Shared first-page validation for the native UTS bearer and scoped browser readers. */
+export async function readFirstPageStreamStateRows(
+  reader: FirstPageStreamStateReader,
+  cloudAgentSessionId: string,
+  userId: string
+) {
+  try {
+    const [session, attempts] = await Promise.all([
+      reader
+        .getSession()
+        .then(result =>
+          parseSessionResult(sessionWatermarkSchema, result, cloudAgentSessionId, userId)
+        ),
+      reader.getPreparationAttempts(),
+    ]);
+    return {
+      watermarkEventId: session.latestEventId ?? null,
+      preparationAttempts: parseResult(preparationAttemptsSchema, attempts),
+    };
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    throw unavailable();
+  }
+}
+
 /**
  * The verified UTS access token the request already carried. No copy is kept on
  * the context: the authenticated branch reads the same `Authorization` header
@@ -121,23 +151,14 @@ export async function readNativeUtsFirstPageStreamState(
   cloudAgentSessionId: string
 ) {
   const client = createNativeUtsSessionClient(ctx);
-  try {
-    const [session, attempts] = await Promise.all([
-      client
-        .getSession(cloudAgentSessionId)
-        .then(result =>
-          parseSessionResult(sessionWatermarkSchema, result, cloudAgentSessionId, ctx.user.id)
-        ),
-      client.getPreparationAttempts(cloudAgentSessionId),
-    ]);
-    return {
-      watermarkEventId: session.latestEventId ?? null,
-      preparationAttempts: parseResult(preparationAttemptsSchema, attempts),
-    };
-  } catch (error) {
-    if (error instanceof TRPCError) throw error;
-    throw unavailable();
-  }
+  return readFirstPageStreamStateRows(
+    {
+      getSession: () => client.getSession(cloudAgentSessionId),
+      getPreparationAttempts: () => client.getPreparationAttempts(cloudAgentSessionId),
+    },
+    cloudAgentSessionId,
+    ctx.user.id
+  );
 }
 
 export async function readPersonalUtsSession(
@@ -188,22 +209,12 @@ export async function readUtsFirstPageStreamState(
   cloudAgentSessionId: string
 ) {
   const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
-  try {
-    const [session, attempts] = await Promise.all([
-      read
-        .getSession()
-        .then(result =>
-          parseSessionResult(sessionWatermarkSchema, result, cloudAgentSessionId, ctx.user.id)
-        ),
-      read.getPreparationAttempts(),
-    ]);
-    const preparationAttempts = parseResult(preparationAttemptsSchema, attempts);
-    return {
-      watermarkEventId: session.latestEventId ?? null,
-      preparationAttempts,
-    };
-  } catch (error) {
-    if (error instanceof TRPCError) throw error;
-    throw unavailable();
-  }
+  return readFirstPageStreamStateRows(
+    {
+      getSession: () => read.getSession(),
+      getPreparationAttempts: () => read.getPreparationAttempts(),
+    },
+    cloudAgentSessionId,
+    ctx.user.id
+  );
 }

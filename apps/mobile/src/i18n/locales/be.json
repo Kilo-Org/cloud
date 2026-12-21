@@ -5432,5 +5432,24 @@
       "notifications": "абвесткі|апавяшчэнні|пуш-апавяшчэнні",
       "privacy": "аналітыка|адсочванне"
     }
+  },
+  "codingPlans": {
+    "title": "Планы праграмавання",
+    "profileSubtitle": "Праглядзіце свае падпіскі на планы праграмавання",
+    "intro": "Планы правайдэраў, аплачаныя Kilo Credits.",
+    "emptyTitle": "Няма планаў праграмавання",
+    "emptyDescription": "Планы праграмавання, на якія вы падпісаны, з'явяцца тут.",
+    "sectionLive": "Актыўныя планы",
+    "sectionEnded": "Завершаныя планы",
+    "statusCanceled": "Скасаваны",
+    "priceMonthly": "{{amount}} у месяц",
+    "priceForDays": "{{amount}} кожныя {{days}} дзён",
+    "billingDateEndedAt": "Скончыўся",
+    "billingDateGraceExpires": "Пільготны перыяд сканчаецца",
+    "billingDateAccessEnds": "Доступ сканчаецца",
+    "billingDateRenewsAt": "Аднаўляецца",
+    "attentionPastDue": "Неабходна аднавіць плацёж да {{date}}.",
+    "attentionPendingCancellation": "Доступ застаецца актыўным да {{date}}.",
+    "staleRefresh": "Не ўдалося абнавіць вашы планы праграмавання."
   }
 }

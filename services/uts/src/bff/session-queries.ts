@@ -10,7 +10,7 @@ import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { originalConnectionLive } from '../subjects/selected-sso';
+import { originalConnectionLive, preparedHoldAccountMaskSql } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -44,12 +44,7 @@ export const browserSessionLiveSql = sql`(bs.status = 'active'
       AND r.revoked_before >= bs.handle_issued_at
   ))`;
 export const browserAccountActiveSql = sql`(a.status = 'active')`;
-export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
-  SELECT 1 FROM uts.authority_holds AS h
-  WHERE h.subject = a.id
-    AND h.state = 'prepared'
-    AND h.saved_status = 'active'
-))`;
+export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
 export async function acceptClientAssertion(
   tx: UtsDb,

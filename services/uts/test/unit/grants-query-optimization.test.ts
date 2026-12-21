@@ -1,14 +1,12 @@
-import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { createUtsDb, IdentityStoreError } from '../../src/db/client';
+import { IdentityStoreError } from '../../src/db/client';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
 import { grantAuthority } from '../../src/grants/refresh-queries';
 import { identityStoreGrants, type ExchangeCodeInput } from '../../src/grants/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { unavailableAuthorityPorts } from '../db/sso-stub';
-
-type Query = { text: string; params: readonly unknown[] };
+import { fakeDatabase as database, type Query } from '../fake-database-support';
 
 const ACCOUNT_ID = '11111111-1111-4111-8111-111111111111';
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
@@ -16,27 +14,6 @@ const GRANT_ID = '66666666-6666-4666-8666-666666666666';
 const CLIENT_ID = 'kilo-cli';
 const CHALLENGE = 'code-challenge';
 const JKT = Buffer.alloc(32, 7);
-
-/** Runs the production Drizzle builders over a fake pg client and records every statement. */
-function database(respond: (query: Query, index: number) => unknown[] | undefined) {
-  const queries: Query[] = [];
-  const client = {
-    async query(
-      config: { text: string; values?: readonly unknown[] } | string,
-      params?: readonly unknown[]
-    ) {
-      const text = typeof config === 'string' ? config : config.text;
-      const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
-      const query = { text, params: values };
-      const rows = respond(query, queries.length);
-      queries.push(query);
-      if (rows === undefined) throw new Error(`Unexpected query: ${text}`);
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = createUtsDb(client as unknown as pg.Client);
-  return { db, queries };
-}
 
 const fakeStore = (db: UtsDb, transaction = (work: (tx: UtsDb) => Promise<unknown>) => work(db)) =>
   ({

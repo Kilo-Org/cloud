@@ -1,6 +1,19 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getProfileOrganizations, profileOrganizationsFromRows } from './organizations';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_seats_purchases,
+  organizations,
+} from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq, inArray } from 'drizzle-orm';
+import {
+  getProfileOrganizations,
+  profileOrganizationsFromRows,
+  readProfileOrganizationRows,
+} from './organizations';
+import type { OrganizationSettings } from './organization-types';
 
 type SqlBuilder = {
   toSQL(): { sql: string };
@@ -85,15 +98,247 @@ describe('getProfileOrganizations', () => {
     ]);
   });
 
-  test('excludeAccessBlocked still evaluates billing entitlements', async () => {
+  test('excludeAccessBlocked reads the narrow projection in one statement', async () => {
     const { spy, queries } = captureSelect([]);
 
     await getProfileOrganizations('user-1', { excludeAccessBlocked: true });
 
     spy.mockRestore();
     expect(queries).toHaveLength(1);
-    expect(queries[0].toLowerCase()).toContain('billing_organization');
-    expect(queries[0].toLowerCase()).toContain('"organizations"."settings"');
+    const lower = queries[0].toLowerCase();
+    const projectionStart = lower.indexOf('select ') + 'select '.length;
+    const projection = lower.slice(projectionStart, lower.indexOf(' from "organizations"'));
+
+    expect(lower).toContain('billing_organization');
+    expect(lower).toContain('organization_seats_purchases');
+    expect(projection).toContain('"organizations"."id"');
+    expect(projection).toContain('"organizations"."name"');
+    expect(projection).toContain('"organizations"."parent_organization_id"');
+    expect(projection).toContain('"organizations"."plan"');
+    expect(projection).toContain('"organization_memberships"."role"');
+    expect(projection).toContain('"billing_organization"."created_at"');
+    expect(projection).toContain('"billing_organization"."free_trial_end_at"');
+    expect(projection).toContain('"billing_organization"."require_seats"');
+    expect(projection).toContain("'oss_sponsorship_tier'");
+    expect(projection).toContain("'suppress_trial_messaging'");
+    expect(projection).not.toContain('"organizations"."settings"');
+    expect(projection).not.toContain('"organization_memberships"."id"');
+
+    const orderBy = lower.slice(lower.indexOf('order by'));
+    expect(orderBy).toContain('is_sales_demo');
+    expect(orderBy).toContain('"organizations"."settings"');
+  });
+
+  test('readProfileOrganizationRows projects only the consumed organization, membership, and billing settings fields', async () => {
+    const user = await insertTestUser();
+    const organizationIds: string[] = [];
+
+    try {
+      const wideParentSettings: OrganizationSettings = {
+        provider_allow_list: ['parent-unrelated-provider-marker'],
+        default_model: 'parent/unrelated-default-model-marker',
+        is_sales_demo: false,
+        oss_sponsorship_tier: 2,
+        suppress_trial_messaging: true,
+        sales_demo_seeded_microdollars: 401,
+      };
+      const wideChildSettings: OrganizationSettings = {
+        provider_allow_list: ['child-unrelated-provider-marker'],
+        default_model: 'child/unrelated-default-model-marker',
+        is_sales_demo: false,
+        oss_sponsorship_tier: null,
+        suppress_trial_messaging: false,
+      };
+
+      const [parent] = await db
+        .insert(organizations)
+        .values({
+          name: 'Billing Parent',
+          plan: 'enterprise',
+          require_seats: true,
+          free_trial_end_at: '2027-06-01T00:00:00.000Z',
+          settings: wideParentSettings,
+        })
+        .returning();
+      organizationIds.push(parent.id);
+      const [child] = await db
+        .insert(organizations)
+        .values({
+          name: 'Member Child',
+          plan: 'teams',
+          parent_organization_id: parent.id,
+          require_seats: true,
+          free_trial_end_at: '2027-06-01T00:00:00.000Z',
+          settings: wideChildSettings,
+        })
+        .returning();
+      organizationIds.unshift(child.id);
+
+      await db.insert(organization_memberships).values([
+        {
+          organization_id: parent.id,
+          kilo_user_id: user.id,
+          role: 'owner',
+          invited_by: 'membership-unrelated-marker',
+        },
+        {
+          organization_id: child.id,
+          kilo_user_id: user.id,
+          role: 'member',
+          invited_by: 'membership-unrelated-marker',
+        },
+      ]);
+
+      const now = new Date('2027-01-01T00:00:00.000Z');
+      const rows = await readProfileOrganizationRows(user.id, { excludeAccessBlocked: true });
+
+      expect(rows).toHaveLength(2);
+      const childRow = rows.find(row => row.organization.id === child.id);
+      const parentRow = rows.find(row => row.organization.id === parent.id);
+      expect(childRow).toBeDefined();
+      expect(parentRow).toBeDefined();
+
+      expect(childRow).toEqual({
+        organization: {
+          id: child.id,
+          name: 'Member Child',
+          parent_organization_id: parent.id,
+          plan: 'teams',
+        },
+        membership: { role: 'member' },
+        billingEntitlement: {
+          created_at: parent.created_at,
+          free_trial_end_at: parent.free_trial_end_at,
+          require_seats: true,
+          settings: {
+            oss_sponsorship_tier: 2,
+            suppress_trial_messaging: true,
+          },
+        },
+        latestSeatPurchaseStatus: null,
+      });
+      expect(parentRow).toEqual({
+        organization: {
+          id: parent.id,
+          name: 'Billing Parent',
+          parent_organization_id: null,
+          plan: 'enterprise',
+        },
+        membership: { role: 'owner' },
+        billingEntitlement: {
+          created_at: parent.created_at,
+          free_trial_end_at: parent.free_trial_end_at,
+          require_seats: true,
+          settings: {
+            oss_sponsorship_tier: 2,
+            suppress_trial_messaging: true,
+          },
+        },
+        latestSeatPurchaseStatus: null,
+      });
+      expect(Object.keys(childRow!.organization).sort()).toEqual([
+        'id',
+        'name',
+        'parent_organization_id',
+        'plan',
+      ]);
+      expect(Object.keys(childRow!.membership)).toEqual(['role']);
+      expect(Object.keys(childRow!.billingEntitlement!.settings).sort()).toEqual([
+        'oss_sponsorship_tier',
+        'suppress_trial_messaging',
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('unrelated');
+      expect(JSON.stringify(rows)).not.toContain('sales_demo_seeded_microdollars');
+
+      expect(profileOrganizationsFromRows(rows, { excludeAccessBlocked: true }, now)).toEqual([
+        { id: child.id, name: 'Member Child', role: 'member' },
+      ]);
+
+      await db
+        .update(organizations)
+        .set({
+          free_trial_end_at: '2020-01-01T00:00:00.000Z',
+          settings: {
+            ...wideParentSettings,
+            oss_sponsorship_tier: null,
+            suppress_trial_messaging: false,
+          },
+        })
+        .where(eq(organizations.id, parent.id));
+      const expiredRows = await readProfileOrganizationRows(user.id, {
+        excludeAccessBlocked: true,
+      });
+      expect(
+        expiredRows.find(row => row.organization.id === child.id)!.billingEntitlement!.settings
+      ).toEqual({ suppress_trial_messaging: false });
+      expect(
+        profileOrganizationsFromRows(expiredRows, { excludeAccessBlocked: true }, now)
+      ).toEqual([]);
+
+      await db
+        .update(organizations)
+        .set({
+          settings: {
+            ...wideParentSettings,
+            oss_sponsorship_tier: 2,
+            suppress_trial_messaging: false,
+          },
+        })
+        .where(eq(organizations.id, parent.id));
+      const sponsoredRows = await readProfileOrganizationRows(user.id, {
+        excludeAccessBlocked: true,
+      });
+      expect(
+        sponsoredRows.find(row => row.organization.id === child.id)!.billingEntitlement!.settings
+      ).toEqual({ oss_sponsorship_tier: 2, suppress_trial_messaging: false });
+      expect(
+        profileOrganizationsFromRows(sponsoredRows, { excludeAccessBlocked: true }, now)
+      ).toEqual([{ id: child.id, name: 'Member Child', role: 'member' }]);
+
+      await db
+        .update(organizations)
+        .set({
+          settings: {
+            ...wideParentSettings,
+            oss_sponsorship_tier: null,
+            suppress_trial_messaging: true,
+          },
+        })
+        .where(eq(organizations.id, parent.id));
+      const suppressedRows = await readProfileOrganizationRows(user.id, {
+        excludeAccessBlocked: true,
+      });
+      expect(
+        profileOrganizationsFromRows(suppressedRows, { excludeAccessBlocked: true }, now)
+      ).toEqual([{ id: child.id, name: 'Member Child', role: 'member' }]);
+
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, parent.id));
+      const deletedParentRows = await readProfileOrganizationRows(user.id, {
+        excludeAccessBlocked: true,
+      });
+      expect(deletedParentRows).toHaveLength(1);
+      expect(deletedParentRows[0].organization.id).toBe(child.id);
+      expect(deletedParentRows[0].billingEntitlement).toBeNull();
+      expect(
+        profileOrganizationsFromRows(deletedParentRows, { excludeAccessBlocked: true }, now)
+      ).toEqual([]);
+    } finally {
+      if (organizationIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.organization_id, organizationIds));
+        await db
+          .delete(organization_memberships)
+          .where(inArray(organization_memberships.organization_id, organizationIds));
+        for (const organizationId of organizationIds) {
+          await db.delete(organizations).where(eq(organizations.id, organizationId));
+        }
+      }
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
   });
 });
 
@@ -104,8 +349,9 @@ describe('profileOrganizationsFromRows', () => {
         id: 'blocked',
         name: 'Blocked',
         parent_organization_id: null,
+        plan: 'teams' as const,
       },
-      membership: { role: 'owner' },
+      membership: { role: 'owner' as const },
       billingEntitlement: {
         created_at: '2020-01-01T00:00:00.000Z',
         free_trial_end_at: '2020-01-02T00:00:00.000Z',
@@ -115,12 +361,12 @@ describe('profileOrganizationsFromRows', () => {
       latestSeatPurchaseStatus: null,
     };
 
-    expect(
-      profileOrganizationsFromRows([row as never], {}, new Date('2026-01-01T00:00:00.000Z'))
-    ).toEqual([{ id: 'blocked', name: 'Blocked', role: 'owner' }]);
+    expect(profileOrganizationsFromRows([row], {}, new Date('2026-01-01T00:00:00.000Z'))).toEqual([
+      { id: 'blocked', name: 'Blocked', role: 'owner' },
+    ]);
     expect(
       profileOrganizationsFromRows(
-        [row as never],
+        [row],
         { excludeAccessBlocked: true },
         new Date('2026-01-01T00:00:00.000Z')
       )

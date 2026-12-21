@@ -35,6 +35,23 @@ import {
 
 const SNAPSHOT_ORIGIN = 'https://app.kilo.ai';
 const SNAPSHOT_TOKEN = 'fixture-glanceable-snapshot-token';
+
+const apnsTokenByLabel = new Map<string, string>();
+const apnsLabelByToken = new Map<string, string>();
+/** Encode a readable test label as a valid lowercase hexadecimal APNs device token. */
+function apnsToken(label: string): string {
+  const cached = apnsTokenByLabel.get(label);
+  if (cached !== undefined) return cached;
+  const token = Array.from(label, char => char.charCodeAt(0).toString(16).padStart(2, '0'))
+    .join('')
+    .padEnd(32, '0');
+  apnsTokenByLabel.set(label, token);
+  apnsLabelByToken.set(token, label);
+  return token;
+}
+function apnsLabel(token: string): string {
+  return apnsLabelByToken.get(token) ?? token;
+}
 const snapshotSts = {
   mintTokens: async () => ({
     status: 'ok' as const,
@@ -245,14 +262,18 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       // making the fake protect rows that the real query would expose or delete.
       const matches = (column: string, value: string | null) => {
         if (sql.includes(`"${column}" is null`)) return value === null;
+        const sameValue = (candidate: unknown): boolean => {
+          if (column !== 'token' || typeof value !== 'string') return candidate === value;
+          return candidate === value || candidate === apnsToken(value);
+        };
         const predicate = sql.match(new RegExp(`"${column}" = \\$(\\d+)`));
         if (predicate !== null) {
-          return params[Number(predicate[1]) - 1] === value;
+          return sameValue(params[Number(predicate[1]) - 1]);
         }
         const list = sql.match(new RegExp(`"${column}" in \\(([^)]+)\\)`));
         if (list === null) return true;
-        return [...list[1].matchAll(/\$(\d+)/g)].some(
-          match => params[Number(match[1]) - 1] === value
+        return [...list[1].matchAll(/\$(\d+)/g)].some(match =>
+          sameValue(params[Number(match[1]) - 1])
         );
       };
       if (sql.startsWith('delete from "user_activity_tokens"')) {
@@ -298,7 +319,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           )
           .map(([token, row]) => [
             row.id,
-            token,
+            apnsToken(token),
             row.kind,
             row.updated_at,
             row.sessionId ?? null,
@@ -354,7 +375,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
                 matches('organization_id', row.organizationId ?? null)
             )
             .map(([token, row]) => [
-              token,
+              apnsToken(token),
               row.sessionId ?? null,
               row.kind,
               row.id,
@@ -380,7 +401,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
               ([, a], [, b]) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)
             )
             .map(([token, row]) => [
-              token,
+              apnsToken(token),
               row.kind,
               row.id,
               row.updated_at,
@@ -402,7 +423,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       if (typeof init.body !== 'string') throw new Error('Expected a JSON request body');
       const apnsPrefix = 'https://api.push.apple.com/3/device/';
       if (url.startsWith(apnsPrefix)) {
-        const token = url.slice(apnsPrefix.length);
+        const token = apnsLabel(url.slice(apnsPrefix.length));
         const request = {
           ...(JSON.parse(init.body) as Omit<ApnsPayload, 'token' | 'priority'>),
           token,

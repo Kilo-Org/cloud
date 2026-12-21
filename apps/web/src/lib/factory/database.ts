@@ -25,7 +25,7 @@ export function factoryPgConfig(connectionString: string | undefined): pg.PoolCo
       database: 'factory',
       user: decodeURIComponent(url.username),
       password: decodeURIComponent(url.password),
-      ssl: local ? false : { rejectUnauthorized: true },
+      ssl: local ? false : { minVersion: 'TLSv1.3', rejectUnauthorized: true },
       enableChannelBinding: !local,
       connectionTimeoutMillis: 2_000,
       idleTimeoutMillis: 5_000,

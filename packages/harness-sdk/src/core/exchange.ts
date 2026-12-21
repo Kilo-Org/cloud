@@ -73,6 +73,8 @@ interface Exchange {
   readonly answered: Ref.Ref<boolean>;
   /** The session as it stood before the question, to go back to. */
   readonly before: Session;
+  /** The prompted count as it stood before the question, to go back to. */
+  readonly prompted: number;
 }
 
 /**
@@ -188,7 +190,12 @@ const thinking = (
  */
 const rollback = (wiring: Wiring, exchange: Exchange): Effect.Effect<void> =>
   Effect.flatMap(Ref.get(exchange.answered), done =>
-    done ? Effect.void : Ref.set(wiring.state, exchange.before)
+    done
+      ? Effect.void
+      : Effect.all(
+          [Ref.set(wiring.state, exchange.before), Ref.set(wiring.prompted, exchange.prompted)],
+          { discard: true }
+        )
   );
 
 /** Everything one question needs before it goes out, made in one place. */
@@ -198,6 +205,7 @@ const exchangeFor = (
 ): Effect.Effect<Exchange> =>
   Effect.all({
     before: Ref.get(wiring.state),
+    prompted: Ref.get(wiring.prompted),
     question: makeTurn(wiring.entropy, {
       sessionId: wiring.id,
       role: 'user',

@@ -85,6 +85,38 @@ describe('readNativeLiveOperation', () => {
     });
   });
 
+  it('drops every nested canonical path key from a status read', async () => {
+    const outcome = await readNativeLiveOperation(
+      readParams({ name: 'session.status' }, async () => ({
+        ok: true,
+        result: {
+          [kiloSessionId]: {
+            type: 'busy',
+            filePath: '/workspace/private/a.ts',
+            nested: {
+              workdir: '/workspace/private',
+              files: ['/workspace/private/a.ts'],
+              activeFile: '/workspace/private/a.ts',
+              keep: 'visible',
+            },
+            items: [{ absolutePath: '/workspace/private/b.ts', label: 'b' }],
+          },
+        },
+      }))
+    );
+    expect(outcome).toEqual({
+      kind: 'ok',
+      body: {
+        [kiloSessionId]: {
+          type: 'busy',
+          nested: { keep: 'visible' },
+          items: [{ label: 'b' }],
+        },
+      },
+      encodedBody: expect.any(Uint8Array),
+    });
+  });
+
   it('answers an empty status read when the runtime reports no entry for the session', async () => {
     const outcome = await readNativeLiveOperation(
       readParams({ name: 'session.status' }, async () => ({

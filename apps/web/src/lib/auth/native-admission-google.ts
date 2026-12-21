@@ -347,9 +347,11 @@ const UNPARSED_VERDICT_DIAGNOSTICS: PlayIntegrityDiagnostics = {
 /**
  * Verify a Play Integrity verdict token.
  *
- * Binds the token to the server-issued challenge via the nonce field.
- * Requires MEETS_DEVICE_INTEGRITY in the deviceRecognitionVerdict array.
- * Verifies package name and signing certificate digest.
+ * Binds the token to the server-issued challenge via `requestHash`, the
+ * standard request field, falling back to the legacy `nonce` field for classic
+ * requests; the selected value must equal the base64 SHA-256 digest of the
+ * challenge. Requires MEETS_DEVICE_INTEGRITY in the deviceRecognitionVerdict
+ * array. Verifies package name and signing certificate digest.
  *
  * Throws on infrastructure faults (network errors, auth failures) so the
  * admission layer can surface them as 5xx.

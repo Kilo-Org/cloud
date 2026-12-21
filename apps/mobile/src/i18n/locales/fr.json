@@ -5338,5 +5338,24 @@
       "notifications": "alertes|notifications",
       "privacy": "statistiques|suivi|confidentialité"
     }
+  },
+  "codingPlans": {
+    "title": "Forfaits de codage",
+    "profileSubtitle": "Consultez vos abonnements aux forfaits de codage",
+    "intro": "Forfaits des fournisseurs payés avec des crédits Kilo.",
+    "emptyTitle": "Aucun forfait de codage",
+    "emptyDescription": "Les forfaits de codage auxquels vous souscrivez apparaîtront ici.",
+    "sectionLive": "Forfaits actifs",
+    "sectionEnded": "Forfaits terminés",
+    "statusCanceled": "Annulé",
+    "priceMonthly": "{{amount}} par mois",
+    "priceForDays": "{{amount}} tous les {{days}} jours",
+    "billingDateEndedAt": "Terminé le",
+    "billingDateGraceExpires": "Fin du délai de grâce",
+    "billingDateAccessEnds": "Fin de l'accès",
+    "billingDateRenewsAt": "Renouvellement le",
+    "attentionPastDue": "Un paiement de régularisation est requis avant le {{date}}.",
+    "attentionPendingCancellation": "L'accès reste actif jusqu'au {{date}}.",
+    "staleRefresh": "Impossible d'actualiser vos forfaits de codage."
   }
 }

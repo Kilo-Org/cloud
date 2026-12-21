@@ -5244,5 +5244,24 @@
       "notifications": "સૂચનાઓ|ચેતવણીઓ",
       "privacy": "ગોપનીયતા|વિશ્લેષણ|પ્રવૃત્તિ પર નજર"
     }
+  },
+  "codingPlans": {
+    "title": "કોડિંગ પ્લાન્સ",
+    "profileSubtitle": "તમારા કોડિંગ પ્લાન સબસ્ક્રિપ્શન્સ જુઓ",
+    "intro": "પ્રદાતા પ્લાન Kilo ક્રેડિટ્સથી ચૂકવાય છે.",
+    "emptyTitle": "કોઈ કોડિંગ પ્લાન નથી",
+    "emptyDescription": "તમે સબ્સ્ક્રાઇબ કરો તે કોડિંગ પ્લાન અહીં દેખાશે.",
+    "sectionLive": "સક્રિય પ્લાન્સ",
+    "sectionEnded": "સમાપ્ત પ્લાન્સ",
+    "statusCanceled": "રદ કરેલ",
+    "priceMonthly": "દર મહિને {{amount}}",
+    "priceForDays": "દર {{days}} દિવસે {{amount}}",
+    "billingDateEndedAt": "સમાપ્ત થયું",
+    "billingDateGraceExpires": "ગ્રેસ સમાપ્ત થાય છે",
+    "billingDateAccessEnds": "ઍક્સેસ સમાપ્ત થાય છે",
+    "billingDateRenewsAt": "નવીકરણ થાય છે",
+    "attentionPastDue": "{{date}} પહેલાં ચુકવણી પુનઃપ્રાપ્ત કરવી જરૂરી છે.",
+    "attentionPendingCancellation": "ઍક્સેસ {{date}} સુધી સક્રિય રહેશે.",
+    "staleRefresh": "તમારા કોડિંગ પ્લાન્સ રિફ્રેશ કરી શકાયા નથી."
   }
 }

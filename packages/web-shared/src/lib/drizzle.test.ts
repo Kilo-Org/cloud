@@ -272,6 +272,22 @@ describe('drizzle', () => {
       );
     });
 
+    it('reports the TLS policy when skipping an unverified environment replica', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(
+        readHostAtStartup('sfo1', 'eu-central-1,eu-central-2', {
+          USE_PRODUCTION_DB: 'true',
+          DATABASE_CA: '',
+          POSTGRES_URL_PRODUCTION: 'postgres://primary.example/db?sslmode=verify-full',
+        })
+      ).resolves.toBe('primary.example');
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/^Skipping read replica us-west: .*requires verified TLS/)
+      );
+    });
+
     it('skips a replica whose URL does not parse, without logging the URL', async () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       const invalidUrl = 'postgres://user:secret@eu-2.example:notaport/db';
@@ -320,6 +336,51 @@ describe('drizzle', () => {
         ...overrides,
       });
     }
+
+    it('preserves the TLS policy error for an unverified primary', async () => {
+      stsEnv({ NODE_ENV: 'production', DATABASE_CA: '' });
+      installStsRead(async () => 'postgres://primary.example/db?sslmode=require');
+
+      await jest.isolateModulesAsync(async () => {
+        // The class and the pool must come from the same isolated module registry.
+        const { DatabaseTlsPolicyError } = await import('@kilocode/db');
+        const { pool, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(pool.query('select 1')).rejects.toBeInstanceOf(DatabaseTlsPolicyError);
+        await closeAllDrizzleConnections();
+      });
+    });
+
+    it.each([
+      ['sfo1', 'us-west'],
+      ['fra1', 'eu-central-1'],
+    ])('distinguishes TLS and malformed URL errors in %s', async (region, name) => {
+      stsEnv({
+        NODE_ENV: 'production',
+        DATABASE_CA: '',
+        VERCEL_REGION: region,
+        POSTGRES_REPLICAS_DISABLED: 'eu-central-2',
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      installStsRead(async key =>
+        key === 'POSTGRES_URL'
+          ? 'postgres://primary.example:notaport/db'
+          : 'postgres://replica.example/db?sslmode=disable'
+      );
+
+      await jest.isolateModulesAsync(async () => {
+        // Replica routing captures the region at import time.
+        const { readDb, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        await expect(readDb.$client.query('select 1')).rejects.toThrow(
+          /^The primary database URL is invalid$/
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `Skipping read replica ${name}: Remote production PostgreSQL requires verified TLS: set DATABASE_CA or sslmode=verify-full`
+        );
+        await closeAllDrizzleConnections();
+      });
+    });
 
     it('reads nothing at load, then fails the first use closed when STS fails', async () => {
       stsEnv();

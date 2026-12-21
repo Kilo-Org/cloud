@@ -5244,5 +5244,24 @@
       "notifications": "sinjalizime|njoftime",
       "privacy": "analiza|gjurmim"
     }
+  },
+  "codingPlans": {
+    "title": "Planet e Kodimit",
+    "profileSubtitle": "Shiko abonimet e tua në Planet e Kodimit",
+    "intro": "Planet e ofruesve që paguhen me Kilo Credits.",
+    "emptyTitle": "Asnjë Plan Kodimi",
+    "emptyDescription": "Planet e Kodimit që abonohesh do të shfaqen këtu.",
+    "sectionLive": "Planet aktive",
+    "sectionEnded": "Planet e përfunduara",
+    "statusCanceled": "Anuluar",
+    "priceMonthly": "{{amount}} në muaj",
+    "priceForDays": "{{amount}} çdo {{days}} ditë",
+    "billingDateEndedAt": "Përfundoi më",
+    "billingDateGraceExpires": "Periudha e shtyrjes skadon",
+    "billingDateAccessEnds": "Aksesi përfundon",
+    "billingDateRenewsAt": "Rinovohet më",
+    "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
+    "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
   }
 }

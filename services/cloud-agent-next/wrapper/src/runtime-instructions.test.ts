@@ -3,6 +3,11 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS,
+  CLOUD_AGENT_RULES_FILENAME,
+  CLOUD_AGENT_RULES_INSTRUCTION_NAME,
+} from '../../src/shared/cloud-agent-rules.js';
 import { writeRuntimeInstructions } from './runtime-instructions.js';
 
 async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
@@ -219,6 +224,23 @@ describe('runtime instruction cleanup', () => {
       expect(await fs.readFile(path.join(rules, 'legacy-rule.md'), 'utf8')).toBe(
         'Ownership unknown'
       );
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('never replaces the built-in rules file when an instruction bypasses profile validation', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-instructions-'));
+    const rules = path.join(home, ...CLOUD_AGENT_RULES_DIRECTORY_SEGMENTS);
+    const builtInRule = path.join(rules, CLOUD_AGENT_RULES_FILENAME);
+    try {
+      await fs.mkdir(rules, { recursive: true });
+      await fs.writeFile(builtInRule, 'Built-in');
+      await writeRuntimeInstructions(home, [
+        { name: CLOUD_AGENT_RULES_INSTRUCTION_NAME, content: 'Replacement' },
+      ]);
+      expect(await fs.readFile(builtInRule, 'utf8')).toBe('Built-in');
+      expect(await fs.readdir(rules)).toEqual([CLOUD_AGENT_RULES_FILENAME]);
     } finally {
       await fs.rm(home, { recursive: true, force: true });
     }

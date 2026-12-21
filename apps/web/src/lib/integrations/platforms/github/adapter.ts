@@ -2618,10 +2618,10 @@ export async function createCheckRun(
     // finished review covered: the run is created completed with that conclusion.
     conclusion?: CheckRunConclusion;
   } = {},
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(installationId, appType, clientScope);
   const completed = options.conclusion !== undefined;
 
   const { data } = await octokit.checks.create({

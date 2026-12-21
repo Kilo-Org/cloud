@@ -1,4 +1,4 @@
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, MlDsa87PublicJwkSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   TOKEN_KEY_CURRENT_MS,
@@ -296,18 +296,19 @@ export function keepLatestSignedExp(next: KeyRing, latest: KeyRing): void {
   }
 }
 
-/**
- * One published key, as `Ed25519PublicJwkSchema` accepts it. Closed, unlike that loose schema's
- * type, so it survives the RPC type mapping of a Durable Object method.
- */
-export type TokenJwk = {
-  kty: 'OKP';
-  crv: 'Ed25519';
-  x: string;
-  kid: string;
-  alg: typeof ACCESS_TOKEN_ALGORITHM;
-  use: 'sig';
-};
+/** Only public fields can cross the RPC boundary or enter a persisted document. */
+export const PublicTokenJwkSchema = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    x: z.string().min(1),
+    kid: z.string().min(1),
+    alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+    use: z.literal('sig'),
+  }),
+  MlDsa87PublicJwkSchema,
+]);
+export type TokenJwk = z.infer<typeof PublicTokenJwkSchema>;
 
 /** The public keys verifiers accept: next, current and retired keys inside their grace period. */
 export function publishedKeys(ring: KeyRing): TokenJwk[] {

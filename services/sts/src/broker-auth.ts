@@ -4,6 +4,7 @@ import {
   importBrokerCallerKey,
   matchBrokerCallerProofWithKeys,
   type BrokerCallerKeySlot,
+  type BrokerCallerSigningKeys,
   type BrokerMethod,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -14,7 +15,7 @@ type BrokerCallerConfig =
   | { kind: 'malformed' }
   | {
       kind: 'configured';
-      keys: ReadonlyMap<string, readonly CryptoKey[]>;
+      keys: ReadonlyMap<string, readonly BrokerCallerSigningKeys[]>;
       malformedWorkloads: ReadonlySet<string>;
     };
 
@@ -109,7 +110,7 @@ async function parseBrokerCallerConfig(rawKeys: string): Promise<BrokerCallerCon
       rawEntries.push({ workload, secrets: entry.data });
     }
   }
-  const keys = new Map<string, readonly CryptoKey[]>();
+  const keys = new Map<string, readonly BrokerCallerSigningKeys[]>();
   await Promise.all(
     rawEntries.map(async ({ workload, secrets }) => {
       const imported = await Promise.all(secrets.map(importBrokerCallerKey));

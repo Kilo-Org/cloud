@@ -86,6 +86,42 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     expect(calls[0].url).toBe(`https://kms.${REGION}.amazonaws.com/`);
   });
 
+  it.each([
+    [{ SigningAlgorithm: 'ED25519_SHA_512' }, 'KmsAlgorithmMismatch'],
+    [{ KeyId: KEY_ARN.replace(ACCOUNT, '999988887777') }, 'KmsKeyMismatch'],
+    [{ Signature: Buffer.alloc(105).toString('base64') }, 'InvalidKmsResponse'],
+    [{ Signature: Buffer.alloc(7).toString('base64') }, 'InvalidKmsResponse'],
+  ] as const)('rejects mismatched P-384 Sign responses: %j', async (override, code) => {
+    const { fetch } = recordingFetch(() => ({
+      KeyId: KEY_ARN,
+      SigningAlgorithm: 'ECDSA_SHA_384',
+      Signature: Buffer.from('3006020101020101', 'hex').toString('base64'),
+      ...override,
+    }));
+    const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
+    await expect(client.signP384(KEY_ARN, new Uint8Array([1]))).rejects.toMatchObject({ code });
+  });
+
+  it.each([
+    [{ KeySpec: 'ECC_NIST_EDWARDS25519' }, 'KmsKeySpecMismatch'],
+    [{ KeyUsage: 'KEY_AGREEMENT' }, 'KmsKeyUsageMismatch'],
+    [{ SigningAlgorithms: ['ECDSA_SHA_256'] }, 'KmsAlgorithmMismatch'],
+    [{ SigningAlgorithms: undefined }, 'KmsAlgorithmMismatch'],
+  ] as const)('requires P-384 signing metadata: %j', async (override, code) => {
+    const { fetch } = recordingFetch(() => ({
+      KeyId: KEY_ARN,
+      KeySpec: 'ECC_NIST_P384',
+      KeyUsage: 'SIGN_VERIFY',
+      SigningAlgorithms: ['ECDSA_SHA_384'],
+      PublicKey: 'AQ==',
+      ...override,
+    }));
+    const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
+    await expect(client.getSigningPublicKey('ECC_NIST_P384', KEY_ARN)).rejects.toMatchObject({
+      code,
+    });
+  });
+
   it('rejects a response for another key, algorithm, or signature size', async () => {
     const responses: AwsKmsResponse[] = [
       {

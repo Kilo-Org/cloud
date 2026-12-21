@@ -1,6 +1,7 @@
 import {
   EnkryptUsageBatchWriteSchema,
   EnkryptUsageWriteSchema,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
   type EnkryptUsageBatchQueueMessage,
   type EnkryptUsageQueueMessage,
 } from '@kilocode/usage-contracts';
@@ -17,7 +18,7 @@ const enkryptBatchFields: readonly string[] = Object.keys(EnkryptUsageBatchWrite
 const enkryptIngress: TaggedUsageIngress<EnkryptUsageQueueMessage | EnkryptUsageBatchQueueMessage> =
   {
     kind: 'enkrypt_usage',
-    path: '/enkrypt-usage',
+    path: USAGE_INGEST_ENKRYPT_USAGE_PATH,
     maxBytes: MAX_ENKRYPT_USAGE_BATCH_BYTES,
     toMessage(value) {
       if (typeof value === 'object' && value !== null && Object.hasOwn(value, 'records')) {

@@ -15,8 +15,11 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { getBotState } from '@/lib/bot/state';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
+import { verifyStandardAppDelivery } from '@/lib/bot/github-adapter';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
+import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
@@ -128,7 +131,7 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
   return chatBot;
 }
 
-function cacheBot<A extends Adapter, B>(
+function cacheBot<A extends Adapter, B extends { initialize(): Promise<void> }>(
   load: () => Promise<{ adapter: A; platform: BotPlatform }>,
   create: (adapter: A, platform: BotPlatform) => B
 ) {
@@ -138,16 +141,36 @@ function cacheBot<A extends Adapter, B>(
     let bot = bots.get(adapter);
     if (!bot) {
       bot = create(adapter, platform);
-      bots.set(adapter, bot);
+      const failedBot = bot;
+      const initialize = failedBot.initialize.bind(failedBot);
+      failedBot.initialize = async function () {
+        try {
+          await initialize();
+        } catch (error) {
+          if (bots.get(adapter) === failedBot) bots.delete(adapter);
+          throw error;
+        }
+      };
+      bots.set(adapter, failedBot);
     }
     return bot;
   };
 }
 
 const bots = {
-  github: cacheBot(botPlatformLoaders.github, (adapter, platform) =>
-    createKiloBot({ github: adapter }, platform)
-  ),
+  github: cacheBot(botPlatformLoaders.github, (adapter, platform) => {
+    const bot = createKiloBot({ github: adapter }, platform);
+    const webhook = bot.webhooks.github;
+    bot.webhooks.github = createSignedWebhookHandler(
+      (body, request) => verifyStandardAppDelivery(request, body),
+      async (_body, request, options) => {
+        await bot.initialize();
+        return webhook(request, options);
+      },
+      { maxBodyBytes: MAX_GITHUB_WEBHOOK_BODY_BYTES }
+    );
+    return bot;
+  }),
   linear: cacheBot(botPlatformLoaders.linear, (adapter, platform) => {
     const bot = createKiloBot({ linear: adapter }, platform);
     bot.webhooks.linear = createLinearWebhookHandler(bot, adapter);

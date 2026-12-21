@@ -11,17 +11,13 @@ import {
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { BufferedMessageText, PartTextBuffer } from './part-text-buffer.js';
+import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
 
 const textEventSchema = z.object({
   assistantMessageID: z.string(),
   ordinal: z.number().int().nonnegative(),
   delta: z.string().optional(),
   text: z.string().optional(),
-});
-
-const conversationMessagePayloadSchema = z.object({
-  event: z.literal('conversation.message.updated'),
-  properties: kilo2ConversationMessageSchema,
 });
 
 /** Native transcript rows use the same cursor and retention as v1 rows. */
@@ -163,7 +159,8 @@ function readStoredMessage(queries: SessionEventQueries, entityId: string) {
   const previous = queries.findByEntityId(entityId);
   if (previous === null) return undefined;
   try {
-    const parsed = conversationMessagePayloadSchema.safeParse(JSON.parse(previous.payload));
+    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(previous.payload));
+
     return parsed.success ? { id: previous.id, properties: parsed.data.properties } : undefined;
   } catch {
     return undefined;

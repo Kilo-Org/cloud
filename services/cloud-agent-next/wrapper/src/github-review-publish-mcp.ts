@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { z } from 'zod';
 import { createInterface } from 'node:readline';
+import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 import {
   GITHUB_REVIEW_API_BASE_ENV,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
@@ -66,14 +67,7 @@ function stripFooter(value: string): string {
   return footer ? value.slice(0, footer.start) : value;
 }
 
-export type GitHubReviewPublishErrorCode =
-  | 'locked'
-  | 'rate_limited'
-  | 'scan_limit'
-  | 'forbidden'
-  | 'misconfigured'
-  | 'rejected_body'
-  | 'unverified';
+export type GitHubReviewPublishErrorCode = CodeReviewPublicationErrorCode;
 
 export class GitHubReviewPublishError extends Error {
   readonly code: GitHubReviewPublishErrorCode;

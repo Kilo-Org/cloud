@@ -5244,5 +5244,24 @@
       "notifications": "aviseringar|notiser|pushnotiser",
       "privacy": "analys|statistik|spårning"
     }
+  },
+  "codingPlans": {
+    "title": "Kodningsplaner",
+    "profileSubtitle": "Visa dina abonnemang på kodningsplaner",
+    "intro": "Leverantörsplaner som betalas med Kilo Credits.",
+    "emptyTitle": "Inga kodningsplaner",
+    "emptyDescription": "Kodningsplaner som du prenumererar på visas här.",
+    "sectionLive": "Aktiva planer",
+    "sectionEnded": "Avslutade planer",
+    "statusCanceled": "Avbruten",
+    "priceMonthly": "{{amount}} per månad",
+    "priceForDays": "{{amount}} var {{days}} dagar",
+    "billingDateEndedAt": "Avslutades den",
+    "billingDateGraceExpires": "Graceperioden går ut",
+    "billingDateAccessEnds": "Åtkomsten upphör",
+    "billingDateRenewsAt": "Förnyas den",
+    "attentionPastDue": "Betalningen måste regleras före {{date}}.",
+    "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
   }
 }

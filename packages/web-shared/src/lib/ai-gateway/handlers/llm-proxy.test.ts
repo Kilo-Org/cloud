@@ -458,16 +458,25 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
       return 'OK';
     }),
     pipeline: jest.fn(() => {
-      const commands: Array<() => void> = [];
+      const commands: Array<() => unknown> = [];
       const pipeline = {
         incrby: (key: string, increment: number) => {
-          commands.push(() =>
-            mockRedisValues.set(key, String(Number(mockRedisValues.get(key) ?? 0) + increment))
-          );
+          commands.push(() => {
+            mockRedisValues.set(key, String(Number(mockRedisValues.get(key) ?? 0) + increment));
+            return 'OK';
+          });
           return pipeline;
         },
         expire: () => pipeline,
-        exec: async () => commands.forEach(command => command()),
+        set: (key: string, value: unknown, options?: { nx?: true }) => {
+          commands.push(() => {
+            if (options?.nx && mockRedisValues.has(key)) return null;
+            mockRedisValues.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+            return 'OK';
+          });
+          return pipeline;
+        },
+        exec: async () => commands.map(command => command()),
       };
       return pipeline;
     }),

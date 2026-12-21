@@ -6,13 +6,12 @@ import type {
   WorktreeBranchOperationResult,
 } from '../../../src/shared/worktree-git-operations.js';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
+import { isMissingRemoteRef } from '../git-errors.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DURABLE_REF_PREFIX = 'refs/kilo/last-known-remote/';
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
-const MISSING_REMOTE_REF =
-  /(?:couldn't find remote ref|remote ref .* not found|no such remote ref|fatal: couldn't find remote ref)/i;
 
 export const CHANGES_REMOTE_REFRESH_TTL_MS = 15_000;
 export const CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES = 64;
@@ -351,8 +350,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     assertBranch(branch);
     const result = await exec(['fetch', '--no-tags', 'origin', branch], NETWORK_GIT_TIMEOUT_MS);
     if (result.exitCode === 0 && result.terminationReason === undefined) return { kind: 'ok' };
-    const message = `${result.stderr}\n${result.stdout}`;
-    if (MISSING_REMOTE_REF.test(message)) return { kind: 'missing' };
+    if (isMissingRemoteRef(result)) return { kind: 'missing' };
     return { kind: 'failed', message: result.stderr.trim() || result.stdout.trim() };
   }
 
@@ -368,8 +366,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     if (result.exitCode === 0 && result.terminationReason === undefined) {
       return new Map(unique.map((branch): [string, RemoteFetch] => [branch, { kind: 'ok' }]));
     }
-    const message = `${result.stderr}\n${result.stdout}`;
-    if (!MISSING_REMOTE_REF.test(message)) {
+    if (!isMissingRemoteRef(result)) {
       const failure: RemoteFetch = {
         kind: 'failed',
         message: result.stderr.trim() || result.stdout.trim(),

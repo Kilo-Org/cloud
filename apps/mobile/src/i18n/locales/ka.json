@@ -5244,5 +5244,24 @@
       "notifications": "შეტყობინებები|გაფრთხილებები",
       "privacy": "ანალიტიკა|თვალთვალი"
     }
+  },
+  "codingPlans": {
+    "title": "კოდირების გეგმები",
+    "profileSubtitle": "თქვენი კოდირების გეგმების გამოწერების ნახვა",
+    "intro": "პროვაიდერის გეგმები, რომლებიც გადახდილია Kilo Credits-ით.",
+    "emptyTitle": "კოდირების გეგმები არ არის",
+    "emptyDescription": "კოდირების გეგმები, რომლებზეც გამოწერილი ხართ, აქ გამოჩნდება.",
+    "sectionLive": "აქტიური გეგმები",
+    "sectionEnded": "დასრულებული გეგმები",
+    "statusCanceled": "გაუქმებული",
+    "priceMonthly": "{{amount}} თვეში",
+    "priceForDays": "{{amount}} ყოველ {{days}} დღეში",
+    "billingDateEndedAt": "დასრულდა",
+    "billingDateGraceExpires": "შეღავათი იწურება",
+    "billingDateAccessEnds": "წვდომა მთავრდება",
+    "billingDateRenewsAt": "განახლდება",
+    "attentionPastDue": "გადახდის აღდგენა საჭიროა {{date}}-მდე.",
+    "attentionPendingCancellation": "წვდომა აქტიური რჩება {{date}}-მდე.",
+    "staleRefresh": "თქვენი კოდირების გეგმების განახლება ვერ მოხერხდა."
   }
 }

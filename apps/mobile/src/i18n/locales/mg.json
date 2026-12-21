@@ -5244,5 +5244,24 @@
       "notifications": "fampandrenesana|fanairana",
       "privacy": "fanadihadiana|fanarahana"
     }
+  },
+  "codingPlans": {
+    "title": "Drafitra Fandaharana",
+    "profileSubtitle": "Jereo ny famandrihana Drafitra Fandaharana anao",
+    "intro": "Drafitra avy amin'ny mpamatsy aloa amin'ny Kilo Credits.",
+    "emptyTitle": "Tsy misy Drafitra Fandaharana",
+    "emptyDescription": "Hiseho eto ny Drafitra Fandaharana amandrihanao.",
+    "sectionLive": "Drafitra mavitrika",
+    "sectionEnded": "Drafitra nifarana",
+    "statusCanceled": "Nofoanana",
+    "priceMonthly": "{{amount}} isam-bolana",
+    "priceForDays": "{{amount}} isaky ny {{days}} andro",
+    "billingDateEndedAt": "Nifarana tamin'ny",
+    "billingDateGraceExpires": "Mifarana ny fotoana fanampiny",
+    "billingDateAccessEnds": "Mifarana ny fidirana",
+    "billingDateRenewsAt": "Havaozina amin'ny",
+    "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
+    "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
   }
 }

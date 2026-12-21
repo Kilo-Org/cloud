@@ -1,5 +1,5 @@
 import {
-  ACCESS_TOKEN_ALGORITHM,
+  ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
   AccessTokenClaimsSchema,
   AudienceSchema,
@@ -28,7 +28,7 @@ import {
   decodeJws,
   hasJwsExtension,
   inspectJwsPayload,
-  verifyEd25519,
+  verifySignature,
   type DecodedJws,
   type InspectedJws,
 } from './jws';
@@ -849,8 +849,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (jws === null) return failures.invalidToken('malformed_token');
     const header = jws.header;
     if (hasJwsExtension(header)) return failures.invalidToken('header_extension');
-    // Rows 1 and 5: EdDSA with a kid, typ at+jwt.
-    if (header.alg !== ACCESS_TOKEN_ALGORITHM) return failures.invalidToken('algorithm');
+    // Rows 1 and 5: an allowed algorithm with a kid, typ at+jwt.
+    if (!ACCESS_TOKEN_ALGORITHMS.some(alg => alg === header.alg)) {
+      return failures.invalidToken('algorithm');
+    }
     const kid = header.kid;
     if (typeof kid !== 'string' || kid === '') return failures.invalidToken('kid_missing');
     if (header.typ !== ACCESS_TOKEN_TYPE) return failures.invalidToken('type');
@@ -873,8 +875,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ) {
       return failures.invalidToken('not_token_key');
     }
-    // Ed25519 signatures are always 64 bytes; reject structurally impossible signatures before I/O.
-    if (jws.signature.byteLength !== 64) return failures.invalidToken('signature');
+    // Reject structurally impossible signatures before I/O (RFC 8032 and FIPS 204).
+    const signatureBytes = header.alg === 'EdDSA' ? 64 : 4627;
+    if (jws.signature.byteLength !== signatureBytes) return failures.invalidToken('signature');
     return { ok: true, kid, jws };
   }
 
@@ -892,8 +895,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (found.status === 'unavailable') {
       return failures.unavailable('jwks_unavailable', found.retryAfterSeconds);
     }
-    // Row 2: the signature, Ed25519 only.
-    if (!(await verifyEd25519(found.key, inspected.jws))) {
+    // Row 2: verify the signature with the selected key.
+    if (!(await verifySignature(found.key, inspected.jws))) {
       return failures.invalidToken('signature');
     }
     return { ok: true, kid: inspected.kid, key: found.key, payload: inspected.jws.payload };

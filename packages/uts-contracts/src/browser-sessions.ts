@@ -1,3 +1,4 @@
+import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
@@ -7,7 +8,7 @@ import { TicketResponseSchema } from './signin';
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
  * first-party client `kilo-web`: every call authenticates with a private-key JWT (RFC 7523,
- * `private_key_jwt`) signed with Ed25519 under one of the at most two public keys in the UTS var
+ * `private_key_jwt`) signed with Ed25519 or P-384 under one of up to two keys in the UTS var
  * `KILO_WEB_CLIENT_JWKS`, and names the browser session by the opaque `session_handle` the code
  * exchange returned. The app keeps the handle in an HTTP-only cookie; UTS keeps only its SHA-256.
  * A stolen handle is useless without the client key, and the key is useless without a handle.
@@ -145,15 +146,16 @@ export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined):
 
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
-export const KiloWebPublicJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  alg: z.literal('EdDSA'),
+const webKeyMetadata = {
   use: z.literal('sig'),
   kid: z.string().regex(/^kilo-web-[A-Za-z0-9_-]{43}$/),
-  x: Base64urlKey,
-});
+};
+
+/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
+export const KiloWebPublicJwkSchema = z.discriminatedUnion('alg', [
+  EdDsaPublicJwkSchema.extend(webKeyMetadata),
+  Es384PublicJwkSchema.extend(webKeyMetadata),
+]);
 
 /** The value of the UTS var `KILO_WEB_CLIENT_JWKS`: one or two public keys, distinct kids. */
 export const KiloWebClientJwksSchema = z

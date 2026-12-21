@@ -350,6 +350,54 @@ describe('handlePosthog', () => {
     );
   });
 
+  it('batches extra-identity email lookups into a single query', async () => {
+    const extraA = await insertTestUser({
+      google_user_email: `extra-a-${crypto.randomUUID()}@example.com`,
+    });
+    const extraB = await insertTestUser({
+      google_user_email: `extra-b-${crypto.randomUUID()}@example.com`,
+    });
+    const { request, step, context, email } = await setupLookupRequest();
+    mockPosthogFetch({
+      email,
+      persons: [
+        {
+          uuid: PERSON_A,
+          emails: [email, extraA.google_user_email, extraB.google_user_email],
+        },
+      ],
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+
+    const outcome = await handlePosthog({ request, step, context });
+    const userLookupCalls = selectSpy.mock.calls.filter(([fields]) => {
+      const selection = fields as unknown;
+      return selection !== null && typeof selection === 'object' && 'blocked_reason' in selection;
+    });
+    selectSpy.mockRestore();
+    expect(outcome.kind).toBe('succeeded');
+    expect(userLookupCalls).toHaveLength(1);
+    const activity = await db
+      .select()
+      .from(user_deletion_activity)
+      .where(
+        and(
+          eq(user_deletion_activity.request_id, request.id),
+          eq(user_deletion_activity.event_type, 'posthog_shared_identity')
+        )
+      );
+    expect(activity).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          details_json: { resource_hmac: await hmacResourceRef(extraA.id) },
+        }),
+        expect.objectContaining({
+          details_json: { resource_hmac: await hmacResourceRef(extraB.id) },
+        }),
+      ])
+    );
+  });
+
   it('returns manual_action_required on 401', async () => {
     const { request, step, context } = await setupLookupRequest();
     jest

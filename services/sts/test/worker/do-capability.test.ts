@@ -1,8 +1,10 @@
+import { createHmac } from 'node:crypto';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DO_CAPABILITY_BUCKET_MS,
   mintDoCapability,
+  mintDoCapabilityV2,
   verifyDoCapability,
   type DoCapabilityEnv,
 } from '../../src/dos/capability-auth';
@@ -60,6 +62,35 @@ async function forged(doClass: string, method: string, objectName: string): Prom
 }
 
 describe('capability verdicts', () => {
+  it('binds both wire versions to the target, key and bucket', async () => {
+    const now = 7 * DO_CAPABILITY_BUCKET_MS;
+    const args = ['BundleDO', 'get', 'bundle'] as const;
+    const v1 = await mintDoCapability(configured, ...args, now);
+    const v2 = await mintDoCapabilityV2(configured, ...args, now);
+    if (!v1 || !v2) throw new Error('Missing capability');
+    const expected = (version: string, hash: string) =>
+      createHmac(hash, configured.STS_DO_CAPABILITY_KEY)
+        .update(`sts-do-${version}\nBundleDO\nget\nbundle\n7`)
+        .digest('base64url');
+    expect(v1).toBe(expected('v1', 'sha256'));
+    expect(v2).toBe(`v2.${expected('v2', 'sha384')}`);
+    for (const proof of [v1, v2]) {
+      expect((await verifyDoCapability(configured, ...args, proof, now)).mode).toBe('verified');
+      expect((await verifyDoCapability(ATTACKER_ENV, ...args, proof, now)).mode).toBe('refused');
+      const changed = await verifyDoCapability(configured, 'BundleDO', 'get', 'other', proof, now);
+      expect(changed.mode).toBe('refused');
+    }
+    for (const proof of [
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect((await verifyDoCapability(configured, ...args, proof, now)).mode).toBe('refused');
+    }
+  });
+
   const now = 1_700_000_100_000;
 
   it.each(['http://localhost:8825', 'http://localhost:8825///', 'https://sts.sts-test.invalid'])(

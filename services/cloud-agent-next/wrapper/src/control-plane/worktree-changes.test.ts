@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import type {
   SessionGitSummaryPayload,
@@ -10,6 +10,12 @@ import {
   type ControlPlaneWorktreeChangesDeps,
 } from './worktree-changes.js';
 import { WorktreeGitError } from '../control/worktree-git-operations.js';
+import {
+  fenceDirectoryOperations,
+  resetDirectoryOperationState,
+} from '../control/worktree-operations.js';
+
+afterEach(() => resetDirectoryOperationState());
 
 const session = {
   sessionId: 'workspace_x',
@@ -208,6 +214,31 @@ describe('control-plane wrapper worktree changes', () => {
               },
             },
           },
+        },
+      },
+    ]);
+  });
+
+  it('fences a capture against worktree deletion with a non-retryable not_ready result', async () => {
+    await fenceDirectoryOperations(session.directory);
+    const { adapter, frames } = harness({ captureSnapshot: async () => SNAPSHOT });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-fenced',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-fenced',
+        ok: false,
+        error: {
+          code: 'not_ready',
+          message: 'Session directory is not attached',
+          retryable: false,
         },
       },
     ]);

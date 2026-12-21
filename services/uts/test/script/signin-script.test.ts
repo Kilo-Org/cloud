@@ -2269,7 +2269,6 @@ describe('passkey step-up page', () => {
     });
     expect(page.requestHeaders[0]).toEqual({
       'Content-Type': 'application/json',
-      'X-UTS-Step-Up-Context': 'staff',
     });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
@@ -2278,14 +2277,15 @@ describe('passkey step-up page', () => {
     expect(page.element('passkey-step-up-failed').hidden).toBe(true);
   });
 
-  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+  it('B3-33: names the exact staff purpose on both ceremony calls and returns to the admin page', async () => {
     const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
     const page = await load(
       passkeyStepUpPage(
-        'https://app.kilo.ai/admin/staff',
+        'https://app.kilo.ai/admin/secrets',
         RP_ID,
         'https://app.kilo.ai/signin',
-        sessionId
+        sessionId,
+        'staff:sts:secret-crud.manage'
       ),
       {
         capabilities: { relatedOrigins: true },
@@ -2310,8 +2310,41 @@ describe('passkey step-up page', () => {
     ]);
     // The purpose rides a header on both calls, so the bodies keep the strict shape.
     expect(page.requestHeaders).toEqual([
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+    ]);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/secrets']);
+  });
+
+  it('B3-33: sends no staff context header for a generic admin step-up page', async () => {
+    const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        sessionId
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [
+            { status: 200, data: { outcome: 'step_up_completed', handle_updated: true } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json' },
     ]);
     expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
   });

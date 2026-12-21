@@ -4769,6 +4769,25 @@
     "importConfigOverwriteMessage": "Definitions already on this profile are replaced by the ones the import selects. Everything else stays as it is.",
     "importConfigApplied": "Config imported"
   },
+  "codingPlans": {
+    "title": "Coding Plans",
+    "profileSubtitle": "View your Coding Plan subscriptions",
+    "intro": "Provider plans paid with Kilo Credits.",
+    "emptyTitle": "No Coding Plans",
+    "emptyDescription": "Coding Plans you subscribe to will appear here.",
+    "sectionLive": "Active plans",
+    "sectionEnded": "Ended plans",
+    "statusCanceled": "Canceled",
+    "priceMonthly": "{{amount}} per month",
+    "priceForDays": "{{amount}} every {{days}} days",
+    "billingDateEndedAt": "Ended on",
+    "billingDateGraceExpires": "Grace expires",
+    "billingDateAccessEnds": "Access ends",
+    "billingDateRenewsAt": "Renews on",
+    "attentionPastDue": "Payment recovery required before {{date}}.",
+    "attentionPendingCancellation": "Access remains active through {{date}}.",
+    "staleRefresh": "Couldn't refresh your Coding Plans."
+  },
   "credits": {
     "history": {
       "activityUnavailable": "Couldn't load credit activity.",

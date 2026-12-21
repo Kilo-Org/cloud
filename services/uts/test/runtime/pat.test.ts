@@ -1,5 +1,9 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  type UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -15,6 +19,7 @@ import {
   lookupPatHash,
   patTargetKey,
 } from '../../src/pat/lookup';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
@@ -325,5 +330,83 @@ describe('unified POST /internal/pats/lookup workload dispatch', () => {
     expect((await callAs('cloud-agent-next')).status).toBe(200);
     expect((await callAs('other-worker')).status).toBe(403);
     expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET]);
+  });
+});
+
+describe('PAT lookup WorkOS SSO connection liveness', () => {
+  it('denies org-bound PATs whose original connection is dead and fails closed on authority errors', async () => {
+    const organization = 'org_workos_runtime';
+    const connection = 'conn_workos_runtime';
+    const pat = row({
+      orgId: crypto.randomUUID(),
+      ssoOrg: organization,
+      ssoConnectionId: connection,
+    });
+    let response: UtsSsoResolveResponse = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    const calls: unknown[] = [];
+    const sso: SsoAuthority = async input => {
+      calls.push(input);
+      return response;
+    };
+    const hash = await hashOf(createSecret('pat'));
+    const lookup = () =>
+      lookupPatHash(
+        hash,
+        async () => pat,
+        MAX_PAT_LOOKUPS_IN_FLIGHT,
+        lookupLimiter(),
+        Date.now(),
+        '',
+        sso
+      );
+
+    expect((await lookup()).status).toBe('found');
+    expect(calls).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+
+    response = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: ['conn_rotated'],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'not_found' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'retry' };
+    expect(await lookup()).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+
+    const personal = row();
+    const personalCalls: unknown[] = [];
+    const personalSso: SsoAuthority = async input => {
+      personalCalls.push(input);
+      return { outcome: 'retry' };
+    };
+    expect(
+      (
+        await lookupPatHash(
+          hash,
+          async () => personal,
+          MAX_PAT_LOOKUPS_IN_FLIGHT,
+          lookupLimiter(),
+          Date.now(),
+          '',
+          personalSso
+        )
+      ).status
+    ).toBe('found');
+    expect(personalCalls).toEqual([]);
   });
 });

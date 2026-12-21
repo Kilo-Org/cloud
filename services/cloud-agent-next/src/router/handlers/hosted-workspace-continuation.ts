@@ -24,6 +24,7 @@
  * and the recorded mode-fallback results, without reading destination metadata.
  */
 import { TRPCError } from '@trpc/server';
+import * as conflicts from '../../session/session-conflict.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -184,17 +185,18 @@ const completedResultSchema = z
   })
   .strict();
 
+const CONTINUATION_HTTP_CODES: Record<string, TRPCError['code']> = Object.assign(
+  Object.create(null) as Record<string, TRPCError['code']>,
+  {
+    insufficient_balance: 'PAYMENT_REQUIRED',
+    organization_mismatch: 'FORBIDDEN',
+    continuation_incomplete: 'CONFLICT',
+    [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE]: 'CONFLICT',
+    [conflicts.CREATION_IN_PROGRESS_MESSAGE]: 'CONFLICT',
+  }
+);
 export function continuationError(code: string, retryable: boolean): TRPCError {
-  const httpCode =
-    code === 'insufficient_balance'
-      ? 'PAYMENT_REQUIRED'
-      : code === 'organization_mismatch'
-        ? 'FORBIDDEN'
-        : code === 'operation_key_reuse_mismatch' ||
-            code === 'continuation_incomplete' ||
-            code === 'creation_in_progress'
-          ? 'CONFLICT'
-          : 'BAD_REQUEST';
+  const httpCode = CONTINUATION_HTTP_CODES[code] ?? 'BAD_REQUEST';
   return new TRPCError({ code: httpCode, message: code, cause: { code, retryable } });
 }
 
@@ -323,7 +325,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
     row.domain !== CONTINUATION_DOMAIN ||
     row.intent !== CONTINUATION_INTENT
   ) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -331,7 +333,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
 function assertDigestMatches(row: OperationLedgerRow, digest: string): void {
   const stored = row.canonical_result?.[continuationDigestKey];
   if (typeof stored !== 'string' || stored !== digest) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -528,9 +530,12 @@ async function classifyChildFailure(args: {
 }): Promise<TRPCError> {
   const { db, userId, parentRowId, childKey, error } = args;
   const message = error instanceof TRPCError ? error.message : undefined;
-  if (message === 'operation_key_reuse_mismatch' || message === 'session_create_intent_conflict') {
+  if (
+    message === conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE ||
+    message === conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE
+  ) {
     await releaseParentForRetry(db, parentRowId);
-    return continuationError('operation_key_reuse_mismatch', false);
+    return continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 
   let childStatus: string | undefined;
@@ -606,6 +611,9 @@ async function runContinuationEffects(args: {
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
       },
       {
         billingOrigin: 'agent-manager',
@@ -848,7 +856,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     });
 
     if (admission.admission === 'organization_mismatch') {
-      throw continuationError('operation_key_reuse_mismatch', false);
+      throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
       return replayCompletedParent({ db, ctx, input, row: admission.row });
@@ -861,7 +869,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
       // so the client retries and reuses the same key; a loser with a different
       // request B fails immediately instead.
       assertDigestMatches(admission.row, digest);
-      throw continuationError('creation_in_progress', true);
+      throw continuationError(conflicts.CREATION_IN_PROGRESS_MESSAGE, true);
     }
     if (
       admission.admission === 'takeover' ||

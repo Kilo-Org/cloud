@@ -5157,5 +5157,24 @@
       "notifications": "通知|プッシュ通知",
       "privacy": "データ分析|トラッキング|プライバシー"
     }
+  },
+  "codingPlans": {
+    "title": "コーディングプラン",
+    "profileSubtitle": "コーディングプランのサブスクリプションを表示",
+    "intro": "Kilo Credits で支払うプロバイダープラン。",
+    "emptyTitle": "コーディングプランはありません",
+    "emptyDescription": "登録したコーディングプランがここに表示されます。",
+    "sectionLive": "有効なプラン",
+    "sectionEnded": "終了したプラン",
+    "statusCanceled": "キャンセル済み",
+    "priceMonthly": "月額 {{amount}}",
+    "priceForDays": "{{days}}日ごとに{{amount}}",
+    "billingDateEndedAt": "終了日",
+    "billingDateGraceExpires": "猶予期限",
+    "billingDateAccessEnds": "アクセス終了",
+    "billingDateRenewsAt": "更新日",
+    "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
+    "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
+    "staleRefresh": "コーディングプランを更新できませんでした。"
   }
 }

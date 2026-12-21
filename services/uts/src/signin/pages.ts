@@ -27,6 +27,7 @@ import {
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
+import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
@@ -273,13 +274,24 @@ export function passkeyStepUpPage(
   returnTo: string,
   rpId: string,
   recoveryHref: string,
-  sessionId: string
+  sessionId: string,
+  stepUpPurpose: StaffStepUpPurpose | null = null
 ): Response {
+  const prompt =
+    stepUpPurpose === 'staff:sts:secret-crud.manage'
+      ? 'Confirm with your passkey to authorize secret changes on the admin secrets page.'
+      : stepUpPurpose === 'staff:internal-read-proxy:staff.manage'
+        ? 'Confirm with your passkey to authorize internal read-proxy management on the admin read-proxy page.'
+        : stepUpPurpose === 'staff:uts:keys.revoke-kid'
+          ? 'Confirm with your passkey to authorize signing-key revocation on the admin signing-keys page.'
+          : 'Confirm with your passkey to continue to the admin page.';
+  const purposeAttribute =
+    stepUpPurpose === null ? '' : ` data-step-up-purpose="${escapeHtml(stepUpPurpose)}"`;
   return render(
     'Verify your identity',
     'passkey-step-up',
-    `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" hidden></div>
+    `<p>${prompt}</p>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"${purposeAttribute} hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,

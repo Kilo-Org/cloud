@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionStepKey,
@@ -198,25 +198,26 @@ async function extraKiloUserIds(
 ): Promise<string[]> {
   const extraEmails = [
     ...new Set(
-      persons.flatMap(person =>
-        person.emails.filter(
-          email => targetEmail === null || !deletionEmailsEqual(email, targetEmail)
+      persons
+        .flatMap(person =>
+          person.emails.filter(
+            email => targetEmail === null || !deletionEmailsEqual(email, targetEmail)
+          )
         )
-      )
+        .map(normalizeDeletionEmail)
     ),
   ];
+  if (extraEmails.length === 0) return [];
+  const users = (
+    await db
+      .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(inArray(sql`lower(${kilocode_users.google_user_email})`, extraEmails))
+  ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
   const ids = new Set<string>();
-  for (const email of extraEmails) {
-    const users = (
-      await db
-        .select({ id: kilocode_users.id, blocked_reason: kilocode_users.blocked_reason })
-        .from(kilocode_users)
-        .where(eq(sql`lower(${kilocode_users.google_user_email})`, normalizeDeletionEmail(email)))
-    ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
-    for (const user of users) {
-      if (subjectUserId && user.id === subjectUserId) continue;
-      ids.add(user.id);
-    }
+  for (const user of users) {
+    if (subjectUserId && user.id === subjectUserId) continue;
+    ids.add(user.id);
   }
   return [...ids];
 }

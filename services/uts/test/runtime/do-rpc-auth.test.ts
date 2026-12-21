@@ -10,6 +10,7 @@ import {
   feedRpcIdentity,
   managerAuthRpcIdentity,
   mintDoRpcAuth,
+  mintDoRpcAuthV2,
   signerRpcIdentity,
   verifyDoRpcAuth,
   type DoRpcAuthConfig,
@@ -90,6 +91,41 @@ afterEach(() => {
 });
 
 describe('do rpc auth: signer', () => {
+  it('accepts both versions without confusing cached keys or wire formats', async () => {
+    const nowMs = 7 * 30_000;
+    const target = signerTarget('sign');
+    const direct = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
+    const args = [direct, config, undefined, target, { nowMs }] as const;
+    const legacy = await mintDoRpcAuth(...args);
+    const next = await mintDoRpcAuthV2(...args);
+    if (legacy.status !== 'token' || next.status !== 'token') throw new Error('Missing RPC token');
+    const v1 = legacy.token;
+    const v2 = next.token;
+    expect(v1).toBe(token(PRIMARY, target, 0, nowMs));
+    const tag = createHmac('sha384', PRIMARY)
+      .update(`v2\n${target.class}\n${target.method}\n${target.object}\n7`)
+      .digest('base64url');
+    expect(v2).toBe(`v2.${tag}`);
+    const verify = async (proof: string, key = PRIMARY, scope = target) => {
+      const keys = { ...direct, UTS_DO_RPC_HMAC_KEY: key };
+      return (await verifyDoRpcAuth(keys, config, undefined, scope, proof, nowMs)).mode;
+    };
+    for (const proof of [v1, v2]) {
+      expect(await verify(proof)).toBe('verified');
+      expect(await verify(proof, WRONG)).toBe('refused');
+      expect(await verify(proof, PRIMARY, signerTarget('other'))).toBe('refused');
+    }
+    for (const proof of [
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verify(proof)).toBe('refused');
+    }
+  });
+
   it('accepts a valid token, and mintDoRpcAuth builds the documented token', async () => {
     const target = signerTarget('signMany');
     const now = Date.now();

@@ -14,6 +14,7 @@ import {
 import { createDrizzleClient, logPoolError, pg, type DrizzleClient } from '@kilocode/db/client';
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -247,6 +248,12 @@ function warnUnknownDisabledReplicas(unknownDisabled: string[]): void {
   );
 }
 
+function warnSkippedReplica(name: string, error: unknown): void {
+  // Parse errors can contain credentials. Only the fixed TLS policy message is safe to log.
+  const reason = error instanceof DatabaseTlsPolicyError ? error.message : 'its URL is invalid';
+  console.warn(`Skipping read replica ${name}: ${reason}`);
+}
+
 /**
  * Get the read replica URLs based on deployment region, on the environment path.
  * - US deployments use the US replica (POSTGRES_REPLICA_US_URL) for lower latency
@@ -264,9 +271,8 @@ function getReplicaUrls(primaryUrl: string): string[] {
     try {
       getDatabaseClientConfig(replica.url);
       return true;
-    } catch {
-      // The URL and the parse error can both contain credentials, so only the name is logged.
-      console.warn(`Skipping read replica ${replica.name}: its URL is invalid`);
+    } catch (error) {
+      warnSkippedReplica(replica.name, error);
       return false;
     }
   });
@@ -569,7 +575,8 @@ function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig
       logger: queryLogger,
       onPoolError: POOL_ERROR_LISTENERS[kind],
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DatabaseTlsPolicyError) throw error;
     // The parse error can carry the URL, which holds the password, so only the pool kind is named.
     throw new Error(`The ${kind} database URL is invalid`);
   }
@@ -608,9 +615,8 @@ async function replicaPoolFromSecrets(
   if (!url) return primary.ready();
   try {
     return openPool('replica', url, replicaPoolConfig);
-  } catch {
-    // `openPool` has already dropped the parse error, which can carry credentials.
-    console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+  } catch (error) {
+    warnSkippedReplica(slot.name, error);
     return primary.ready();
   }
 }
@@ -653,9 +659,8 @@ function euReplicaGroup(
       let replicaPool: pg.Pool;
       try {
         replicaPool = openPool('replica', url, replicaPoolConfig);
-      } catch {
-        // `openPool` has already dropped the parse error, which can carry credentials.
-        console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+      } catch (error) {
+        warnSkippedReplica(slot.name, error);
         states[index] = { status: 'unconfigured' };
         return;
       }

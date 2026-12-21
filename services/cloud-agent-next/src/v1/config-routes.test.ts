@@ -261,6 +261,26 @@ describe('POST /v1/environments', () => {
     expect(profile.createEnvironment).not.toHaveBeenCalled();
   });
 
+  it('refuses a create carrying more secrets than the variable cap', async () => {
+    const secrets = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [`SECRET_${index}`, 'value'])
+    );
+    const error = await failure(
+      create(
+        context(
+          'https://x.test/v1/environments',
+          {},
+          personal,
+          { name: 'prod', repository: { platform: 'github', fullName: 'o/r' }, secrets },
+          {},
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(400);
+    expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
   it('creates the environment and answers 201 with its location', async () => {
     profile.readEnvironmentReference.mockResolvedValue(null);
     profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });

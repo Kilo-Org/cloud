@@ -2,6 +2,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
+import { classifyGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   type GitHubBrokerRejectionProvenance,
@@ -150,13 +151,14 @@ function classifyGitHubTokenFailure(
 ): GitHubTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
   const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const signal = classifyGitHubRateLimitPhrase(text);
+  if (signal === 'secondary_limit' || signal === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
   if (text.includes('installation has been suspended')) return 'installation_suspended';
   if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  if (signal === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 

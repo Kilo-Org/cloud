@@ -1,5 +1,4 @@
 import type { EventSourceMessage } from 'eventsource-parser';
-import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -12,7 +11,8 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayGenerateContentRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
-  drainSseStream,
+  createSseUsageStreamState,
+  processSseUsageStream,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -143,17 +143,8 @@ export async function parseGenerateContentMicrodollarUsageFromStream(
   requestStartedAt?: number,
   metadataCapture?: AiProviderMetadataCapture
 ): Promise<MicrodollarUsageStats> {
-  openrouterRequestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'generate-content-stream-processing',
-    op: 'performance',
-  });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
+  const state = createSseUsageStreamState(statusCode);
   let usage: GenerateContentApiUsage | null = null;
-  let finish_reason: unknown = null;
   let providerMetadata: VercelProviderMetaData | null = null;
 
   const onEvent = (event: EventSourceMessage) => {
@@ -162,61 +153,39 @@ export async function parseGenerateContentMicrodollarUsageFromStream(
     const json = generateContentResponseSchema.parse(payload);
 
     if (json.error != null) {
-      reportedError = true;
-      finish_reason = json.error.status ?? json.error.error_type ?? json.error.type ?? 'error';
+      state.reportedError = true;
+      state.finish_reason =
+        json.error.status ?? json.error.error_type ?? json.error.type ?? 'error';
       reportUpstreamStreamError({
         label: 'Generate Content API stream error',
         source: 'generate_content_sse_processing',
         error: { ...json.error, type: json.error.type ?? json.error.status },
         usesUserCredentials,
-        logContext: { provider, messageId, model },
-        sentryExtra: { kiloUserId, provider, messageId, model },
+        logContext: { provider, messageId: state.messageId, model: state.model },
+        sentryExtra: { kiloUserId, provider, messageId: state.messageId, model: state.model },
       });
       return false;
     }
 
-    messageId = json.responseId ?? messageId;
-    model = json.modelVersion ?? model;
+    state.messageId = json.responseId ?? state.messageId;
+    state.model = json.modelVersion ?? state.model;
     usage = json.usageMetadata ?? usage;
+    state.hasUsage = usage != null;
     providerMetadata = json.provider_metadata ?? providerMetadata;
-    finish_reason = responseFinishReason(json) ?? finish_reason;
-    responseContent += responseText(json);
+    state.finish_reason = responseFinishReason(json) ?? state.finish_reason;
+    state.responseContent += responseText(json);
 
     return hasGeneratedOutput(json);
   };
 
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+  const coreProps = await processSseUsageStream(
+    'generate_content',
     stream,
     onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    'generate_content.time_to_first_token_ms',
-    () => ({ kiloUserId, provider, messageId, model })
+    openrouterRequestSpan,
+    { kiloUserId, provider, statusCode, requestStartedAt },
+    state
   );
-
-  if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage in Generate Content API stream', {
-      level: 'warning',
-      tags: { source: 'generate_content_usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
-    });
-  }
-
-  const coreProps = {
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider: null,
-    finish_reason,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
-    status_code: statusCode,
-  } satisfies NotYetCostedUsageStats;
-
   const costs = processGenerateContentUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };
 }

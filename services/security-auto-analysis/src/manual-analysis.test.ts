@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   markSecurityAgentCommandRetriesExhausted,
   transitionSecurityAgentCommandWithCurrentState,
@@ -86,13 +87,15 @@ const finding = {
 /**
  * Fake db for the serialized manual admission flow. `transaction(work)` runs
  * `work(tx)`, where `tx` resolves the admission reads in order: owner-state
- * row (`for('update')`), finding status (`admissionAnalysisStatus`), inflight
- * total. The outer db resolves the post-admission reads in order: finding
- * lookup (static `finding`), actor row, config row.
+ * row (`for('update')`), finding status (`admissionAnalysisStatus`), then the
+ * inflight count via `execute` (`inflightTotal`). The outer db resolves the
+ * post-admission reads in order: finding lookup (static `finding`), actor row,
+ * config row.
  */
 function fakeAdmissionDb(options: {
   admissionAnalysisStatus: string | null;
-  inflightTotal?: number;
+  inflightTotal?: number | string;
+  admissionStatements?: unknown[];
   actorRow?: unknown;
   configRow?: unknown;
   queueRowId?: string | null;
@@ -122,27 +125,22 @@ function fakeAdmissionDb(options: {
             }),
           };
         }
-        if (selectCount === 2) {
-          return {
-            from: () => ({
-              where: () => ({
-                limit: async () => [
-                  {
-                    analysisStatus: options.admissionAnalysisStatus,
-                    status: 'open',
-                  },
-                ],
-              }),
-            }),
-          };
-        }
         return {
           from: () => ({
-            leftJoin: () => ({
-              where: async () => [{ total: options.inflightTotal ?? 0 }],
+            where: () => ({
+              limit: async () => [
+                {
+                  analysisStatus: options.admissionAnalysisStatus,
+                  status: 'open',
+                },
+              ],
             }),
           }),
         };
+      },
+      execute: async (statement: unknown) => {
+        options.admissionStatements?.push(statement);
+        return { rows: [{ total: options.inflightTotal ?? 0 }] };
       },
       insert: () => ({
         values: () => ({ onConflictDoNothing: async () => undefined }),
@@ -294,9 +292,11 @@ describe('processManualAnalysisStart', () => {
   });
 
   it('enforces owner cap before claiming a manual queue row', async () => {
+    const statements: unknown[] = [];
     const db = fakeAdmissionDb({
       admissionAnalysisStatus: null,
       inflightTotal: 3,
+      admissionStatements: statements,
       queueRowId: null,
     });
 
@@ -309,6 +309,67 @@ describe('processManualAnalysisStart', () => {
       })
     ).resolves.toEqual({ status: 'owner-cap' });
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
+
+    const query = new PgDialect().sqlToQuery(statements[0] as never);
+    expect(query.sql).not.toContain('LEFT JOIN');
+    expect(query.sql).not.toMatch(/\)\s*OR\s*\(/);
+    expect(query.sql.match(/f\.owned_by_organization_id =/g)).toHaveLength(2);
+    expect(query.sql.match(/q\.owned_by_organization_id =/g)).toHaveLength(1);
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain('f.analysis_status IS NULL');
+    expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.sql).toContain('f.id <>');
+    expect(query.sql).toContain('q.finding_id <>');
+    expect(query.params).toEqual([
+      command.owner.organizationId,
+      command.findingId,
+      command.owner.organizationId,
+      command.owner.organizationId,
+      command.findingId,
+    ]);
+  });
+
+  it('coerces a string inflight total and renders user owner predicates', async () => {
+    const statements: unknown[] = [];
+    const userOwner = { userId: 'user-owner-456' };
+    const db = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      inflightTotal: '3',
+      admissionStatements: statements,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      findingRow: {
+        ...finding,
+        owned_by_organization_id: null,
+        owned_by_user_id: userOwner.userId,
+      },
+      queueRowId: null,
+    });
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        env: {} as CloudflareEnv,
+        command: { ...command, owner: userOwner },
+        isFinalAttempt: false,
+      })
+    ).resolves.toEqual({ status: 'owner-cap' });
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+
+    const query = new PgDialect().sqlToQuery(statements[0] as never);
+    expect(query.sql).not.toContain('LEFT JOIN');
+    expect(query.sql.match(/f\.owned_by_user_id =/g)).toHaveLength(2);
+    expect(query.sql.match(/q\.owned_by_user_id =/g)).toHaveLength(1);
+    expect(query.sql).not.toContain('owned_by_organization_id =');
+    expect(query.sql).toContain('f.analysis_status IS NULL');
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.params).toEqual([
+      userOwner.userId,
+      command.findingId,
+      userOwner.userId,
+      userOwner.userId,
+      command.findingId,
+    ]);
   });
 
   it('accepts a pre-reserved pending finding without a second cap count', async () => {

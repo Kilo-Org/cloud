@@ -12,8 +12,11 @@ import {
  * keys), 6.1-6.2 (service tokens) and 7 (verification).
  */
 
-/** Signing algorithm of every access token; Ed25519 under JWS `EdDSA`. */
+export { MlDsa87PublicJwkSchema } from './service-names';
+
+/** Keep signing EdDSA until all readers accept both algorithms. */
 export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
+export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 
@@ -133,7 +136,7 @@ export function scopeAudience(scope: string): string {
 
 /** Header of a signed access token. Other header parameters are tolerated. */
 export const AccessTokenHeaderSchema = z.looseObject({
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+  alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
   typ: z.literal(ACCESS_TOKEN_TYPE),
   kid: z.string().min(1),
 });

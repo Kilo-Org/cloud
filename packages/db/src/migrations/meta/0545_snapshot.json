@@ -1,5 +1,5 @@
 {
-  "id": "4bec8ec9-b73b-4e4f-8c25-3c516055ebed",
+  "id": "83db6371-0b40-414a-b420-9484f71d3e83",
   "prevId": "cb91b926-d3d3-4c6d-9fd4-367d433739ed",
   "version": "7",
   "dialect": "postgresql",
@@ -6872,6 +6872,27 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_cli_sessions_v2_user_session": {
+          "name": "IDX_cli_sessions_v2_user_session",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -27569,13 +27590,6 @@
           "notNull": true,
           "default": false
         },
-        "can_access_factory": {
-          "name": "can_access_factory",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "can_export_org_usage": {
           "name": "can_export_org_usage",
           "type": "boolean",
@@ -28115,10 +28129,6 @@
         "kilocode_users_can_export_api_request_logs_requires_admin_check": {
           "name": "kilocode_users_can_export_api_request_logs_requires_admin_check",
           "value": "NOT \"kilocode_users\".\"can_export_api_request_logs\" OR \"kilocode_users\".\"is_admin\""
-        },
-        "kilocode_users_can_access_factory_requires_admin_check": {
-          "name": "kilocode_users_can_access_factory_requires_admin_check",
-          "value": "NOT \"kilocode_users\".\"can_access_factory\" OR \"kilocode_users\".\"is_admin\""
         }
       },
       "isRLSEnabled": false
@@ -37808,50 +37818,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_security_analysis_queue_due_owners_org": {
-          "name": "idx_security_analysis_queue_due_owners_org",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "coalesce(\"next_retry_at\", '-infinity'::timestamptz)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_analysis_queue\".\"queue_status\" = 'queued' AND \"security_analysis_queue\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_analysis_queue_due_owners_user": {
-          "name": "idx_security_analysis_queue_due_owners_user",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "coalesce(\"next_retry_at\", '-infinity'::timestamptz)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_analysis_queue\".\"queue_status\" = 'queued' AND \"security_analysis_queue\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "idx_security_analysis_queue_in_flight_org": {
           "name": "idx_security_analysis_queue_in_flight_org",
           "columns": [
@@ -37999,6 +37965,50 @@
           "isUnique": false,
           "where": "\"security_analysis_queue\".\"failure_code\" IS NOT NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_analysis_queue_due_owners_org": {
+          "name": "idx_security_analysis_queue_due_owners_org",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "coalesce(\"next_retry_at\", '-infinity'::timestamptz)",
+              "isExpression": true,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_analysis_queue\".\"queue_status\" = 'queued' AND \"security_analysis_queue\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_analysis_queue_due_owners_user": {
+          "name": "idx_security_analysis_queue_due_owners_user",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "coalesce(\"next_retry_at\", '-infinity'::timestamptz)",
+              "isExpression": true,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_analysis_queue\".\"queue_status\" = 'queued' AND \"security_analysis_queue\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

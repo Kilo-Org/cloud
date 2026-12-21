@@ -5244,5 +5244,24 @@
       "notifications": "Mitteilungen|Hinweise|Push-Benachrichtigungen",
       "privacy": "Nutzungsanalyse|Nachverfolgung|Datenschutz"
     }
+  },
+  "codingPlans": {
+    "title": "Coding-Pläne",
+    "profileSubtitle": "Coding-Plan-Abonnements anzeigen",
+    "intro": "Anbieterpläne, die mit Kilo Credits bezahlt werden.",
+    "emptyTitle": "Keine Coding-Pläne",
+    "emptyDescription": "Abonnierte Coding-Pläne werden hier angezeigt.",
+    "sectionLive": "Aktive Pläne",
+    "sectionEnded": "Beendete Pläne",
+    "statusCanceled": "Gekündigt",
+    "priceMonthly": "{{amount}} pro Monat",
+    "priceForDays": "{{amount}} alle {{days}} Tage",
+    "billingDateEndedAt": "Beendet am",
+    "billingDateGraceExpires": "Kulanzfrist endet",
+    "billingDateAccessEnds": "Zugriff endet",
+    "billingDateRenewsAt": "Verlängert sich am",
+    "attentionPastDue": "Zahlung muss vor {{date}} beglichen werden.",
+    "attentionPendingCancellation": "Zugriff bleibt bis {{date}} aktiv.",
+    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden."
   }
 }

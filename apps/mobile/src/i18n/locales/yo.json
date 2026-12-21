@@ -5164,5 +5164,24 @@
       "notifications": "ìfitónilétí|ìkìlọ̀",
       "privacy": "ìtúpalẹ̀|ìtọpinpin|àṣírí"
     }
+  },
+  "codingPlans": {
+    "title": "Àwọn Ètò Kóòdù",
+    "profileSubtitle": "Wo àwọn ìforúkọsílẹ̀ Ètò Kóòdù rẹ",
+    "intro": "Àwọn ètò olùpèsè tí a fi Kilo Credits san.",
+    "emptyTitle": "Kò sí Ètò Kóòdù",
+    "emptyDescription": "Àwọn Ètò Kóòdù tí o bá forúkọsílẹ̀ sí yóò farahàn níbí.",
+    "sectionLive": "Àwọn ètò tó ń ṣiṣẹ́",
+    "sectionEnded": "Àwọn ètò tó parí",
+    "statusCanceled": "Ti fagilé",
+    "priceMonthly": "{{amount}} lóṣù",
+    "priceForDays": "{{amount}} ní gbogbo {{days}} ọjọ́",
+    "billingDateEndedAt": "Ó parí ní",
+    "billingDateGraceExpires": "Àkókò ìdásẹ́yìn máa parí",
+    "billingDateAccessEnds": "Ìwọlé máa parí",
+    "billingDateRenewsAt": "Yóò sọ̀tún ní",
+    "attentionPastDue": "A nílò ìgbàpadà ìsanwó kí {{date}} tó dé.",
+    "attentionPendingCancellation": "Ìwọlé yóò ṣì wà lọ́nà títí dé {{date}}.",
+    "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun."
   }
 }

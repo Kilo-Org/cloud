@@ -5244,5 +5244,24 @@
       "notifications": "arifa|tahadhari",
       "privacy": "uchanganuzi|ufuatiliaji"
     }
+  },
+  "codingPlans": {
+    "title": "Mipango ya Uandishi wa Programu",
+    "profileSubtitle": "Tazama usajili wako wa Mipango ya Uandishi wa Programu",
+    "intro": "Mipango ya watoa huduma hulipwa kwa Kilo Credits.",
+    "emptyTitle": "Hakuna Mipango ya Uandishi wa Programu",
+    "emptyDescription": "Mipango ya Uandishi wa Programu unayojisajili itaonekana hapa.",
+    "sectionLive": "Mipango inayoendelea",
+    "sectionEnded": "Mipango iliyoisha",
+    "statusCanceled": "Imeghairiwa",
+    "priceMonthly": "{{amount}} kwa mwezi",
+    "priceForDays": "{{amount}} kila baada ya siku {{days}}",
+    "billingDateEndedAt": "Imeisha tarehe",
+    "billingDateGraceExpires": "Muda wa neema unaisha",
+    "billingDateAccessEnds": "Ufikiaji unaisha",
+    "billingDateRenewsAt": "Inasasishwa tarehe",
+    "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
+    "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
   }
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { test } from 'node:test';
-import { canonicalProxyReleasePayload, signProxyRelease } from './sign-proxy-release.mjs';
+import { canonicalProxyReleasePayload } from '../../../../sandbox-egress/src/proxy-release.ts';
+import { signProxyRelease } from './sign-proxy-release.mjs';
 import { digest, release } from './rollout.mjs';
 
 function fixture(matching = []) {
@@ -18,11 +19,12 @@ function fixture(matching = []) {
   const artifacts = new Map();
   const previous = targets.map((_, i) => {
     const bytes = Buffer.from('export default ' + (matching.includes(i) ? 42 : i));
-    artifacts.set(digest(bytes), bytes);
+    const previousUrl = 'https://example.org/previous/' + i;
+    artifacts.set(previousUrl, bytes);
     return JSON.stringify(
       signProxyRelease({
         bytes,
-        url: 'https://example.org/previous/' + i,
+        url: previousUrl,
         version: 'previous-' + i,
         keyId: 'fixture',
         privateKeyPem: privateKey,
@@ -45,10 +47,10 @@ function fixture(matching = []) {
     },
     url,
     baselineOrigin: 'https://example.org',
-    keys: { fixture: publicKey },
+    keys: { fixture: publicKey.export({ type: 'spki', format: 'pem' }) },
     sign: p => sign(null, p, privateKey).toString('base64'),
-    upload: (sha, bytes) => artifacts.set(sha, bytes),
-    checkArtifact: sha => assert.equal(digest(artifacts.get(sha)), sha),
+    upload: (sha, bytes) => artifacts.set(url(sha), bytes),
+    downloadArtifact: async url => artifacts.get(url),
     read: t => current[index(t)],
     write: (t, raw) => {
       const i = index(t);
@@ -85,14 +87,64 @@ function fixture(matching = []) {
   };
 }
 
+async function dualBaseline(io, raw, sha512) {
+  const { url, sha256, version } = JSON.parse(raw);
+  const pq = generateKeyPairSync('ml-dsa-87');
+  io.keys.pq = pq.publicKey.export({ type: 'spki', format: 'pem' });
+  const unsigned = {
+    format: 2,
+    version,
+    url,
+    sha256,
+    sha512:
+      sha512 ??
+      createHash('sha512')
+        .update(await io.downloadArtifact(url))
+        .digest('hex'),
+    keyId: 'pq',
+    ed25519: { keyId: 'fixture' },
+  };
+  const payload = canonicalProxyReleasePayload(unsigned);
+  return JSON.stringify({
+    ...unsigned,
+    mlDsa87Signature: sign(null, payload, pq.privateKey).toString('base64'),
+    ed25519: { keyId: 'fixture', signature: io.sign(payload) },
+  });
+}
+
+test('rolls back to a dual-signed baseline while still publishing format 1', async () => {
+  const { io, current, previous, request } = fixture();
+  previous[0] = await dualBaseline(io, previous[0]);
+  current[0] = previous[0];
+  const health = io.health;
+  let candidate;
+  io.health = async target => {
+    if (current[0] !== previous[0]) {
+      candidate = JSON.parse(current[0]);
+      return null;
+    }
+    return health(target);
+  };
+  await assert.rejects(release(io, request), /health timeout/);
+  assert.equal(candidate.format, 1);
+  assert.deepEqual(current, previous);
+  assert.deepEqual(io.state.pending, []);
+});
+
+test('rejects a signed SHA-512 mismatch even after checking the same URL and SHA-256', async () => {
+  const { io, current, request, writes } = fixture();
+  current[1] = await dualBaseline(io, current[0], '0'.repeat(128));
+  await assert.rejects(release(io, request), /SHA-512 mismatch/);
+  assert.deepEqual(writes, []);
+});
+
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {
   const { io, request } = fixture();
   const checks = new Map();
-  const checkArtifact = io.checkArtifact;
-  io.checkArtifact = async (sha, url) => {
-    const key = sha + '\0' + url;
-    checks.set(key, (checks.get(key) ?? 0) + 1);
-    await checkArtifact(sha, url);
+  const download = io.downloadArtifact;
+  io.downloadArtifact = async url => {
+    checks.set(url, (checks.get(url) ?? 0) + 1);
+    return download(url);
   };
   await release(io, request);
   assert.equal(checks.size, 5);
@@ -113,9 +165,10 @@ test('mixed rollout verifies the uploaded artifact even when preflight checked i
     ...manifest,
     signature: io.sign(canonicalProxyReleasePayload(manifest)),
   });
+  io.upload(sha256, request.bytes);
   const put = io.upload;
-  io.upload = (sha, bytes) => put(sha, Buffer.from('corrupt upload'));
-  await assert.rejects(release(io, request));
+  io.upload = sha => put(sha, Buffer.from('corrupt upload'));
+  await assert.rejects(release(io, request), /SHA-256 mismatch/);
   assert.deepEqual(writes, []);
 });
 
@@ -168,7 +221,10 @@ for (const [name, change] of Object.entries({
     current[2] = current[2].replace('previous', 'tampered');
   },
   'wrong signer': ({ io }) => {
-    io.keys.fixture = generateKeyPairSync('ed25519').publicKey;
+    io.keys.fixture = generateKeyPairSync('ed25519').publicKey.export({
+      type: 'spki',
+      format: 'pem',
+    });
   },
   'corrupt upload': ({ io }) => {
     const put = io.upload;

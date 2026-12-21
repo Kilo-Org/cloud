@@ -297,6 +297,15 @@ export async function getResourceDelegationAuthority(
   options?: { headers?: Headers; organizationId?: string }
 ): Promise<ResourceDelegationAuthority> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
+  return await resolveResourceDelegationAuthority(expectedUser, requestHeaders, options);
+}
+
+async function resolveResourceDelegationAuthority(
+  expectedUser: User,
+  requestHeaders: Headers,
+  options: { organizationId?: string } | undefined,
+  verifiedBearer?: VerifiedBearer
+): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
   const authorizationPresent = requestHeaders.has('authorization');
 
@@ -351,10 +360,14 @@ export async function getResourceDelegationAuthority(
   }
 
   let verified: VerifiedBearer;
-  try {
-    verified = await verifyApiBearer(bearer);
-  } catch {
-    unauthorized();
+  if (verifiedBearer) {
+    verified = verifiedBearer;
+  } else {
+    try {
+      verified = await verifyApiBearer(bearer);
+    } catch {
+      unauthorized();
+    }
   }
   if (verified.userId !== expectedUser.id) unauthorized();
   const claims = verified.claims;
@@ -596,6 +609,7 @@ export async function createControlTokenForRequest(
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
+  let verifiedForAuthority: VerifiedBearer | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
@@ -607,6 +621,7 @@ export async function createControlTokenForRequest(
     } catch {
       unauthorized();
     }
+    verifiedForAuthority = verified;
     const scope = verified.claims.cloudAgentAuthority;
     if (scope !== undefined) {
       if (
@@ -652,10 +667,12 @@ export async function createControlTokenForRequest(
       };
     }
   }
-  const authority = await getResourceDelegationAuthority(user, {
-    headers: requestHeaders,
-    organizationId: options?.organizationId,
-  });
+  const authority = await resolveResourceDelegationAuthority(
+    user,
+    requestHeaders,
+    { organizationId: options?.organizationId },
+    verifiedForAuthority
+  );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
   }

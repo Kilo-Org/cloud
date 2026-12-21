@@ -26,13 +26,13 @@ interface ModeRankings {
   orchestrator?: number;
 }
 
-interface ModelModeRankings {
-  [modelId: string]: ModeRankings;
-}
-
-interface ModelTokenCounts {
-  [modelId: string]: number; // Total tokens across all modes
-}
+const ALLOWED_MODE_RANKING_KEYS = new Set<string>([
+  'architect',
+  'code',
+  'ask',
+  'debug',
+  'orchestrator',
+]);
 
 interface WeeklyTokenDataPoint {
   date: string;
@@ -52,10 +52,6 @@ interface ChartDataUpdate {
   weeklyTokenUsage?: WeeklyTokenUsage;
 }
 
-interface ModelChartDataUpdates {
-  [normalizedModelName: string]: ChartDataUpdate;
-}
-
 const MODEL_UPDATE_CHUNK_SIZE = 500;
 
 /**
@@ -64,7 +60,7 @@ const MODEL_UPDATE_CHUNK_SIZE = 500;
  * Queries PostHog for model usage across all modes in the last 7 days
  * and returns structured data ready for database updates
  */
-async function fetchModeRankingsData(): Promise<ModelChartDataUpdates> {
+async function fetchModeRankingsData(): Promise<Map<string, ChartDataUpdate>> {
   console.log('[sync-internal-data] Fetching model usage data from PostHog...');
 
   // Query PostHog using the materialized view
@@ -90,35 +86,44 @@ limit 100000
   console.log('[sync-internal-data] Sample results:', results.slice(0, 10));
 
   // Group results by model
-  const modelRankings: ModelModeRankings = {};
-  const modelTokens: ModelTokenCounts = {};
+  const modelRankings = new Map<string, ModeRankings>();
+  const modelTokens = new Map<string, number>();
   const modesSeen = new Set<string>();
   for (const [mode, rank, model, tokens] of results) {
-    modesSeen.add(mode);
-    if (!modelRankings[model]) {
-      modelRankings[model] = {};
+    if (typeof mode === 'string') {
+      modesSeen.add(mode);
     }
-    modelRankings[model][mode as keyof ModeRankings] = rank;
+    if (typeof model !== 'string' || model.length === 0) {
+      continue;
+    }
+    if (typeof mode === 'string' && ALLOWED_MODE_RANKING_KEYS.has(mode)) {
+      let rankings = modelRankings.get(model);
+      if (!rankings) {
+        rankings = {};
+        modelRankings.set(model, rankings);
+      }
+      rankings[mode as keyof ModeRankings] = rank;
+    }
 
     // Accumulate total tokens across all modes
-    modelTokens[model] = (modelTokens[model] || 0) + tokens;
+    modelTokens.set(model, (modelTokens.get(model) ?? 0) + tokens);
   }
 
   console.log('[sync-internal-data] Modes found in data:', Array.from(modesSeen));
 
-  console.log(
-    `[sync-internal-data] Processed rankings for ${Object.keys(modelRankings).length} unique models`
-  );
+  console.log(`[sync-internal-data] Processed rankings for ${modelRankings.size} unique models`);
 
-  // Build the chart data updates object
+  // Build the chart data updates object for every model with a token total,
+  // including models that only appear under modes without a ranking slot.
   const lastUpdated = new Date().toISOString();
-  const chartDataUpdates: ModelChartDataUpdates = {};
+  const chartDataUpdates = new Map<string, ChartDataUpdate>();
 
-  for (const [normalizedModelName, rankings] of Object.entries(modelRankings)) {
-    chartDataUpdates[normalizedModelName] = {
-      modeRankings: { ...rankings, lastUpdated },
-      last7DaysTokens: modelTokens[normalizedModelName] || 0,
-    };
+  for (const [normalizedModelName, last7DaysTokens] of modelTokens) {
+    const rankings = modelRankings.get(normalizedModelName);
+    chartDataUpdates.set(normalizedModelName, {
+      ...(rankings ? { modeRankings: { ...rankings, lastUpdated } } : {}),
+      last7DaysTokens,
+    });
   }
 
   return chartDataUpdates;
@@ -130,7 +135,7 @@ limit 100000
  * Queries PostHog for daily token usage per model over the last 7 days
  * and returns structured time-series data ready for charting
  */
-async function fetchWeeklyTokenUsage(): Promise<ModelChartDataUpdates> {
+async function fetchWeeklyTokenUsage(): Promise<Map<string, ChartDataUpdate>> {
   console.log('[sync-internal-data] Fetching weekly token usage data from PostHog...');
 
   // Query PostHog for daily token usage by model over the last 7 days
@@ -155,33 +160,38 @@ limit 100000
   console.log('[sync-internal-data] Sample weekly token results:', results.slice(0, 10));
 
   // Group results by model
-  const modelWeeklyData: Record<string, WeeklyTokenDataPoint[]> = {};
+  const modelWeeklyData = new Map<string, WeeklyTokenDataPoint[]>();
 
   for (const [date, model, tokens] of results) {
-    if (!modelWeeklyData[model]) {
-      modelWeeklyData[model] = [];
+    if (typeof model !== 'string' || model.length === 0) {
+      continue;
     }
-    modelWeeklyData[model].push({ date, tokens });
+    let dataPoints = modelWeeklyData.get(model);
+    if (!dataPoints) {
+      dataPoints = [];
+      modelWeeklyData.set(model, dataPoints);
+    }
+    dataPoints.push({ date, tokens });
   }
 
   console.log(
-    `[sync-internal-data] Processed weekly token data for ${Object.keys(modelWeeklyData).length} unique models`
+    `[sync-internal-data] Processed weekly token data for ${modelWeeklyData.size} unique models`
   );
 
   // Build the chart data updates object
   const lastUpdated = new Date().toISOString();
-  const chartDataUpdates: ModelChartDataUpdates = {};
+  const chartDataUpdates = new Map<string, ChartDataUpdate>();
 
-  for (const [normalizedModelName, dataPoints] of Object.entries(modelWeeklyData)) {
+  for (const [normalizedModelName, dataPoints] of modelWeeklyData) {
     // Sort data points by date to ensure chronological order
     dataPoints.sort((a, b) => a.date.localeCompare(b.date));
 
-    chartDataUpdates[normalizedModelName] = {
+    chartDataUpdates.set(normalizedModelName, {
       weeklyTokenUsage: {
         dataPoints,
         lastUpdated,
       },
-    };
+    });
   }
 
   return chartDataUpdates;
@@ -201,8 +211,8 @@ export async function syncInternalUsageStats(): Promise<void> {
 
   // Fetch weekly token usage data and merge it
   const weeklyTokenUsage = await fetchWeeklyTokenUsage();
-  for (const [model, data] of Object.entries(weeklyTokenUsage)) {
-    chartDataUpdates[model] = { ...chartDataUpdates[model], ...data };
+  for (const [model, data] of weeklyTokenUsage) {
+    chartDataUpdates.set(model, { ...chartDataUpdates.get(model), ...data });
   }
 
   // Get ALL existing model stats to match normalized model names to openrouterId
@@ -221,7 +231,7 @@ export async function syncInternalUsageStats(): Promise<void> {
   const updatesByModelId = new Map<string, ChartDataUpdate>();
 
   // Update each model's chartData with mode rankings
-  for (const [normalizedModelName, updateData] of Object.entries(chartDataUpdates)) {
+  for (const [normalizedModelName, updateData] of chartDataUpdates) {
     // Try to find matching model in database
     // The normalized model name from PostHog might not exactly match openrouterId
     // We need to handle various cases like:

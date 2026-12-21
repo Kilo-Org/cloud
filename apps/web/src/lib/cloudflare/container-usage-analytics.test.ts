@@ -5,9 +5,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 import {
+  ContainerUsageAnalyticsError,
   queryContainerUsageAnalytics,
   type ContainerUsageAnalyticsOptions,
 } from './container-usage-analytics';
+import { postCloudflareAnalyticsGraphql } from './analytics-graphql';
 
 const ACCOUNT_ID = 'account-id';
 const API_TOKEN = 'analytics-token';
@@ -321,6 +323,7 @@ describe('queryContainerUsageAnalytics', () => {
       const error = await queryContainerUsageAnalytics(input, { ...options, fetch }).catch(
         (e: unknown) => e
       );
+      expect(error).toBeInstanceOf(ContainerUsageAnalyticsError);
       expect(error).toMatchObject({ code, message });
       expect(error).not.toHaveProperty('cause');
     }
@@ -645,6 +648,49 @@ describe('queryContainerUsageAnalytics', () => {
       'containersUsageAdaptiveGroups run run-15 window 0 returned partial data.',
     ]);
     expect(result.rows.map(row => row.applicationId)).toEqual(['app-first', 'app-second']);
+  });
+
+  it('enforces the shared transport response and retained byte limits before JSON parsing', async () => {
+    const oversizedFetch = jest.fn(
+      async () => new Response('x'.repeat(17))
+    ) as typeof globalThis.fetch;
+    const oversizedError = await postCloudflareAnalyticsGraphql({
+      fetchImpl: oversizedFetch,
+      token: API_TOKEN,
+      timeoutMs: 100,
+      query: 'query {}',
+      variables: {},
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: { maxBytes: 16, code: 'capped', message: 'response cap exceeded' },
+    }).catch((error: unknown) => error);
+    expect(oversizedError).toBeInstanceOf(ContainerUsageAnalyticsError);
+    expect(oversizedError).toMatchObject({ code: 'capped', message: 'response cap exceeded' });
+
+    const retainedBytes = { value: 0 };
+    const retainedFetch = jest.fn(
+      async () => new Response('{"ok":true}')
+    ) as typeof globalThis.fetch;
+    const retainedError = await postCloudflareAnalyticsGraphql({
+      fetchImpl: retainedFetch,
+      token: API_TOKEN,
+      timeoutMs: 100,
+      query: 'query {}',
+      variables: {},
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: { maxBytes: 100, code: 'capped', message: 'response cap exceeded' },
+      retainedSizeLimit: {
+        retainedBytes,
+        maxBytes: 5,
+        code: 'retained_capped',
+        message: 'retained cap exceeded',
+      },
+    }).catch((error: unknown) => error);
+    expect(retainedError).toBeInstanceOf(ContainerUsageAnalyticsError);
+    expect(retainedError).toMatchObject({
+      code: 'retained_capped',
+      message: 'retained cap exceeded',
+    });
+    expect(retainedBytes.value).toBe(11);
   });
 
   it('stops dispatching queued batches after a batch failure without unhandled rejections', async () => {

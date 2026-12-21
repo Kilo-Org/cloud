@@ -2,9 +2,10 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
-import type {
-  CloudAgentQueueReport,
-  CloudAgentRunStateReport,
+import {
+  DIAGNOSTIC_RETENTION_MS,
+  type CloudAgentQueueReport,
+  type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import {
@@ -15,7 +16,7 @@ import { SESSION_ID_RE } from '../shared/protocol.js';
 
 export const CLOUD_AGENT_REPORT_RETENTION_DAYS = 90;
 export const CLOUD_AGENT_RETENTION_BATCH_SIZE = 500;
-const CLOUD_AGENT_ERROR_RETENTION_DAYS = 30;
+const DIAGNOSTIC_RETENTION_DAYS = DIAGNOSTIC_RETENTION_MS / (24 * 60 * 60 * 1000);
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
 const cloudAgentSessionIdSchema = z.string().regex(SESSION_ID_RE);
@@ -59,13 +60,10 @@ const recordSessionFailureSchema = z
     if (!input.diagnostic) return;
     const occurredAt = Date.parse(input.occurredAt);
     const expiresAt = Date.parse(input.diagnostic.errorExpiresAt);
-    if (
-      expiresAt <= occurredAt ||
-      expiresAt - occurredAt > CLOUD_AGENT_ERROR_RETENTION_DAYS * 24 * 60 * 60 * 1000
-    ) {
+    if (expiresAt <= occurredAt || expiresAt - occurredAt > DIAGNOSTIC_RETENTION_MS) {
       ctx.addIssue({
         code: 'custom',
-        message: 'Diagnostic expiry must be after failure time and within 30 days',
+        message: `Diagnostic expiry must be after failure time and within ${DIAGNOSTIC_RETENTION_DAYS} days`,
         path: ['diagnostic', 'errorExpiresAt'],
       });
     }
@@ -329,7 +327,7 @@ function validDiagnostic(run: CloudAgentRunStateReport['run'], now: string) {
   if (
     expiresAt <= Date.parse(now) ||
     expiresAt <= terminalAt ||
-    expiresAt - terminalAt > CLOUD_AGENT_ERROR_RETENTION_DAYS * 24 * 60 * 60 * 1000
+    expiresAt - terminalAt > DIAGNOSTIC_RETENTION_MS
   ) {
     return undefined;
   }

@@ -8,7 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
-import type { ChallengeResult, PasskeyDescriptor } from '../../src/signin/store';
+import type { ChallengeResult, PasskeyDescriptor, RegistrationInput } from '../../src/signin/store';
 import {
   RegistrationResponseSchema,
   handlePasskeyOptions,
@@ -18,21 +18,24 @@ import { AuthenticationResponseSchema } from '../../src/signin/passkey/assertion
 import { handleSecretCrudConfirmFinish } from '../../src/signin/secret-crud-confirm';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
 import { config, noSignInMethods } from '../runtime/test-env';
-import { BE, BS, UP_UV, coseKey, passkeyAssertion as assertionOf } from '../passkey-support';
+import {
+  BE,
+  BS,
+  UP_UV,
+  passkeyCredential,
+  passkeyAssertion as assertionOf,
+} from '../passkey-support';
 
-/**
- * A passkey sign-in against a real P-256 assertion: the real verification library checks the
- * signature, and the fake store answers with the credential this test generates, so the success
- * path runs as it does in production. It proves a successful sign-in sets the session cookie and
- * names the method for the page's "Last used" badge (src/signin/passkey/ceremonies.ts).
- */
 const encoder = new TextEncoder();
 
 /**
- * A `none` attestation of a fresh device-bound ES256 credential, as a browser's registration
+ * A `none` attestation of a fresh device-bound credential, as a browser's registration
  * returns it, from the authenticator `aaguid` names (none by default).
  */
-async function registrationOf(aaguid: Uint8Array = new Uint8Array(16)) {
+async function registrationOf(
+  aaguid: Uint8Array = new Uint8Array(16),
+  curve: 'P-256' | 'P-384' = 'P-256'
+) {
   const { rpId } = config.relyingParty;
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const clientData = encoder.encode(
@@ -43,15 +46,8 @@ async function registrationOf(aaguid: Uint8Array = new Uint8Array(16)) {
       crossOrigin: false,
     })
   );
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-    'sign',
-    'verify',
-  ]);
-  if (!('publicKey' in pair)) throw new Error('expected an ECDSA key pair');
-  const exported = await crypto.subtle.exportKey('raw', pair.publicKey);
-  if (!(exported instanceof ArrayBuffer)) throw new Error('expected binary key bytes');
-  const raw = new Uint8Array(exported);
-  const credentialId = crypto.getRandomValues(new Uint8Array(32));
+  const credential = await passkeyCredential(curve);
+  const credentialId = credential.id;
   const authenticatorData = Buffer.concat([
     Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
     // User present, verified, and attested credential data; a sign count of 0.
@@ -60,10 +56,11 @@ async function registrationOf(aaguid: Uint8Array = new Uint8Array(16)) {
     Buffer.from(aaguid),
     Buffer.from([0, credentialId.length]),
     credentialId,
-    coseKey(raw.subarray(1, 33), raw.subarray(33)),
+    credential.publicKey,
   ]);
   const id = Buffer.from(credentialId).toString('base64url');
   return {
+    credential,
     credentialId: id,
     body: {
       ceremony: 'registration' as const,
@@ -86,19 +83,30 @@ async function registrationOf(aaguid: Uint8Array = new Uint8Array(16)) {
 }
 
 describe('passkey sign-in', () => {
-  it('sets the session and the last-used cookie on a verified assertion', async () => {
-    const assertion = await assertionOf();
+  it.each(['P-256', 'P-384'] as const)('registers and signs in with %s', async curve => {
+    const registration = await registrationOf(undefined, curve);
+    const passkeyId = crypto.randomUUID();
+    let saved: RegistrationInput | undefined;
     const store = fakeSignIn({
-      readAssertion: async () => ({
-        outcome: 'ok',
-        passkeyId: crypto.randomUUID(),
-        accountId: 'account-1',
-        publicKey: assertion.publicKey,
-        signCount: 0n,
-        userHandle: assertion.userHandle,
-        transports: [],
-        backupEligible: true,
-      }),
+      registerPasskey: async input => {
+        saved = input;
+        return { outcome: 'registered', passkeyId, accepted: [] };
+      },
+      readAssertion: async ({ credentialId }) => {
+        if (!saved || !Buffer.from(credentialId).equals(saved.credentialId)) {
+          return { outcome: 'unknown_passkey' };
+        }
+        return {
+          outcome: 'ok',
+          passkeyId,
+          accountId: 'account-1',
+          publicKey: saved.publicKey,
+          signCount: saved.signCount,
+          userHandle: registration.credential.userHandle,
+          transports: saved.transports,
+          backupEligible: saved.backupEligible,
+        };
+      },
       completeSignIn: async () => ({
         outcome: 'signed_in',
         session: {
@@ -109,6 +117,12 @@ describe('passkey sign-in', () => {
         },
       }),
     });
+    const enrolled = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', registration.body, { cookie: 'A'.repeat(43) }),
+      store.deps
+    );
+    expect(enrolled.status).toBe(201);
+    const assertion = await assertionOf({ credential: registration.credential });
     const response = await handlePasskeyVerify(
       pageJson('/signin/passkey/verify', assertion.body),
       store.deps
@@ -118,7 +132,11 @@ describe('passkey sign-in', () => {
     const cookies = (response.headers.get('Set-Cookie') ?? '').split(/,\s*(?=__Host-)/);
     expect(cookies).toContain(lastMethodCookie('passkey'));
     expect(cookies.some(cookie => cookie.startsWith('__Host-uts_session='))).toBe(true);
-    expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'completeSignIn']);
+    expect(store.calls.map(call => call.method)).toEqual([
+      'registerPasskey',
+      'readAssertion',
+      'completeSignIn',
+    ]);
   });
 
   it('names the verified address when the account requires SSO, and sets no session', async () => {
@@ -230,6 +248,29 @@ describe('passkey sign-in', () => {
       expect(await response.json()).toEqual(expected);
     }
   );
+
+  it('offers ES384 first and only ES256 as a registration fallback', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({
+        outcome: 'created',
+        registration: { accountEmail: 'user@example.com', userHandle: new Uint8Array(32) },
+        passkeys: [],
+      }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'registration' }, { cookie: 'A'.repeat(43) }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      options: {
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -35 },
+          { type: 'public-key', alg: -7 },
+        ],
+      },
+    });
+  });
 
   it('answers a registration with every passkey the account now accepts', async () => {
     const registration = await registrationOf();

@@ -5158,5 +5158,24 @@
       "notifications": "แจ้งเตือน|การเตือน",
       "privacy": "การวิเคราะห์|การติดตาม"
     }
+  },
+  "codingPlans": {
+    "title": "แผนการเขียนโค้ด",
+    "profileSubtitle": "ดูการสมัครใช้แผนการเขียนโค้ดของคุณ",
+    "intro": "แผนของผู้ให้บริการที่ชำระด้วย Kilo Credits",
+    "emptyTitle": "ไม่มีแผนการเขียนโค้ด",
+    "emptyDescription": "แผนการเขียนโค้ดที่คุณสมัครใช้จะปรากฏที่นี่",
+    "sectionLive": "แผนที่ใช้งานอยู่",
+    "sectionEnded": "แผนที่สิ้นสุดแล้ว",
+    "statusCanceled": "ยกเลิกแล้ว",
+    "priceMonthly": "{{amount}} ต่อเดือน",
+    "priceForDays": "{{amount}} ทุก {{days}} วัน",
+    "billingDateEndedAt": "สิ้นสุดเมื่อ",
+    "billingDateGraceExpires": "ระยะผ่อนผันหมดอายุ",
+    "billingDateAccessEnds": "สิทธิ์การเข้าถึงสิ้นสุด",
+    "billingDateRenewsAt": "ต่ออายุเมื่อ",
+    "attentionPastDue": "ต้องชำระเงินให้เรียบร้อยก่อน {{date}}",
+    "attentionPendingCancellation": "สิทธิ์การเข้าถึงยังใช้งานได้จนถึง {{date}}",
+    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้"
   }
 }

@@ -315,7 +315,7 @@ const EXCEPTIONS = {
   'packages/encryption/src/ssh-signing.ts': {
     reason:
       'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
-    signals: { primitive: 2 },
+    signals: { primitive: 1 },
     pins: [
       'export async function verifyGitCommitSshSigRawSignature(',
       'export async function signGitCommitSshSigWithRawSigner(',
@@ -469,7 +469,11 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/git-token-assertion.ts': {
     reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
     signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
-    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+    pins: [
+      'export async function verifyGitUserAssertion(',
+      'key?.alg !== alg',
+      'algorithms: [key.alg]',
+    ],
   },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:

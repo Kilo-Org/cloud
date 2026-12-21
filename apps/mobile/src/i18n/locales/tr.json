@@ -5244,5 +5244,24 @@
       "notifications": "uyarılar|anlık bildirimler",
       "privacy": "analiz|takip|gizlilik"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlama Planları",
+    "profileSubtitle": "Kodlama Planı aboneliklerinizi görüntüleyin",
+    "intro": "Kilo Kredileriyle ödenen sağlayıcı planları.",
+    "emptyTitle": "Kodlama Planı Yok",
+    "emptyDescription": "Abone olduğunuz Kodlama Planları burada görünecek.",
+    "sectionLive": "Etkin planlar",
+    "sectionEnded": "Sona eren planlar",
+    "statusCanceled": "İptal edildi",
+    "priceMonthly": "{{amount}} / ay",
+    "priceForDays": "{{amount}} her {{days}} günde bir",
+    "billingDateEndedAt": "Bitiş tarihi",
+    "billingDateGraceExpires": "Ek süre sona eriyor",
+    "billingDateAccessEnds": "Erişim sona eriyor",
+    "billingDateRenewsAt": "Yenilenme tarihi",
+    "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
+    "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
   }
 }

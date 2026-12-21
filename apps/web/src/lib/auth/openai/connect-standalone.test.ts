@@ -20,7 +20,7 @@ import type * as Browser from '@kilocode/web-shared/lib/uts-bff/web-browser-auth
 import type * as Accounts from '@/lib/user';
 import type * as Sessions from '@kilocode/web-shared/lib/user/server';
 import type { findUserById as FindUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import type { isSignInMethodLinkAllowed as IsLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import type { authorizeSignInMethodChange as AuthorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import type { ensureMemberOrganizationAccess as EnsureMember } from '@kilocode/web-shared/routers/organizations/utils';
 import type * as Connections from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { probeOpenAiChatGptEligibility as Eligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
@@ -107,7 +107,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 }));
 
 jest.mock('@/lib/auth/sign-in-method-change', () => ({
-  isSignInMethodLinkAllowed: jest.fn(),
+  authorizeSignInMethodChange: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
@@ -151,7 +151,7 @@ let browser: jest.Mocked<typeof Browser>;
 let accounts: jest.Mocked<typeof Accounts>;
 let sessions: jest.Mocked<typeof Sessions>;
 let findUserById: jest.MockedFunction<typeof FindUserById>;
-let isLinkAllowed: jest.MockedFunction<typeof IsLinkAllowed>;
+let authorizeSignInMethodChange: jest.MockedFunction<typeof AuthorizeSignInMethodChange>;
 let ensureMember: jest.MockedFunction<typeof EnsureMember>;
 let connections: jest.Mocked<typeof Connections>;
 let eligibility: jest.MockedFunction<typeof Eligibility>;
@@ -173,9 +173,7 @@ beforeAll(async () => {
   accounts = jest.mocked(await import('@/lib/user'));
   sessions = jest.mocked(await import('@kilocode/web-shared/lib/user/server'));
   ({ findUserById } = jest.mocked(await import('@kilocode/web-shared/lib/user/find-user-by-id')));
-  ({ isSignInMethodLinkAllowed: isLinkAllowed } = jest.mocked(
-    await import('@/lib/auth/sign-in-method-change')
-  ));
+  ({ authorizeSignInMethodChange } = jest.mocked(await import('@/lib/auth/sign-in-method-change')));
   ({ ensureMemberOrganizationAccess: ensureMember } = jest.mocked(
     await import('@kilocode/web-shared/routers/organizations/utils')
   ));
@@ -272,7 +270,7 @@ beforeEach(() => {
     verifiedExpiresAt: '2099-01-01T00:00:00.000Z',
   });
   findUserById.mockResolvedValue(USER);
-  isLinkAllowed.mockResolvedValue(true);
+  authorizeSignInMethodChange.mockResolvedValue({ refusal: null, ssoAuthority: null });
   ensureMember.mockResolvedValue('owner');
   mockAssertOrgAuthorized.mockResolvedValue(true);
   eligibility.mockResolvedValue(true);
@@ -538,7 +536,10 @@ describe('standalone OpenAI BYOK connect flow', () => {
 
     // 4. SSO-disallowed account is refused cleanly
     nextIdTokenNonceOverride = undefined;
-    isLinkAllowed.mockResolvedValue(false);
+    authorizeSignInMethodChange.mockResolvedValue({
+      refusal: 'ssoLinkNotAllowed',
+      ssoAuthority: null,
+    });
     const ssoRefused = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=${state}`, {
         headers: { cookie: `${BINDING_COOKIE}; ${binder}` },

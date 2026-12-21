@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { creationInProgress, operationConflict } from '../../session/session-conflict.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -255,14 +256,6 @@ const WORKTREE_DELETING_INGEST_CODE = 'worktree_deleting';
 
 function sourceRejected(): TRPCError {
   return new TRPCError({ code: 'BAD_REQUEST', message: 'worktree_source_not_eligible' });
-}
-
-function operationConflict(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
-}
-
-function creationInProgress(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
 }
 
 function creationFailed(): TRPCError {

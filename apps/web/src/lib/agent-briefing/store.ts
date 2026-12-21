@@ -259,6 +259,11 @@ async function sourceSessionsById(
   return new Map(sessions.map(session => [session.session_id, session]));
 }
 
+// All-or-nothing source-scope check: every captured source must still exist in the report's
+// same context (not deleted or moved to another context, matched here by organization_id) and
+// must not have had its excerpt scope changed (briefing_excerpt_scope_changed_at) after
+// row.captured_at. If any source fails this check, the entire report is withheld (never
+// partially disclosed or refreshed).
 function sourcesRemainAccessible(
   row: BriefingReportRow,
   ids: string[],

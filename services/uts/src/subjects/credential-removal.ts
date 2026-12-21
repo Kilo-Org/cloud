@@ -12,7 +12,6 @@ import {
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
@@ -25,19 +24,14 @@ import {
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
-import {
-  beginAuthorityEffect,
-  rejectAuthorityEffect,
-  restoreHeldAccount,
-  settleAuthorityEffect,
-} from './held-effects';
-import { recordOperation, replayCredentialOperation } from './operation-receipts';
+import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
+import { recordOperation } from './operation-receipts';
+import { beginCredentialOperation, settleCredentialResult } from './sync-operation';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
 const operation = 'credential_removal_sync';
 const effectKind = 'credential-removal';
-const recoveryError = 'credential_recovery_required';
 
 /**
  * `required` is the live policy of the account's mailbox domain the caller resolved before its
@@ -68,13 +62,15 @@ export async function syncCredentialRemoval(
     ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }
   const method = credential.kind === 'identity' ? credential.provider : 'passkey';
-  await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, {
+  const { effect, replay } = await beginCredentialOperation(tx, {
     subject,
     operationId,
     workload,
     kind: effectKind,
     mirrorReconciliation: input.mirrorReconciliation,
+    operation,
+    sourceVersion: version,
+    ref,
     body: {
       operation_id: operationId,
       subject,
@@ -83,11 +79,6 @@ export async function syncCredentialRemoval(
       source_version: version,
       assurance: request.assurance,
     },
-  });
-  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
-    effect,
-    effectKind,
-    ref,
   });
   if (replay !== null) return replay;
   const a = accounts;
@@ -241,13 +232,13 @@ export async function syncCredentialRemoval(
     ref,
     recoveryRequired,
   });
-  const result = recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({
-        outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
-        feedEntries,
-      } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  return settleCredentialResult(
+    tx,
+    { subject, operationId, effectKind, effect },
+    {
+      recoveryRequired,
+      outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
+      feedEntries,
+    }
+  );
 }

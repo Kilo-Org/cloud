@@ -5244,5 +5244,24 @@
       "notifications": "cảnh báo|thông báo đẩy",
       "privacy": "phân tích|theo dõi"
     }
+  },
+  "codingPlans": {
+    "title": "Gói lập trình",
+    "profileSubtitle": "Xem các gói lập trình bạn đã đăng ký",
+    "intro": "Các gói nhà cung cấp được thanh toán bằng Kilo Credits.",
+    "emptyTitle": "Không có gói lập trình nào",
+    "emptyDescription": "Các gói lập trình bạn đăng ký sẽ xuất hiện ở đây.",
+    "sectionLive": "Gói đang hoạt động",
+    "sectionEnded": "Gói đã kết thúc",
+    "statusCanceled": "Đã hủy",
+    "priceMonthly": "{{amount}} mỗi tháng",
+    "priceForDays": "{{amount}} mỗi {{days}} ngày",
+    "billingDateEndedAt": "Đã kết thúc vào",
+    "billingDateGraceExpires": "Hết thời gian ân hạn",
+    "billingDateAccessEnds": "Quyền truy cập kết thúc",
+    "billingDateRenewsAt": "Gia hạn vào",
+    "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
+    "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
   }
 }

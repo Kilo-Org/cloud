@@ -3,10 +3,10 @@ import {
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
 import {
+  dataExportClientConfig,
   MAX_POOL_CONNECTIONS,
   parseDataExportDatabaseUrl,
   QUERY_TIMEOUT_MS,
-  resolveSslConfig,
 } from './db';
 import type { DataExportDb } from './db';
 
@@ -75,7 +75,10 @@ describe('parseDataExportDatabaseUrl', () => {
   });
 });
 
-describe('resolveSslConfig', () => {
+describe('dataExportClientConfig', () => {
+  function resolveSslConfig(host: string) {
+    return dataExportClientConfig(`postgresql://${host}:5432/data_export`).ssl;
+  }
   const originalCa = process.env.DATABASE_CA;
   const originalExportCa = process.env.DATA_EXPORT_DATABASE_CA;
 
@@ -90,9 +93,7 @@ describe('resolveSslConfig', () => {
   });
 
   it('treats a bracketed IPv6 loopback as local', () => {
-    // new URL('postgresql://u:p@[::1]:5432/db').hostname === '[::1]'
-    expect(resolveSslConfig(new URL('postgresql://u:p@[::1]:5432/db').hostname)).toBe(false);
-    expect(resolveSslConfig('::1')).toBe(false);
+    expect(resolveSslConfig('[::1]')).toBe(false);
   });
 
   it('requires TLS for remote hosts even with no CA configured', () => {
@@ -102,6 +103,7 @@ describe('resolveSslConfig', () => {
     // The failure mode that matters: a missing CA must not silently downgrade a
     // remote connection to plaintext.
     expect(resolveSslConfig('aws-0-eu-central-1.pooler.supabase.com')).toEqual({
+      minVersion: 'TLSv1.3',
       rejectUnauthorized: true,
     });
   });
@@ -112,6 +114,7 @@ describe('resolveSslConfig', () => {
 
     expect(resolveSslConfig('db.example.supabase.co')).toEqual({
       ca: 'export-ca',
+      minVersion: 'TLSv1.3',
       rejectUnauthorized: true,
       servername: 'db.example.supabase.co',
     });

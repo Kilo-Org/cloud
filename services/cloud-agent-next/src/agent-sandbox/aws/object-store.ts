@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/aws-client';
 import {
   AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES,
+  awsS3BucketNameRegex,
   parseAwsEc2HostObjectKey,
 } from '@kilocode/worker-utils/aws-ec2';
 
@@ -24,8 +25,7 @@ export function createAwsObjectStore(input: {
   bucket: string;
   fetch?: AwsFetch;
 }): AwsEc2ObjectStore {
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(input.bucket))
-    throw new Error('Invalid AWS artifact bucket');
+  if (!awsS3BucketNameRegex.test(input.bucket)) throw new Error('Invalid AWS artifact bucket');
   const client = createAwsClient({ ...input, service: 's3' });
   function instanceTarget(key: string, prefix: 'launch' | 'stopped'): URL {
     const parsed = parseAwsEc2HostObjectKey(key);

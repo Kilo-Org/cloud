@@ -1,6 +1,7 @@
 import type { Env, SandboxId, SessionId, SessionContext } from '../types.js';
 
 import type { MCPSecretValue } from '../router/schemas.js';
+import type { TerminalErrorCode } from '../shared/terminal-errors.js';
 import type { SessionMetadata } from './session-metadata.js';
 
 /**
@@ -52,6 +53,10 @@ export type CloudAgentSessionState = SessionMetadata;
 export type OperationResult<T = void> = {
   success: boolean;
   error?: string;
+  /** Typed terminal failure code; absent on older actors' results. */
+  errorCode?: TerminalErrorCode;
+  /** Whether the terminal failure may be retried; absent on older actors' results. */
+  retryable?: boolean;
   data?: T;
 };
 

@@ -1,25 +1,20 @@
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import { TRPCError } from '@trpc/server';
-import * as z from 'zod';
-import type { EnvironmentRepositoryEntry } from '@kilocode/cloud-agent-profile';
+import type * as z from 'zod';
+import {
+  environmentRepositorySelectionListSchema,
+  environmentRepositorySelectionSchema,
+  type EnvironmentRepositoryEntry,
+} from '@kilocode/cloud-agent-profile';
 import {
   buildGitLabCloneUrl,
   getGitLabInstanceUrlForOrganization,
   getGitLabInstanceUrlForUser,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 
-export const createRepositorySchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    fullName: z.string().min(1).max(500),
-    workspaceUuid: z.uuid(),
-    repositoryUuid: z.uuid(),
-  }),
-]);
+export const createRepositorySchema = environmentRepositorySelectionSchema;
 
-export const environmentRepositoryListSchema = z.array(createRepositorySchema).min(1).max(100);
+export const environmentRepositoryListSchema = environmentRepositorySelectionListSchema;
 
 async function resolveGitLabInstanceUrl(
   userId: string,

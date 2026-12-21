@@ -643,11 +643,17 @@ async function headFromObjects(
   const launchNext = (): boolean => {
     const feed = order[next];
     if (feed === undefined) return false;
-    let timeoutMs = FEED_HEAD_TIMEOUT_MS;
+    // A healthy pair shares one 1,700 ms window: the primary stays eligible until the hedge's
+    // 1,400 ms cap lands, while a skipped peer keeps the primary at 1,400 ms so the sequential
+    // fallback still fits inside the slot's remaining budget.
+    let timeoutMs =
+      next === 0 && order[1] !== undefined && isHealthyFeed(state, order[1], Date.now())
+        ? FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS
+        : FEED_HEAD_TIMEOUT_MS;
     if (deadline !== undefined) {
       const budget = deadline - Date.now() - HTTPS_READ_OVERHEAD_MS;
       if (budget <= 0) return false;
-      timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, budget);
+      timeoutMs = Math.min(timeoutMs, budget);
     }
     next += 1;
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker

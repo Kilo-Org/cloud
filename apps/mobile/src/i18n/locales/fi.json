@@ -5244,5 +5244,24 @@
       "notifications": "ilmoitukset|hälytykset|push-ilmoitukset",
       "privacy": "analytiikka|seuranta"
     }
+  },
+  "codingPlans": {
+    "title": "Koodaussuunnitelmat",
+    "profileSubtitle": "Näytä Koodaussuunnitelmiesi tilaukset",
+    "intro": "Palveluntarjoajien suunnitelmat, jotka maksetaan Kilo-krediiteillä.",
+    "emptyTitle": "Ei Koodaussuunnitelmia",
+    "emptyDescription": "Tilaamasi Koodaussuunnitelmat näkyvät täällä.",
+    "sectionLive": "Aktiiviset suunnitelmat",
+    "sectionEnded": "Päättyneet suunnitelmat",
+    "statusCanceled": "Peruutettu",
+    "priceMonthly": "{{amount}} kuukaudessa",
+    "priceForDays": "{{amount}} {{days}} päivän välein",
+    "billingDateEndedAt": "Päättyi",
+    "billingDateGraceExpires": "Lisäaika päättyy",
+    "billingDateAccessEnds": "Käyttöoikeus päättyy",
+    "billingDateRenewsAt": "Uusiutuu",
+    "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
+    "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
   }
 }

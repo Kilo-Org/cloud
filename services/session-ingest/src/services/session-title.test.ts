@@ -160,4 +160,20 @@ describe('applyReportedSessionTitle', () => {
       applyReportedSessionTitle(db, { ...baseParams, input: input('Generated title', true) })
     ).resolves.toEqual({ kind: 'applied', row: generatedRow });
   });
+
+  it('requires active organization access in both the read and write predicates', async () => {
+    const { db, queries } = makeDb({
+      existing: { title: PLACEHOLDER, updated_at: EXISTING_UPDATED_AT },
+    });
+
+    await expect(
+      applyReportedSessionTitle(db, { ...baseParams, input: input(REAL_TITLE, false) })
+    ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
+    expect(queries).toHaveLength(2);
+    for (const query of queries) {
+      expect(query.sql).toContain('organization_memberships');
+      expect(query.sql).toContain('"organizations"');
+      expect(query.sql).toMatch(/"organization_id"\s+is\s+null/i);
+    }
+  });
 });

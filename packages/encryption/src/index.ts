@@ -119,12 +119,17 @@ export {
   SshSigningError,
   parseOpenSshEd25519PrivateKey,
   parseOpenSshEd25519PublicKey,
+  parseOpenSshP384PublicKey,
   sshEd25519PublicKeyFromSpkiDer,
+  sshP384PublicKeyFromSpkiDer,
+  p384SshSignatureFromDer,
   generateOpenSshEd25519KeyPair,
   validateGitCommitForSigning,
   buildGitCommitSshSigPreimage,
   verifyGitCommitSshSigRawSignature,
+  verifyGitCommitSshSig,
   signGitCommitSshSigWithRawSigner,
+  signGitCommitSshSigWithP384Key,
   signGitCommitSshSig,
 } from './ssh-signing';
 

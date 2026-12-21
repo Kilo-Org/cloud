@@ -5244,5 +5244,24 @@
       "notifications": "ειδοποιήσεις|ενημερώσεις",
       "privacy": "στατιστικά|παρακολούθηση|απόρρητο"
     }
+  },
+  "codingPlans": {
+    "title": "Προγράμματα Κωδικοποίησης",
+    "profileSubtitle": "Δείτε τις συνδρομές σας σε Προγράμματα Κωδικοποίησης",
+    "intro": "Προγράμματα παρόχων που πληρώνονται με Kilo Credits.",
+    "emptyTitle": "Δεν υπάρχουν Προγράμματα Κωδικοποίησης",
+    "emptyDescription": "Τα Προγράμματα Κωδικοποίησης στα οποία έχετε συνδρομή θα εμφανίζονται εδώ.",
+    "sectionLive": "Ενεργά προγράμματα",
+    "sectionEnded": "Ολοκληρωμένα προγράμματα",
+    "statusCanceled": "Ακυρωμένο",
+    "priceMonthly": "{{amount}} ανά μήνα",
+    "priceForDays": "{{amount}} κάθε {{days}} ημέρες",
+    "billingDateEndedAt": "Έληξε στις",
+    "billingDateGraceExpires": "Η περίοδος χάριτος λήγει",
+    "billingDateAccessEnds": "Η πρόσβαση λήγει",
+    "billingDateRenewsAt": "Ανανεώνεται στις",
+    "attentionPastDue": "Απαιτείται αποκατάσταση πληρωμής πριν από {{date}}.",
+    "attentionPendingCancellation": "Η πρόσβαση παραμένει ενεργή έως {{date}}.",
+    "staleRefresh": "Δεν ήταν δυνατή η ανανέωση των Προγραμμάτων Κωδικοποίησης."
   }
 }

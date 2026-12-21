@@ -19,7 +19,7 @@ import { identifyClient } from '../oauth/clients';
 
 /**
  * The account API's check of a UTS access token (design 7, the rows that apply to a UTS token
- * verified by UTS itself): `EdDSA` with a `uts-token-` key of the signer objects, `typ` `at+jwt`,
+ * verified by UTS itself): EdDSA or ML-DSA-87 with a `uts-token-` key of the signer objects, `typ` `at+jwt`,
  * the environment's issuer, the `uts` audience, time with 60 seconds of skew, the claim profile of
  * `UtsAccessTokenClaimsSchema`, the route's one scope, and a client that the scope registry allows
  * for that scope. `/authorize` and `/token` enforce `clientScopeRefusal` too, and this check
@@ -297,7 +297,7 @@ type AccessTokenCheck =
   | { status: 'unavailable' };
 
 /**
- * Imported signer keys by `${kid}:${x}`, so a verification does not re-import the same JWK on
+ * Imported signer keys by kid and public material, so a verification does not re-import the same JWK on
  * every request. Only resolved keys are stored (never a promise), bounded to the newest 128
  * entries; a signing key is public material, so caching it per isolate leaks nothing.
  */
@@ -305,10 +305,10 @@ const importedKeyCache = new Map<string, CryptoKey>();
 const IMPORTED_KEY_CACHE_MAX = 128;
 
 export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
-  const cacheKey = `${kid}:${jwk.x}`;
+  const cacheKey = `${kid}:${jwk.kty === 'OKP' ? jwk.x : jwk.pub}`;
   const cached = importedKeyCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  const imported = await importJWK(jwk, 'EdDSA');
+  const imported = await importJWK(jwk, jwk.alg);
   if (imported instanceof CryptoKey) {
     if (importedKeyCache.size >= IMPORTED_KEY_CACHE_MAX) {
       const oldest = importedKeyCache.keys().next();
@@ -334,19 +334,36 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || !isAccessTokenTyp(header.typ) || !kid.success) {
+  if (
+    (header.alg !== 'EdDSA' && header.alg !== 'ML-DSA-87') ||
+    !isAccessTokenTyp(header.typ) ||
+    !kid.success
+  ) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);
   if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
+  if (found.status === 'unknown' || found.key.alg !== header.alg) return { status: 'invalid' };
+
+  let importedKey;
+  try {
+    importedKey = await importKeyCached(kid.data, found.key);
+  } catch (error) {
+    if (
+      found.key.kty === 'AKP' &&
+      error instanceof DOMException &&
+      error.name === 'NotSupportedError'
+    ) {
+      return { status: 'unavailable' };
+    }
+    return { status: 'invalid' };
+  }
 
   let payload;
   try {
-    const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
-      algorithms: ['EdDSA'],
+    const verified = await jwtVerify(token, importedKey, {
+      algorithms: [found.key.alg],
       issuer: config.endpoints.issuer,
-
       audience,
       clockTolerance: SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),

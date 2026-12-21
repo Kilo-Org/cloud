@@ -446,6 +446,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
         cloudAgentAuthority: ctx.cloudAgentAuthority,
         utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
         ...(ctx.internalServiceWorkload === undefined
           ? {}
           : { internalServiceWorkload: ctx.internalServiceWorkload }),

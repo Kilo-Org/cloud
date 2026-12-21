@@ -18,6 +18,7 @@ import {
 } from './conversation-history.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
 import type { QueuedMessageSnapshot } from '../../websocket/stream.js';
+import { storedMessageInfoSchema, storedPartSchema } from './stored-event-payload.js';
 
 export const MAX_SESSION_PAGE_BYTES = 4 * 1024 * 1024;
 /**
@@ -35,15 +36,6 @@ const OUTPUT_PREVIEW_MAX_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 2;
 const encoder = new TextEncoder();
 const sqliteDialect = new SQLiteSyncDialect();
 const nativeInfoSchema = z.object({ id: z.string().min(1).max(256) }).passthrough();
-const messageInfoSchema = nativeInfoSchema.extend({
-  sessionID: z.string(),
-  role: z.enum(['user', 'assistant']),
-});
-const partSchema = nativeInfoSchema.extend({
-  messageID: z.string(),
-  sessionID: z.string(),
-  type: z.string(),
-});
 
 export const sessionHistoryPageInputSchema = z
   .object({
@@ -173,7 +165,10 @@ type V1SessionMessagesPage = {
   kind: 'success';
   source: { version: 'v1' };
   info: z.infer<typeof nativeInfoSchema>;
-  messages: Array<{ info: z.infer<typeof messageInfoSchema>; parts: z.infer<typeof partSchema>[] }>;
+  messages: Array<{
+    info: z.infer<typeof storedMessageInfoSchema>;
+    parts: z.infer<typeof storedPartSchema>[];
+  }>;
   nextCursor: string | null;
   omittedItemCount: number;
   updateCursor: number;
@@ -660,7 +655,7 @@ export function readSessionMessagesPage(input: {
       if (!infoPayloads.has(candidate.id)) prefetchInfoPayloads(recordIndex);
       const infoValue = infoPayloads.get(candidate.id);
       infoPayloads.delete(candidate.id);
-      const info = parseItem(infoValue, messageInfoSchema);
+      const info = parseItem(infoValue, storedMessageInfoSchema);
       if (
         info === undefined ||
         info.sessionID !== kiloSessionId ||
@@ -688,7 +683,7 @@ export function readSessionMessagesPage(input: {
         const value = partPayloads.get(row.id);
         partPayloads.delete(row.id);
         readParts += 1;
-        const stored = parseItem(value?.value, partSchema);
+        const stored = parseItem(value?.value, storedPartSchema);
         if (
           stored === undefined ||
           stored.messageID !== info.id ||

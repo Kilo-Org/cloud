@@ -7487,5 +7487,34 @@ describe('api routes', () => {
       expect(res.status).toBe(404);
       expect(fns.update).not.toHaveBeenCalled();
     });
+
+    it('enforces active organization access on legacy title reads and writes', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Previous Rename' })]);
+      fns.updateResult.mockResolvedValueOnce([fullRow({ title: 'Legacy Rename' })]);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/title`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Legacy Rename', generated: false }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      for (const condition of [
+        fns.selectWhere.mock.calls[0]?.[0],
+        fns.updateWhere.mock.calls[0]?.[0],
+      ]) {
+        expect(condition).toBeInstanceOf(SQL);
+        const compiled = new PgDialect().sqlToQuery(condition as SQL);
+        expect(compiled.sql).toContain('organization_memberships');
+        expect(compiled.sql).toContain('"organizations"');
+        expect(compiled.sql).toMatch(/"organization_id"\s+is\s+null/i);
+      }
+    });
   });
 });

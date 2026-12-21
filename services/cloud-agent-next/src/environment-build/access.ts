@@ -14,6 +14,7 @@ import {
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import type { EnvironmentScope } from './reference.js';
 
 /**
@@ -21,9 +22,6 @@ import type { EnvironmentScope } from './reference.js';
  * execution"). PostgreSQL is authoritative; the coordinator rechecks these
  * before allocation and again before publication.
  */
-
-/** Organization roles with environment-management authority (`@kilocode/app-shared`). */
-const ENVIRONMENT_MANAGE_ROLES: ReadonlySet<string> = new Set(['owner', 'admin']);
 
 export type EnvironmentActorAccess = 'manage' | 'read' | 'none';
 
@@ -56,7 +54,7 @@ export async function environmentActorAccess(
     )
     .limit(1);
   if (!membership) return 'none';
-  return ENVIRONMENT_MANAGE_ROLES.has(membership.role) ? 'manage' : 'read';
+  return canManageOrganization(membership.role) ? 'manage' : 'read';
 }
 
 export type BuilderGitSource =

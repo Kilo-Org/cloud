@@ -59,10 +59,7 @@ export type DrizzleClient = ReturnType<typeof createDrizzleClient>;
 export function createDrizzleClient(options: CreateDrizzleClientOptions) {
   const { connectionString, poolConfig = {}, logger = false, ssl, onPoolError } = options;
 
-  const baseConfig = getDatabaseClientConfig(connectionString);
-  if (ssl !== undefined) {
-    baseConfig.ssl = ssl;
-  }
+  const baseConfig = getDatabaseClientConfig(connectionString, ssl);
 
   // The option type reserves these keys; a value widened to `pg.PoolConfig` is overridden here.
   // pg applies a `connectionString` after the explicit fields, so keep it undefined.

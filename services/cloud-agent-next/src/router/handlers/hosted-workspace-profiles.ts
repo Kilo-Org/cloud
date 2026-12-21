@@ -1,6 +1,7 @@
 import {
   clearDefaultProfile,
   listProfileMetadata,
+  resolveEffectiveDefaultProfileId,
   setDefaultProfile,
   type ProfileMetadata,
   type ProfileOwnerType,
@@ -107,7 +108,11 @@ export const listHostedWorkspaceProfiles = protectedProcedure
       ),
       personalDefaultProfileId,
       organizationDefaultProfileId,
-      effectiveDefaultProfileId: personalDefaultProfileId ?? organizationDefaultProfileId,
+      effectiveDefaultProfileId: resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId,
+        organizationDefaultProfileId,
+        includePersonalDefault: personal,
+      }),
     };
   });
 

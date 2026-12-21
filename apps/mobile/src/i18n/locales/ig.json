@@ -5162,5 +5162,24 @@
       "notifications": "ọkwa|ịma ọkwa|ịdọ aka ná ntị",
       "privacy": "nyocha|nsuso|nzuzo"
     }
+  },
+  "codingPlans": {
+    "title": "Atụmatụ Koodu",
+    "profileSubtitle": "Lelee ndebanye aha gị na Atụmatụ Koodu",
+    "intro": "Atụmatụ ndị na-enye ọrụ a na-akwụ site na Kilo Credits.",
+    "emptyTitle": "Enweghị Atụmatụ Koodu",
+    "emptyDescription": "Atụmatụ Koodu ị debanyere aha ga-apụta ebe a.",
+    "sectionLive": "Atụmatụ na-arụ ọrụ",
+    "sectionEnded": "Atụmatụ kwụsịrị",
+    "statusCanceled": "A kagburu",
+    "priceMonthly": "{{amount}} kwa ọnwa",
+    "priceForDays": "{{amount}} kwa ụbọchị {{days}}",
+    "billingDateEndedAt": "Kwụsịrị na",
+    "billingDateGraceExpires": "Oge amara gwụrụ",
+    "billingDateAccessEnds": "Ohere ịnweta na-akwụsị",
+    "billingDateRenewsAt": "A na-emelite na",
+    "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
+    "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
   }
 }

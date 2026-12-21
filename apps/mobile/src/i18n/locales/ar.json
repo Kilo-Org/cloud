@@ -5620,5 +5620,24 @@
       "notifications": "تنبيهات|إشعارات",
       "privacy": "تحليلات|تتبع"
     }
+  },
+  "codingPlans": {
+    "title": "خطط البرمجة",
+    "profileSubtitle": "عرض اشتراكاتك في خطط البرمجة",
+    "intro": "خطط المزوّدين المدفوعة باستخدام Kilo Credits.",
+    "emptyTitle": "لا توجد خطط برمجة",
+    "emptyDescription": "ستظهر هنا خطط البرمجة التي تشترك فيها.",
+    "sectionLive": "الخطط النشطة",
+    "sectionEnded": "الخطط المنتهية",
+    "statusCanceled": "ملغاة",
+    "priceMonthly": "{{amount}} شهريًا",
+    "priceForDays": "{{amount}} كل {{days}} يومًا",
+    "billingDateEndedAt": "انتهت في",
+    "billingDateGraceExpires": "تنتهي فترة السماح",
+    "billingDateAccessEnds": "ينتهي الوصول",
+    "billingDateRenewsAt": "يتجدد في",
+    "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
+    "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
   }
 }

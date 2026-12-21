@@ -347,7 +347,7 @@ export type Env = {
   /** Development only: origin of a stand-in secrets manager for the local end-to-end run. */
   MANAGER_BASE_URL?: string;
   /**
-   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519
+   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519 or P-384
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
   KILO_WEB_CLIENT_JWKS?: string;

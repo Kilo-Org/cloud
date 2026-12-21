@@ -5244,5 +5244,24 @@
       "notifications": "abiso|paalala",
       "privacy": "pagsusuri|pagsubaybay"
     }
+  },
+  "codingPlans": {
+    "title": "Mga Coding Plan",
+    "profileSubtitle": "Tingnan ang iyong mga subscription sa Coding Plan",
+    "intro": "Mga plan ng provider na binabayaran gamit ang Kilo Credits.",
+    "emptyTitle": "Walang Coding Plan",
+    "emptyDescription": "Lalabas dito ang mga Coding Plan na sinusubscribe mo.",
+    "sectionLive": "Mga aktibong plan",
+    "sectionEnded": "Mga natapos na plan",
+    "statusCanceled": "Nakansela",
+    "priceMonthly": "{{amount}} bawat buwan",
+    "priceForDays": "{{amount}} bawat {{days}} araw",
+    "billingDateEndedAt": "Natapos noong",
+    "billingDateGraceExpires": "Magtatapos ang grace",
+    "billingDateAccessEnds": "Magtatapos ang access",
+    "billingDateRenewsAt": "Mag-renew sa",
+    "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
+    "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
   }
 }

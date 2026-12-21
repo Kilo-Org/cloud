@@ -5432,5 +5432,24 @@
       "notifications": "įspėjimai|tiesioginiai pranešimai",
       "privacy": "analitika|sekimas"
     }
+  },
+  "codingPlans": {
+    "title": "Kodavimo planai",
+    "profileSubtitle": "Peržiūrėkite savo kodavimo planų prenumeratas",
+    "intro": "Tiekėjų planai, apmokami Kilo kreditais.",
+    "emptyTitle": "Nėra kodavimo planų",
+    "emptyDescription": "Čia bus rodomi kodavimo planai, kuriuos prenumeruojate.",
+    "sectionLive": "Aktyvūs planai",
+    "sectionEnded": "Pasibaigę planai",
+    "statusCanceled": "Atšauktas",
+    "priceMonthly": "{{amount}} per mėnesį",
+    "priceForDays": "{{amount}} kas {{days}} dienų",
+    "billingDateEndedAt": "Baigėsi",
+    "billingDateGraceExpires": "Atidėjimo laikotarpis baigiasi",
+    "billingDateAccessEnds": "Prieiga baigiasi",
+    "billingDateRenewsAt": "Atsinaujins",
+    "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
+    "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
+    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
   }
 }

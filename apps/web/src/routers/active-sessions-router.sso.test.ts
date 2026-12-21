@@ -240,4 +240,87 @@ describe('active-sessions-router account-wide SSO budget', () => {
     expect(mockListActiveSessions).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('overlaps membership and SSO in scopedRoster before denial resolves', async () => {
+    const membership = Promise.withResolvers<unknown>();
+    const sso = Promise.withResolvers<void>();
+    let membershipStarted = false;
+    let ssoStarted = false;
+    mockLoadEffectiveMembershipRows.mockImplementationOnce(() => {
+      membershipStarted = true;
+      return membership.promise;
+    });
+    mockAssertOrganizationSso.mockImplementationOnce(() => {
+      ssoStarted = true;
+      return sso.promise;
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const caller = activeSessionsRouter.createCaller({ user });
+    const membershipError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+
+    const pending = caller.scopedRoster({ organizationId });
+    try {
+      for (let i = 0; i < 50 && !membershipStarted; i += 1) await Promise.resolve();
+      expect(membershipStarted).toBe(true);
+      for (let i = 0; i < 50 && !ssoStarted; i += 1) await Promise.resolve();
+      expect(ssoStarted).toBe(true);
+    } finally {
+      membership.reject(membershipError);
+      sso.resolve();
+    }
+    await expect(pending).rejects.toMatchObject({
+      code: membershipError.code,
+      message: membershipError.message,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('overlaps membership and SSO in interruptScopedSession before denial resolves', async () => {
+    const membership = Promise.withResolvers<unknown>();
+    const sso = Promise.withResolvers<void>();
+    let membershipStarted = false;
+    let ssoStarted = false;
+    mockLoadEffectiveMembershipRows.mockImplementationOnce(() => {
+      membershipStarted = true;
+      return membership.promise;
+    });
+    mockAssertOrganizationSso.mockImplementationOnce(() => {
+      ssoStarted = true;
+      return sso.promise;
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const caller = activeSessionsRouter.createCaller({
+      user,
+      interactiveUtsBrowser: true,
+    });
+    const membershipError = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+
+    const pending = caller.interruptScopedSession({
+      organizationId,
+      sessionId: 'session-1',
+      worktreeId: null,
+      connectionId: '22222222-2222-4222-8222-222222222222',
+      fence: '33333333-3333-4333-8333-333333333333',
+    });
+    try {
+      for (let i = 0; i < 50 && !membershipStarted; i += 1) await Promise.resolve();
+      expect(membershipStarted).toBe(true);
+      for (let i = 0; i < 50 && !ssoStarted; i += 1) await Promise.resolve();
+      expect(ssoStarted).toBe(true);
+    } finally {
+      membership.reject(membershipError);
+      sso.resolve();
+    }
+    await expect(pending).rejects.toMatchObject({
+      code: membershipError.code,
+      message: membershipError.message,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

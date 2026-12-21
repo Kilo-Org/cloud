@@ -10,24 +10,14 @@ import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { persistConversationEvent } from './conversation-events.js';
 import type { PartTextBuffer } from './part-text-buffer.js';
+import {
+  storedEventEnvelopeSchema,
+  storedMessageInfoWriteSchema as infoSchema,
+  storedPartWriteSchema as partSchema,
+  storedRemovalWriteSchema as removalSchema,
+} from './stored-event-payload.js';
 
 const record = z.record(z.string(), z.unknown());
-const infoSchema = z
-  .object({ id: z.string().min(1).max(256), sessionID: z.string().min(1) })
-  .passthrough();
-const partSchema = z
-  .object({
-    id: z.string().min(1).max(256),
-    messageID: z.string().min(1).max(256),
-    sessionID: z.string().min(1),
-    type: z.string(),
-  })
-  .passthrough();
-const removalSchema = z.object({
-  messageID: z.string().min(1),
-  sessionID: z.string().min(1),
-  partID: z.string().optional(),
-});
 const deltaSchema = z.object({
   messageID: z.string(),
   sessionID: z.string(),
@@ -48,11 +38,7 @@ const persistedNames = new Set([
   'permission.replied',
 ]);
 
-export const nativeEventPayloadSchema = z.object({
-  type: z.string(),
-  event: z.string(),
-  properties: record,
-});
+export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
 
 export function readNativeEventPayload(payload: string) {
   try {

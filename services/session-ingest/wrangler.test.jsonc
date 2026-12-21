@@ -4,7 +4,11 @@
   "name": "session-ingest-test",
   "main": "test/test-worker.ts",
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
 
   "vars": { "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key" },
 

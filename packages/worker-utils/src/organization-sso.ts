@@ -60,6 +60,38 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 }
 
 /**
+ * The live authorities of every domain claimed by the organization or its direct
+ * parent, aggregated in the same query as the organization row. The requested
+ * domains are matched against the stored unique `domain` values directly, so the
+ * lookup uses the domain unique index and skips the authority scan when the
+ * organization has no claimed domains.
+ */
+function organizationAuthorityRows(organizationId: SQLWrapper) {
+  return sql<SsoAuthorityRow[]>`COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', authority_org.id,
+      'domain', claimed.domain,
+      'matchedDomain', lower(claimed.domain),
+      'parentOrganizationId', authority_org.parent_organization_id,
+      'workosOrganizationId', authority_org.external_org_id
+    ))
+    FROM (
+      SELECT DISTINCT requested_domain.domain
+      FROM ${organization_sso_domains} requested_domain
+      WHERE requested_domain.organization_id = ${organizationId}
+        OR requested_domain.organization_id = (
+          SELECT requested_org.parent_organization_id
+          FROM ${organizations} requested_org
+          WHERE requested_org.id = ${organizationId}
+        )
+    ) requested
+    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
+    WHERE authority_org.deleted_at IS NULL
+  ), '[]'::jsonb)`;
+}
+
+/**
  * The rows the shared policy decision reads for one organization: the organization and its
  * parent. The parent is read without a `deleted_at` filter: the decision itself reports a
  * soft-deleted parent as `deleted_parent`.
@@ -80,6 +112,7 @@ async function loadOrganizationSsoRows(
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
       workosOrganizationId: organizations.external_org_id,
       parentWorkosOrganizationId: parentOrganizations.external_org_id,
+      domainAuthorities: organizationAuthorityRows(organizations.id),
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
@@ -96,18 +129,44 @@ async function effectivePolicyForRows(
   organizationId: string
 ): Promise<EffectiveOrganizationSsoPolicy> {
   const normalizedDomains = new Set<string>();
+  const edgeNormalizedDomains = new Set<string>();
+  let preloadedAuthorities = true;
   for (const organization of organizationRows) {
+    if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
       const domain = normalizeSsoDomain(rawDomain);
-      if (domain) normalizedDomains.add(domain);
+      if (!domain) continue;
+      normalizedDomains.add(domain);
+      // The inline authority read matches stored domains, while the previous two-query
+      // implementation matched JavaScript-normalized domains. A stored value whose
+      // normalization changes it keeps the exact old lookup through the fallback.
+      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
     }
   }
 
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
-  for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
+  const seenAuthorityDomains = new Set<string>();
+  const addAuthority = (authority: SsoAuthorityRow) => {
+    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    if (seenAuthorityDomains.has(authority.domain)) return;
+    seenAuthorityDomains.add(authority.domain);
     const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
     authoritiesByDomain.set(authority.matchedDomain, matches);
+  };
+  if (preloadedAuthorities) {
+    for (const organization of organizationRows) {
+      for (const authority of organization.domainAuthorities ?? []) addAuthority(authority);
+    }
+    if (edgeNormalizedDomains.size > 0) {
+      for (const authority of await loadLiveDomainAuthorities(db, [...edgeNormalizedDomains])) {
+        addAuthority(authority);
+      }
+    }
+  } else {
+    for (const authority of await loadLiveDomainAuthorities(db, [...normalizedDomains])) {
+      addAuthority(authority);
+    }
   }
 
   return decideOrganizationSsoPolicy(

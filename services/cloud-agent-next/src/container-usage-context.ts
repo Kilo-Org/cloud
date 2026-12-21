@@ -20,9 +20,11 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
   SANDBOX_USAGE_SKUS,
+  usageServiceForSandboxClass,
 } from '@kilocode/worker-utils/cloud-agent-compute';
-export { SANDBOX_USAGE_SKUS };
+export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE, SANDBOX_USAGE_SKUS, usageServiceForSandboxClass };
 
 export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
 
@@ -56,11 +58,6 @@ export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, S
 };
 
 const USAGE_SERVICE_ROOT = 'cloud-agent-next';
-
-export function usageServiceForSandboxClass(sandboxClassName: SandboxClassName): string {
-  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
-  return `${USAGE_SERVICE_ROOT}-${suffix}`;
-}
 
 export function isContainersBillingClassName(
   sandboxClassName: SandboxClassName

@@ -16,7 +16,6 @@ import {
   claimPlayCodeAttestation,
   readAppAttestKey,
   registerAppAttestKey,
-  reservePlayDecode,
   settleCodeAttestation,
 } from './statements';
 
@@ -77,14 +76,6 @@ export type AttestationStore = {
   claimPlayAttestation(input: ClaimInput, clientIp?: string | null): Promise<ClaimPlayResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
   /**
-   * Reserves one Play Integrity decode of a claimed code exchange against its account's, its
-   * client network's, and the whole exchange's daily budgets (migration `wave2_audit_schema`).
-   * The three reservations are all-or-nothing; false once any is spent. A request without a
-   * connecting address counts against the shared unknown-network budget. Reservations are never
-   * refunded, so a failed decode still counts. Its transaction commits before Google is asked.
-   */
-  reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
-  /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
    */
@@ -130,8 +121,6 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
       input.result.kind === 'released'
         ? store.drizzle(db => settleCodeAttestation(db, input))
         : store.transaction(tx => settleCodeAttestation(tx, input)),
-    reservePlayDecode: (accountId, clientIp) =>
-      store.drizzle(db => reservePlayDecode(db, accountId, clientIp, true)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
     advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),

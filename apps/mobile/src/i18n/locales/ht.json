@@ -5244,5 +5244,24 @@
       "notifications": "alèt|notifikasyon",
       "privacy": "analiz|swivi|konfidansyalite"
     }
+  },
+  "codingPlans": {
+    "title": "Plan Kodaj",
+    "profileSubtitle": "Gade abònman ou yo nan Plan Kodaj",
+    "intro": "Plan founisè yo peye ak Kilo Credits.",
+    "emptyTitle": "Pa gen Plan Kodaj",
+    "emptyDescription": "Plan Kodaj ou abònman yo ap parèt isit la.",
+    "sectionLive": "Plan aktif yo",
+    "sectionEnded": "Plan ki fini yo",
+    "statusCanceled": "Anile",
+    "priceMonthly": "{{amount}} pa mwa",
+    "priceForDays": "{{amount}} chak {{days}} jou",
+    "billingDateEndedAt": "Fini sou",
+    "billingDateGraceExpires": "Gras la ekspire",
+    "billingDateAccessEnds": "Aksè a fini",
+    "billingDateRenewsAt": "Renouvle sou",
+    "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
+    "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
   }
 }

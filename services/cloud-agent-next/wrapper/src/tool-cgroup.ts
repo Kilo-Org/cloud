@@ -6,6 +6,7 @@
 import { readFileSync } from 'fs';
 import { readFile, readdir, readlink } from 'fs/promises';
 import { join, posix } from 'path';
+import { RUNTIME_HARNESSES } from '../../src/shared/control-plane-runtime-contract.js';
 
 export function readMemTotalBytes(procRoot: string): number | undefined {
   try {
@@ -224,8 +225,18 @@ export async function readListenerIdentities(input: ListenerIdentityOptions): Pr
   return (await readListenerOwnership(input)).identities;
 }
 
-/** Basenames of the real kilo server entrypoint (script or re-exec shim). */
-const KILO_SERVER_BASENAMES = new Set(['kilo', '.kilo', 'kilo2', '.kilo2']);
+/**
+ * Basenames of the real kilo server entrypoint (script or re-exec shim),
+ * derived from the shared runtime harness contract so each harness is
+ * recognized under both its bare and dot-prefixed forms.
+ */
+export function kiloServerBasenames(
+  harnesses: readonly string[] = RUNTIME_HARNESSES
+): ReadonlySet<string> {
+  return new Set(harnesses.flatMap(harness => [harness, `.${harness}`]));
+}
+
+const KILO_SERVER_BASENAMES = kiloServerBasenames();
 
 const TRUSTED_KILO_SERVER_PREFIXES = [
   '/opt/kilo-cloud/cli/',

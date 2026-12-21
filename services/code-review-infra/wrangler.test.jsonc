@@ -3,7 +3,7 @@
   "name": "kilo-code-review-worker-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "durable_objects": {
     "bindings": [
       {

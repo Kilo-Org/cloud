@@ -112,4 +112,59 @@ describe('replayCredentialOperation', () => {
     ).rejects.toThrow('rejected:22023');
     expect(hoisted.rejects).toEqual(['22023']);
   });
+
+  it('maps a refused effect replay to a credential recovery refusal by default', async () => {
+    const { tx } = fakeDb({ ref: REF, recovery: false });
+    const result = await replayCredentialOperation(
+      tx,
+      'op-1',
+      'membership_sync',
+      SUBJECT,
+      VERSION,
+      {
+        ...input,
+        effect: {
+          kind: 'replay',
+          outcome: 'refused',
+          error: 'credential_recovery_required',
+          feedEntries: [],
+          mailboxAction: null,
+        },
+      }
+    );
+    expect(result).toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [],
+    });
+  });
+
+  it('rejects a refused effect replay when the caller rejects refused replays', async () => {
+    const { tx } = fakeDb({ ref: REF, recovery: false });
+    await expect(
+      replayCredentialOperation(tx, 'op-1', 'membership_sync', SUBJECT, VERSION, {
+        ...input,
+        effect: {
+          kind: 'replay',
+          outcome: 'refused',
+          error: 'credential_recovery_required',
+          feedEntries: [],
+          mailboxAction: null,
+        },
+        rejectRefusedReplay: true,
+      })
+    ).rejects.toThrow('rejected:22023');
+    expect(hoisted.rejects).toEqual(['22023']);
+  });
+
+  it('rejects a recovery-required receipt replay when the caller rejects refused replays', async () => {
+    const { tx } = fakeDb({ ref: REF, recovery: true });
+    await expect(
+      replayCredentialOperation(tx, 'op-1', 'credential_removal_sync', SUBJECT, VERSION, {
+        ...input,
+        rejectRefusedReplay: true,
+      })
+    ).rejects.toThrow('rejected:22023');
+    expect(hoisted.rejects).toEqual(['22023']);
+  });
 });

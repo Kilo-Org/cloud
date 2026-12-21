@@ -72,10 +72,14 @@ export const BUNDLE_FILES = [
 ];
 export const RUNTIME_FILES = ['launch-document.mjs', 'sandbox-launch.mjs'];
 const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];
-async function hash(path) {
-  const digest = createHash('sha256');
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
-  return digest.digest('hex');
+async function hash(path, includeSha512 = false) {
+  const sha256 = createHash('sha256');
+  const sha512 = includeSha512 ? createHash('sha512') : undefined;
+  for await (const chunk of createReadStream(path)) {
+    sha256.update(chunk);
+    sha512?.update(chunk);
+  }
+  return { sha256: sha256.digest('hex'), sha512: sha512?.digest('hex') };
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -92,7 +96,7 @@ async function readReleaseKeys(path) {
     throw new Error('The release trust store must be a JSON object');
   }
   if (!keys || typeof keys !== 'object' || Array.isArray(keys) || !Object.keys(keys).length) {
-    throw new Error('The release trust store must contain at least one Ed25519 public key');
+    throw new Error('The release trust store must contain at least one public key');
   }
   const publicKeys = Object.entries(keys).map(([id, pem]) => {
     let key;
@@ -103,8 +107,8 @@ async function readReleaseKeys(path) {
         // Report the same error for malformed and unsupported key data.
       }
     }
-    if (key?.asymmetricKeyType !== 'ed25519') {
-      throw new Error('The release trust store contains an invalid Ed25519 public key or key ID');
+    if (key?.asymmetricKeyType !== 'ed25519' && key?.asymmetricKeyType !== 'ml-dsa-87') {
+      throw new Error('Expected an Ed25519 or ML-DSA-87 public key and a valid key ID');
     }
     return [id, key.export({ type: 'spki', format: 'pem' })];
   });
@@ -179,7 +183,7 @@ export async function buildBundle(output, runtimeStore, options = {}) {
     }
     const content = [...BUNDLE_FILES, ...RUNTIME_FILES, ...BUILT_FILES, ...archives.keys()];
     const manifest = await Promise.all(
-      content.map(async name => `${await hash(join(temporary, name))}  ${name}`)
+      content.map(async name => `${(await hash(join(temporary, name))).sha256}  ${name}`)
     );
     await writeFile(join(temporary, 'manifest.sha256'), `${manifest.join('\n')}\n`);
     execFileSync('tar', [
@@ -191,7 +195,7 @@ export async function buildBundle(output, runtimeStore, options = {}) {
       './manifest.sha256',
     ]);
     await link(archive, destination);
-    return { sha256: await hash(destination), files: [...content, 'manifest.sha256'] };
+    return { ...(await hash(destination, true)), files: [...content, 'manifest.sha256'] };
   } finally {
     await rm(archive, { force: true });
     await rm(temporary, { recursive: true, force: true });

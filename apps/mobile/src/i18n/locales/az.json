@@ -5244,5 +5244,24 @@
       "notifications": "bildiriş|xəbərdarlıq",
       "privacy": "analitika|izləmə"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlaşdırma Planları",
+    "profileSubtitle": "Kodlaşdırma Planı abunəliklərinizə baxın",
+    "intro": "Kilo Kreditləri ilə ödənilən provayder planları.",
+    "emptyTitle": "Kodlaşdırma Planı yoxdur",
+    "emptyDescription": "Abunə olduğunuz Kodlaşdırma Planları burada görünəcək.",
+    "sectionLive": "Aktiv planlar",
+    "sectionEnded": "Bitmiş planlar",
+    "statusCanceled": "Ləğv edilib",
+    "priceMonthly": "Ayda {{amount}}",
+    "priceForDays": "{{amount}} hər {{days}} gündən bir",
+    "billingDateEndedAt": "Bitmə tarixi",
+    "billingDateGraceExpires": "Güzəşt müddəti bitir",
+    "billingDateAccessEnds": "Giriş bitir",
+    "billingDateRenewsAt": "Yenilənir",
+    "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
+    "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
   }
 }

@@ -1,10 +1,8 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { MintInput } from '../../src/bff/store';
-import type { UtsDb } from '../../src/db/client';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { mintBrowserToken } from '../../src/token/browser-store';
+import { fakeDatabase as database, type Query } from '../fake-database-support';
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const ACCOUNT_ID = '22222222-2222-4222-8222-222222222222';
@@ -27,8 +25,6 @@ const input: MintInput = {
   stepUp: false,
   orgId: null,
 };
-
-type Query = { text: string; params: readonly unknown[] };
 
 function snapshot(needsTouch: boolean, subjectLocked = true) {
   return {
@@ -53,29 +49,6 @@ function snapshot(needsTouch: boolean, subjectLocked = true) {
     proof_accepted: true,
     subject_locked: subjectLocked,
   };
-}
-
-/** Runs the production Drizzle builders over a fake pg client and records every statement. */
-function database(
-  respond: (query: Query) => unknown[] | undefined | Promise<unknown[] | undefined>
-) {
-  const queries: Query[] = [];
-  const client = {
-    async query(
-      config: { text: string; values?: readonly unknown[] } | string,
-      params?: readonly unknown[]
-    ) {
-      const text = typeof config === 'string' ? config : config.text;
-      const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
-      const query = { text, params: values };
-      queries.push(query);
-      const rows = await respond(query);
-      if (rows === undefined) throw new Error(`Unexpected query: ${text}`);
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
-  return { db, queries };
 }
 
 const isSnapshot = (query: Query) => query.text.includes('WITH state');
@@ -579,5 +552,49 @@ describe('mintBrowserToken browser session touch concurrency', () => {
       sqlState: '40001',
     });
     expect(queries).toHaveLength(1);
+  });
+});
+
+describe('mintBrowserToken staff step-up purpose binding', () => {
+  async function mintWithPurpose(scope: string, purpose: string | null) {
+    const { db } = database(query => {
+      if (isSnapshot(query)) {
+        return [
+          {
+            ...snapshot(false),
+            fresh_passkey: true,
+            handle_amr: ['oauth', 'passkey'],
+            handle_step_up_purpose: purpose,
+          },
+        ];
+      }
+      const control = controlRows(query);
+      if (control !== undefined) return control;
+      if (isShareLock(query)) return [[SESSION_ID, REFRESHED_DEADLINE, false]];
+      if (isAudit(query)) return [];
+      return undefined;
+    });
+    return mintBrowserToken(db, { ...input, scope, stepUp: true }, null);
+  }
+
+  it('mints a step-up-gated staff scope only for its exact scope-bound purpose', async () => {
+    await expect(
+      mintWithPurpose('sts:secret-crud', 'staff:sts:secret-crud.manage')
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      mintWithPurpose('uts:keys.revoke-kid', 'staff:uts:keys.revoke-kid')
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
+  it("refuses a legacy unbound staff proof, a generic proof, and another scope's proof", async () => {
+    for (const purpose of ['staff', null, 'staff:internal-read-proxy:staff.manage'] as const) {
+      await expect(mintWithPurpose('sts:secret-crud', purpose)).resolves.toEqual({
+        outcome: 'step_up_required',
+      });
+    }
+    // A proof for the secret-CRUD scope cannot mint the emergency key-revocation scope.
+    await expect(
+      mintWithPurpose('uts:keys.revoke-kid', 'staff:sts:secret-crud.manage')
+    ).resolves.toEqual({ outcome: 'step_up_required' });
   });
 });

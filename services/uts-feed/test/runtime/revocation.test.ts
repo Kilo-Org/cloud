@@ -23,7 +23,7 @@ import {
   type SignerKeysBinding,
   type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
-import { FEED_FETCH_TIMEOUT_MS } from '@kilocode/verify';
+import { FEED_FETCH_TIMEOUT_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
@@ -437,11 +437,148 @@ describe('head', () => {
       const ctx = createExecutionContext();
       const startedAt = Date.now();
       const pending = serveHead(bothStall.binding, config, ctx);
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS - 1);
+      expect(bothStall.calls).toEqual(['head 1']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(bothStall.calls).toEqual(['head 1', 'head 0']);
+      await vi.advanceTimersByTimeAsync(600);
       expect(await pending).toMatchObject({ status: 'unavailable' });
       expect(Date.now() - startedAt).toBe(2_000);
       expect(bothStall.calls).toEqual(['head 1', 'head 0']);
       await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves and caches a valid primary head arriving at 1,500 ms while the hedge stalls', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => new Promise(() => undefined)]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      expect(warn).not.toHaveBeenCalled();
+      const issuedAt = nowSeconds();
+      const lateAnswer = { status: 'ok', head: jws('late-primary', issuedAt), listHash, issuedAt };
+      late.resolve(lateAnswer);
+      await expect(pending).resolves.toMatchObject({
+        status: 'ok',
+        head: named('late-primary'),
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitOnExecutionContext(ctx);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 1 })
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(error).not.toHaveBeenCalled();
+      const cached = await head(reads.binding);
+      expect(cached).toMatchObject({ status: 'ok', head: named('late-primary') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      'stale',
+      () => {
+        const issuedAt = nowSeconds() - Math.ceil(FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
+        return { status: 'ok', head: jws('stale-late', issuedAt), listHash, issuedAt };
+      },
+    ],
+    [
+      'future',
+      () => {
+        const issuedAt = nowSeconds() + 10;
+        return { status: 'ok', head: jws('future-late', issuedAt), listHash, issuedAt };
+      },
+    ],
+    ['invalid', () => ({ status: 'bogus' })],
+  ])('never adopts a late primary %s answer', async (_label, makeAnswer) => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => new Promise(() => undefined)]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      late.resolve(makeAnswer());
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      const fresh = feedReads([okHead('fresh-after')]);
+      expect(await head(fresh.binding)).toMatchObject({
+        status: 'ok',
+        head: named('fresh-after'),
+      });
+      expect(fresh.calls).toEqual(['head 0']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns a fast hedge winner without waiting for the primary and ignores its late answer', async () => {
+    const loserEntry = await listEntry('late-loser', 'g-late-loser');
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const hedge = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => hedge.promise]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx, undefined, { list: true });
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      const winAt = nowSeconds();
+      hedge.resolve({
+        status: 'ok',
+        head: jws('winner', winAt),
+        listHash,
+        issuedAt: winAt,
+        list: LIST,
+      });
+      const won = await pending;
+      if (won.status !== 'ok' || won.listBytes === undefined) {
+        throw new Error(`expected winning head with list, got ${won.status}`);
+      }
+      expect(won).toMatchObject({ head: named('winner') });
+      expect(new TextDecoder().decode(won.listBytes)).toBe(LIST);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      await vi.advanceTimersByTimeAsync(1_200);
+      const loseAt = nowSeconds();
+      const loserHead = [
+        encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
+        encodeBase64Url(
+          new TextEncoder().encode(JSON.stringify({ iat: loseAt, list_hash: loserEntry.hash }))
+        ),
+        'loser',
+      ].join('.');
+      late.resolve({
+        status: 'ok',
+        head: loserHead,
+        listHash: loserEntry.hash,
+        issuedAt: loseAt,
+        list: loserEntry.text,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnExecutionContext(ctx);
+      expect(getHeldList(config, loserEntry.hash)).toBeNull();
+      const held = getHeldList(config, listHash);
+      expect(held).not.toBeNull();
+      expect(new TextDecoder().decode(held ?? new Uint8Array())).toBe(LIST);
+      const stillWinning = await head(reads.binding);
+      expect(stillWinning).toMatchObject({ status: 'ok', head: named('winner') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -2164,7 +2301,7 @@ describe('FeedReader entrypoint', () => {
       'notifications',
       'reader-sts-malformed'
     );
-    for (const auth of [12_345, 'x'.repeat(8193)] as const) {
+    for (const auth of [12_345, 'x'.repeat(MAX_AUTHORIZATION_LENGTH)] as const) {
       expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
       expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
       expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });
@@ -2405,7 +2542,7 @@ describe('shard timeout logging', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })

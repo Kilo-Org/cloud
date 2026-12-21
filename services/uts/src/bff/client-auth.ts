@@ -1,3 +1,4 @@
+import { WebAssertionAlgorithmSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
   BrowserRecoveryBindingSchema,
   type BrowserRecoveryBinding,
@@ -24,7 +25,7 @@ import { sha256 } from '../token/credentials';
 
 /**
  * `kilo-web` client authentication (design 5.1; RFC 7523 section 2.2 as updated by RFC 10070
- * section 4, `private_key_jwt`): a JWT signed with Ed25519 under a key whose public half the UTS
+ * section 4, `private_key_jwt`): a JWT signed with Ed25519 or P-384 under a key whose public half the UTS
  * var `KILO_WEB_CLIENT_JWKS` lists (one or two keys, so a rotation has no gap). Its `typ` is
  * `client-authentication+jwt`, its `iss` and `sub` are `kilo-web`, its `aud` is a single value
  * equal to the issuer identifier, it lives at most 300 seconds, and the statement it authorizes
@@ -35,7 +36,11 @@ import { sha256 } from '../token/credentials';
 export const CLIENT_ASSERTION_SKEW_SECONDS = 60;
 
 /** One `kilo-web` public key, imported, with its thumbprint as the 32 bytes a jti row stores. */
-type ClientKey = { key: CryptoKey; jkt: Uint8Array };
+type ClientKey = {
+  key: CryptoKey;
+  alg: z.infer<typeof WebAssertionAlgorithmSchema>;
+  jkt: Uint8Array;
+};
 
 /** The `kilo-web` keys by `kid`. */
 export type ClientKeys = ReadonlyMap<string, ClientKey>;
@@ -69,14 +74,18 @@ async function parseKeys(raw: string): Promise<WebClientKeys> {
   }
   const keys = new Map<string, ClientKey>();
   for (const jwk of jwks.data.keys) {
-    const thumbprint = await calculateJwkThumbprint({ kty: jwk.kty, crv: jwk.crv, x: jwk.x });
+    const thumbprint = await calculateJwkThumbprint(jwk);
     if (jwk.kid !== `${KILO_WEB_KID_PREFIX}${thumbprint}`) {
       console.error(JSON.stringify({ event: 'uts.kilo_web.kid_mismatch', kid: jwk.kid }));
       return { status: 'misconfigured' };
     }
-    const key = await importJWK(jwk, 'EdDSA');
-    if (!(key instanceof CryptoKey)) return { status: 'misconfigured' };
-    keys.set(jwk.kid, { key, jkt: new Uint8Array(Buffer.from(thumbprint, 'base64url')) });
+    // Coordinates of the right size can still describe a point outside the curve.
+    const key = await importJWK(jwk, jwk.alg).catch(() => null);
+    if (!(key instanceof CryptoKey)) {
+      console.error(JSON.stringify({ event: 'uts.kilo_web.jwks_invalid' }));
+      return { status: 'misconfigured' };
+    }
+    keys.set(jwk.kid, { key, alg: jwk.alg, jkt: Buffer.from(thumbprint, 'base64url') });
   }
   return { status: 'ready', keys };
 }
@@ -89,9 +98,8 @@ export async function webClientKeys(
   if (raw === undefined || raw === '') return { status: 'unconfigured' };
   if (parsedClient !== null && parsedClient.raw === raw) return parsedClient.keys;
   // Only resolved plain data is shared across requests, never a promise: concurrent cold
-  // requests each parse on their own and publish their result when it settles, and a parse
-  // that throws (a failed import) is never cached. A result for a value a newer request has
-  // already replaced does not overwrite the newer cache entry.
+  // requests each parse on their own and publish their result when it settles. A result for
+  // a value a newer request has already replaced does not overwrite the newer cache entry.
   const previous = parsedClient;
   const keys = await parseKeys(raw);
   if (parsedClient === previous || parsedClient?.raw === raw) parsedClient = { raw, keys };
@@ -102,7 +110,7 @@ export async function webClientKeys(
 export type JtiUse = { jkt: Uint8Array; jti: string; expiresAt: Date };
 
 const HeaderSchema = z.strictObject({
-  alg: z.literal('EdDSA'),
+  alg: WebAssertionAlgorithmSchema,
   kid: z.string().min(1).max(128),
   typ: z.string().optional(),
 });
@@ -159,10 +167,10 @@ async function verifyJwt(
   }
   if (!header.success) return null;
   const key = keys.get(header.data.kid);
-  if (!typs.has(header.data.typ) || key === undefined) return null;
+  if (!typs.has(header.data.typ) || key?.alg !== header.data.alg) return null;
   try {
     const { payload } = await jwtVerify(jwt, key.key, {
-      algorithms: ['EdDSA'],
+      algorithms: [key.alg],
       issuer: KILO_WEB_CLIENT_ID,
       clockTolerance: CLIENT_ASSERTION_SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),

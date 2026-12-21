@@ -12,7 +12,7 @@ const ORG = '11111111-1111-4111-8111-111111111111';
  * A read client whose selects answer from `batches` in order: the organization row first, then the
  * live domain authorities when the row claims one.
  */
-function fakeDb(batches: unknown[][]): OrganizationSsoDb {
+function fakeDb(batches: unknown[][], onSelect?: () => void): OrganizationSsoDb {
   const queue = [...batches];
   const chain: Record<string, unknown> = {};
   chain.from = () => chain;
@@ -21,7 +21,12 @@ function fakeDb(batches: unknown[][]): OrganizationSsoDb {
   chain.where = () => chain;
   chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
     Promise.resolve(queue.shift() ?? []).then(resolve, reject);
-  return { select: () => chain } as unknown as OrganizationSsoDb;
+  return {
+    select: () => {
+      onSelect?.();
+      return chain;
+    },
+  } as unknown as OrganizationSsoDb;
 }
 
 function organizationRow(overrides: Record<string, unknown> = {}) {
@@ -179,6 +184,47 @@ describe('the interactive organization SSO admission', () => {
         tokenOrganizationId: ORG,
       })
     ).resolves.toBe(false);
+  });
+
+  it('resolves the organization policy and its live authorities in one query', async () => {
+    const authority = {
+      id: ORG,
+      domain: 'example.test',
+      matchedDomain: 'example.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos',
+    };
+    const row = organizationRow({
+      domains: ['example.test'],
+      workosOrganizationId: 'org_workos',
+      domainAuthorities: [authority],
+    });
+    let statusSelects = 0;
+    await expect(
+      findEffectiveOrganizationSsoStatus(
+        fakeDb([[row]], () => {
+          statusSelects++;
+        }),
+        ORG
+      )
+    ).resolves.toBe('required');
+    expect(statusSelects).toBe(1);
+
+    let admissionSelects = 0;
+    await expect(
+      admitsInteractiveOrganizationCredential(
+        fakeDb([[row]], () => {
+          admissionSelects++;
+        }),
+        {
+          organizationId: ORG,
+          amr: ['sso'],
+          tokenOrganizationId: ORG,
+          ssoOrganizationId: 'org_workos',
+        }
+      )
+    ).resolves.toBe(true);
+    expect(admissionSelects).toBe(1);
   });
 });
 

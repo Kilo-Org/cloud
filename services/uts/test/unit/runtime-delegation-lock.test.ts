@@ -2,12 +2,11 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
 } from '@kilocode/uts-contracts';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import type pg from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { runtimeDelegations } from '../../src/exchange/delegations';
+import { fakeDatabase, type Query } from '../fake-database-support';
 
 const state = vi.hoisted(() => ({
   store: null as unknown as IdentityStore,
@@ -37,8 +36,6 @@ const DEADLINE = '2026-12-17T00:05:00.000Z';
 const PEPPER = { generation: 7, tag: new Uint8Array(32).fill(3) };
 const context = { waitUntil: () => undefined };
 
-type Query = { text: string; params: readonly unknown[] };
-
 function database(
   options: {
     fenced?: boolean;
@@ -46,7 +43,6 @@ function database(
     leaseAccountId?: string;
   } = {}
 ) {
-  const queries: Query[] = [];
   const bindingAccountId = options.bindingAccountId ?? SUBJECT;
   const leaseAccountId = options.leaseAccountId ?? bindingAccountId;
 
@@ -91,20 +87,7 @@ function database(
     throw new Error(`Unexpected query: ${text}`);
   }
 
-  const client = {
-    async query(
-      config: { text: string; values?: readonly unknown[] } | string,
-      params?: readonly unknown[]
-    ) {
-      const text = typeof config === 'string' ? config : config.text;
-      const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
-      const query = { text, params: values };
-      queries.push(query);
-      const rows = respond(query);
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
+  const { db, queries } = fakeDatabase(respond);
   const store = {
     drizzle: async <Result>(work: (db: UtsDb) => Promise<Result>) => work(db),
     transaction: async <Result>(work: (db: UtsDb) => Promise<Result>) => work(db),

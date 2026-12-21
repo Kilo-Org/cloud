@@ -18,6 +18,7 @@ export type TestAuthenticator = {
   credentialId: string;
   cosePublicKey: Bytes;
   privateKey: KeyObject;
+  signatureHash: 'sha256' | 'sha384';
   rpIdHash: Uint8Array;
 };
 
@@ -30,14 +31,18 @@ function encodeCbor(value: CborMap): Bytes {
 }
 
 /**
- * A software authenticator: a real P-256 key pair plus the COSE public key a
+ * A software authenticator: a real EC key pair plus the COSE public key a
  * registration ceremony would return, so signatures built here verify against
  * the stored public key exactly like a platform authenticator's would.
  */
 export function createTestAuthenticator(
-  authenticatorRpId: string = new URL(NEXTAUTH_URL).hostname
+  authenticatorRpId: string = new URL(NEXTAUTH_URL).hostname,
+  algorithm: 'ES256' | 'ES384' = 'ES256'
 ): TestAuthenticator {
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const es384 = algorithm === 'ES384';
+  const { privateKey, publicKey } = generateKeyPairSync('ec', {
+    namedCurve: es384 ? 'secp384r1' : 'prime256v1',
+  });
   const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string };
 
   return {
@@ -45,13 +50,14 @@ export function createTestAuthenticator(
     cosePublicKey: encodeCbor(
       new Map<string | number, unknown>([
         [1, 2], // kty: EC2
-        [3, -7], // alg: ES256
-        [-1, 1], // crv: P-256
+        [3, es384 ? -35 : -7],
+        [-1, es384 ? 2 : 1],
         [-2, isoBase64URL.toBuffer(jwk.x)],
         [-3, isoBase64URL.toBuffer(jwk.y)],
       ])
     ),
     privateKey,
+    signatureHash: es384 ? 'sha384' : 'sha256',
     rpIdHash: createHash('sha256').update(authenticatorRpId).digest(),
   };
 }
@@ -161,10 +167,8 @@ export function buildAuthenticationResponse(
     .update(Buffer.from(isoBase64URL.toBuffer(clientDataJSON)))
     .digest();
   const signature = cryptoSign(
-    'sha256',
+    authenticator.signatureHash,
     Buffer.concat([authData, clientDataHash]),
-    // WebAuthn ES256 signatures are DER-encoded ECDSA values, which is what
-    // the library unwraps before handing them to WebCrypto.
     { key: authenticator.privateKey }
   );
 

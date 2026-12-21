@@ -3,9 +3,19 @@ import {
   awsBucketSchema,
   awsExternalIdSchema,
   awsRegionSchema,
+  awsRoleArnAccountId,
   awsRoleArnSchema,
   awsStackIdSchema,
 } from './aws-byoc';
+import { awsEc2ImageIdRegex } from './aws-patterns';
+
+export {
+  AWS_EC2_IMAGE_ID_PATTERN,
+  AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN,
+  AWS_S3_BUCKET_NAME_PATTERN,
+  awsEc2ImageIdRegex,
+  awsS3BucketNameRegex,
+} from './aws-patterns';
 
 /** The launch template default, and the size every pinned configuration from before size tiers keeps. */
 export const AWS_EC2_INSTANCE_TYPE = 'm7i.large';
@@ -67,21 +77,57 @@ export type AwsEc2HostObjectIdentity = {
   allocationId: string;
 };
 
-const awsEc2HostObjectKeyPattern =
-  /^kilo\/(launch|stopped)\/arn:aws:ec2:([a-z0-9-]+):(\d{12}):instance\/(i-(?:[a-f0-9]{8}|[a-f0-9]{17}))\/([a-f0-9-]+)\.json$/;
+type AwsEc2HostObjectKeyPart =
+  | { readonly literal: string }
+  | { readonly field: keyof AwsEc2HostObjectIdentity; readonly pattern: string };
+
+/**
+ * One description of the persisted EC2 host-object key. The writer renders it and the parser
+ * builds its pattern from it, so generated and accepted keys cannot drift.
+ */
+const AWS_EC2_HOST_OBJECT_KEY_LAYOUT: readonly AwsEc2HostObjectKeyPart[] = [
+  { literal: 'kilo/' },
+  { field: 'kind', pattern: 'launch|stopped' },
+  { literal: '/' },
+  { literal: 'arn:aws:ec2:' },
+  { field: 'region', pattern: '[a-z0-9-]+' },
+  { literal: ':' },
+  { field: 'accountId', pattern: '\\d{12}' },
+  { literal: ':instance/' },
+  { field: 'instanceId', pattern: 'i-(?:[a-f0-9]{8}|[a-f0-9]{17})' },
+  { literal: '/' },
+  { field: 'allocationId', pattern: '[a-f0-9-]+' },
+  { literal: '.json' },
+];
+const awsEc2HostObjectKeyFields = AWS_EC2_HOST_OBJECT_KEY_LAYOUT.flatMap(part =>
+  'field' in part ? [part.field] : []
+);
+const awsEc2HostObjectKeyPattern = new RegExp(
+  `^${AWS_EC2_HOST_OBJECT_KEY_LAYOUT.map(part =>
+    'literal' in part ? part.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : `(${part.pattern})`
+  ).join('')}$`
+);
 
 /** The S3 key for one allocation's launch document or clean-stop marker. */
 export function awsEc2HostObjectKey(identity: AwsEc2HostObjectIdentity): string {
-  const arn = `arn:aws:ec2:${identity.region}:${identity.accountId}:instance/${identity.instanceId}`;
-  return `kilo/${identity.kind}/${arn}/${identity.allocationId}.json`;
+  return AWS_EC2_HOST_OBJECT_KEY_LAYOUT.map(part =>
+    'literal' in part ? part.literal : identity[part.field]
+  ).join('');
 }
 
 /** Parses and validates an EC2 launch/clean-stop object key; returns null for any other key. */
 export function parseAwsEc2HostObjectKey(key: string): AwsEc2HostObjectIdentity | null {
   const match = awsEc2HostObjectKeyPattern.exec(key);
-  if (!match || !z.uuid().safeParse(match[5]).success) return null;
-  const [, kind, region, accountId, instanceId, allocationId] = match;
+  if (!match) return null;
+  const value = (field: keyof AwsEc2HostObjectIdentity) =>
+    match[awsEc2HostObjectKeyFields.indexOf(field) + 1];
+  const kind = value('kind');
+  const region = value('region');
+  const accountId = value('accountId');
+  const instanceId = value('instanceId');
+  const allocationId = value('allocationId');
   if (!kind || !region || !accountId || !instanceId || !allocationId) return null;
+  if (!z.uuid().safeParse(allocationId).success) return null;
   return {
     kind: kind as AwsEc2HostObjectKind,
     region,
@@ -97,7 +143,7 @@ const resourceId = (prefix: string) =>
 export const awsEc2InstanceIdSchema = resourceId('i');
 export const awsEc2VolumeIdSchema = resourceId('vol');
 export const awsEc2SnapshotIdSchema = resourceId('snap');
-export const awsEc2ImageIdSchema = resourceId('ami');
+export const awsEc2ImageIdSchema = z.string().regex(awsEc2ImageIdRegex);
 export const awsEc2SubnetIdSchema = resourceId('subnet');
 export const awsEc2SecurityGroupIdSchema = resourceId('sg');
 export const awsEc2LaunchTemplateIdSchema = resourceId('lt');
@@ -133,8 +179,8 @@ export const awsEc2ByocConfigurationSchema = z
   .strict()
   .refine(
     config => {
-      const account = config.roleArn.split(':')[4];
-      if (config.stackId.split(':')[4] !== account) return false;
+      const account = awsRoleArnAccountId(config.roleArn);
+      if (!account || config.stackId.split(':')[4] !== account) return false;
       if (config.kmsKeyArn) {
         const parts = config.kmsKeyArn.split(':');
         if (parts[3] !== config.region || parts[4] !== account) return false;

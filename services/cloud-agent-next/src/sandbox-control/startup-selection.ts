@@ -12,8 +12,10 @@ import type { AgentSandboxProvider, Env } from '../types.js';
 import { ProviderCreationError } from './provider.js';
 import { RetiredSandboxProviderError } from './retired-provider.js';
 
-export type StartupMode = 'preinstalled' | 'downloaded';
-export type NativeRuntimeImage = 'all-in-one' | 'runtime-free';
+export const startupModeSchema = z.enum(['preinstalled', 'downloaded']);
+export const runtimeImageSchema = z.enum(['all-in-one', 'runtime-free']);
+export type StartupMode = z.infer<typeof startupModeSchema>;
+export type NativeRuntimeImage = z.infer<typeof runtimeImageSchema>;
 export type StartupSelection = { mode: 'downloaded'; image: 'runtime-free'; descriptor: string };
 
 export type StartupRouteIdentity = {

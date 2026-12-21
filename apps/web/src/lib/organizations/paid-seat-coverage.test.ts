@@ -2252,6 +2252,80 @@ describe('paid seat coverage projection', () => {
     expect(stripe.invoices.listLineItems).toHaveBeenCalledTimes(1);
   });
 
+  test('retains embedded credit note lines before paging', async () => {
+    const organizationId = await createTestOrganization('Embedded credit note lines organization');
+    const subscriptionId = 'sub_embedded_credit_note_lines';
+    const invoiceId = 'in_embedded_credit_note_lines';
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({ id: subscriptionId, organizationId, latestInvoice: invoiceId })
+    );
+    state.invoices.set(
+      invoiceId,
+      buildInvoice({
+        id: invoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_embedded_credit_note_lines',
+      })
+    );
+    state.creditNotes.set(invoiceId, [
+      {
+        ...buildCreditNote({
+          id: 'cn_embedded_lines',
+          invoiceId,
+          amount: 1_000,
+          lines: [{ amount: 1_000, invoice_line_item: 'il_seat' }],
+        }),
+        lines: {
+          object: 'list',
+          data: [
+            {
+              id: 'cnl_embedded_seat',
+              object: 'credit_note_line_item',
+              amount: 1_000,
+              discount_amount: 0,
+              invoice_line_item: 'il_seat',
+            },
+          ],
+          has_more: true,
+          url: '/v1/test',
+        },
+      } as unknown as Stripe.CreditNote,
+    ]);
+    (
+      stripe.creditNotes.listLineItems as unknown as {
+        mockImplementation(fn: (id: string) => Promise<unknown>): void;
+      }
+    ).mockImplementation(async () =>
+      listResponse([
+        {
+          id: 'cnl_next_noop',
+          object: 'credit_note_line_item',
+          amount: 0,
+          discount_amount: 0,
+          invoice_line_item: 'il_other',
+        },
+      ])
+    );
+
+    const row = await syncPaidSeatCoverageForInvoice({
+      invoiceId,
+      subscriptionStripeId: subscriptionId,
+      eventVersion: STALE_VERSION,
+      stripe,
+      now: NOW,
+    });
+
+    expect(row).toMatchObject({ status: 'active', net_paid_amount_cents: 3_900 });
+    expect(stripe.creditNotes.listLineItems).toHaveBeenCalledTimes(1);
+    expect(stripe.creditNotes.listLineItems).toHaveBeenCalledWith('cn_embedded_lines', {
+      limit: 100,
+      starting_after: 'cnl_embedded_seat',
+    });
+  });
+
   test('fetches invoice and subscription concurrently under the locks', async () => {
     const organizationId = await createTestOrganization('Concurrent retrieve organization');
     const subscriptionId = 'sub_concurrent_retrieve';

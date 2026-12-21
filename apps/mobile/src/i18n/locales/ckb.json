@@ -5244,5 +5244,24 @@
       "notifications": "ئاگادارکردنەوە|ئاگاداری",
       "privacy": "شیکردنەوە|بەدواداچوون|تایبەتی"
     }
+  },
+  "codingPlans": {
+    "title": "پلانەکانی کۆدکردن",
+    "profileSubtitle": "ئابوونەکانی پلانی کۆدکردنەکەت ببینە",
+    "intro": "پلانەکانی پێشکەشکار کە بە Kilo Credits پارەدراون.",
+    "emptyTitle": "هیچ پلانێکی کۆدکردن نییە",
+    "emptyDescription": "پلانەکانی کۆدکردن کە ئابوونیان دەکەیت لێرە دەردەکەون.",
+    "sectionLive": "پلانە چالاکەکان",
+    "sectionEnded": "پلانە کۆتاییهاتووەکان",
+    "statusCanceled": "هەڵوەشێنراو",
+    "priceMonthly": "{{amount}} مانگانە",
+    "priceForDays": "{{amount}} هەر {{days}} ڕۆژێک",
+    "billingDateEndedAt": "کۆتاییهاتووە لە",
+    "billingDateGraceExpires": "ماوەی سماح کۆتایی دێت",
+    "billingDateAccessEnds": "دەستڕاگەیشتن کۆتایی دێت",
+    "billingDateRenewsAt": "نوێ دەبێتەوە لە",
+    "attentionPastDue": "پێویستە پارەدان چاکبکرێتەوە پێش {{date}}.",
+    "attentionPendingCancellation": "دەستڕاگەیشتن تا {{date}} چالاک دەمێنێتەوە.",
+    "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە."
   }
 }

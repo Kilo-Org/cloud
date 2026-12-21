@@ -40,8 +40,10 @@ export type NativeAdmissionGateOptions = {
  *
  * A missing or malformed `admission` field and a refused proof are a 403; a
  * provider fault is a retryable 500, never reported as a refusal of the
- * device. A verified proof consumed its challenge, so a retry after any
- * refusal must fetch a fresh one.
+ * device. An exhausted daily Play Integrity decode budget is a retryable 503
+ * with a `Retry-After` header for the seconds until the budget day rolls over,
+ * also never a refusal of the device. A verified proof consumed its challenge,
+ * so a retry after any refusal must fetch a fresh one.
  */
 export async function verifyNativeAdmissionOrRefuse(
   rawBody: unknown,

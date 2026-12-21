@@ -5338,5 +5338,24 @@
       "notifications": "התראות|הודעות דחיפה",
       "privacy": "ניתוח נתונים|מעקב|פרטיות"
     }
+  },
+  "codingPlans": {
+    "title": "תוכניות קידוד",
+    "profileSubtitle": "הצג את המנויים שלך לתוכניות קידוד",
+    "intro": "תוכניות ספק המשולמות באמצעות Kilo Credits.",
+    "emptyTitle": "אין תוכניות קידוד",
+    "emptyDescription": "תוכניות קידוד שאליהן אתה מנוי יופיעו כאן.",
+    "sectionLive": "תוכניות פעילות",
+    "sectionEnded": "תוכניות שהסתיימו",
+    "statusCanceled": "בוטלה",
+    "priceMonthly": "{{amount}} לחודש",
+    "priceForDays": "{{amount}} כל {{days}} ימים",
+    "billingDateEndedAt": "הסתיימה ב־",
+    "billingDateGraceExpires": "תקופת החסד מסתיימת",
+    "billingDateAccessEnds": "הגישה מסתיימת",
+    "billingDateRenewsAt": "מתחדש ב־",
+    "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
+    "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
   }
 }

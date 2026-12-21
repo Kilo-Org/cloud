@@ -13,11 +13,13 @@ import {
   readWorkspaceSnapshotRaw,
   retainedWorkspaceRestore,
   runIdleSnapshotCapture,
+  selectWorkspaceSnapshot,
   writeWorkspaceSnapshot,
   writeWorkspaceSnapshotAllocation,
   type CaptureOwners,
   type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotDescriptor,
+  type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
 import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
@@ -27,6 +29,7 @@ import type {
   SnapshotCaptureResult,
   WorkspaceSnapshotCaptureRequest,
 } from '../../sandbox-control/snapshots.js';
+import { runtimeImageSchema, startupModeSchema } from '../../sandbox-control/startup-selection.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -474,6 +477,49 @@ describe('workspace snapshot metadata cache', () => {
     const oldest = readWorkspaceSnapshot(db, oldestId);
     expect(oldest?.snapshotId).toBe('snap-0');
     expect(ops.selects).toBe(1);
+  });
+});
+
+describe('workspace snapshot runtime identity compatibility', () => {
+  const identity: WorkspaceSnapshotIdentity = {
+    sandboxId: 'sbx-1',
+    workspaceId: WORKSPACE_ID,
+    directory: '/workspace/app',
+    userId: 'user-1',
+  };
+  const expectedModes = ['preinstalled', 'downloaded'] as const;
+  const expectedImages = ['all-in-one', 'runtime-free'] as const;
+
+  it('accepts every canonical startup mode and runtime image pair', () => {
+    for (const mode of expectedModes)
+      for (const image of expectedImages) {
+        const runtimeIdentity = JSON.stringify({ mode, image });
+        const { db } = fakeDatabase({
+          snapshots: {
+            [WORKSPACE_ID]: descriptorFixture({
+              runtimeIdentity,
+              capturedAt: Date.now(),
+            }),
+          },
+        });
+        expect(
+          selectWorkspaceSnapshot(db, identity, runtimeIdentity, 'cloudflare-containers')
+        ).not.toBeNull();
+      }
+    expect(startupModeSchema.options).toEqual(expectedModes);
+    expect(runtimeImageSchema.options).toEqual(expectedImages);
+  });
+
+  it('treats an unknown runtime image as incompatible through selection', () => {
+    const runtimeIdentity = JSON.stringify({ image: 'unknown', mode: 'preinstalled' });
+    const { db } = fakeDatabase({
+      snapshots: {
+        [WORKSPACE_ID]: descriptorFixture({ runtimeIdentity, capturedAt: Date.now() }),
+      },
+    });
+    expect(
+      selectWorkspaceSnapshot(db, identity, runtimeIdentity, 'cloudflare-containers')
+    ).toBeNull();
   });
 });
 

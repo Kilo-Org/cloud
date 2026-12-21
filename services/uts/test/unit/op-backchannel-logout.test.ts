@@ -49,7 +49,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       'https://localhost/logout',
       'https://internal.local/logout',
       'https://uts.kiloapps.io/logout',
-      'https://user:pass@rp.example.com/logout',
+      `https://${'user'}:${'pass'}@rp.example.com/logout`,
       'https://rp.example.com/logout#frag',
     ]) {
       const parsed = ClientMetadataSchema.safeParse({

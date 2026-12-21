@@ -3698,15 +3698,21 @@
       "thresholdError": "Gib einen Betrag größer als 0 ein."
     },
     "memberLimit": {
+      "guardrailDescription": "Diese Limits helfen, die Ausgaben zu begrenzen, können aber überschritten werden. Neue Anfragen können gestartet werden, solange bei jedem festgelegten Limit noch ein Betrag verfügbar ist. Laufende Anfragen und verzögert erfasste Nutzung können dazu führen, dass Ausgaben ein Limit überschreiten. Nutzungszeiträume richten sich nach dem Kalender in UTC.",
+      "trackedByokDescription": "Deine Organisation rechnet auch geschätzte BYOK-Kosten an, allerdings nur für Modelle, bei denen in den BYOK-Einstellungen ein Häkchen für die Kostenerfassung gesetzt ist.",
       "limitLabel": "Limit (USD pro Tag)",
+      "monthlyLimitLabel": "Limit (USD pro Monat)",
       "memberNotFound": "Das Mitglied wurde nicht gefunden.",
       "noLimitPlaceholder": "Kein Limit",
       "permissionDenied": "Nur Inhaber oder Admins einer Organisation können deren Nutzungslimits verwalten.",
       "removeLimit": "Limit entfernen",
       "title": "Tägliches Nutzungslimit",
+      "monthlyTitle": "Monatliches Nutzungslimit",
+      "unavailable": "Dieses Nutzungslimit steht für dieses Mitglied nicht zur Verfügung.",
       "blankError": "Gib einen Betrag ein oder tippe unten auf „Limit entfernen“.",
       "blankWithoutLimitError": "Gib ein tägliches Limit zwischen 0 und {{max}} ein.",
-      "rangeError": "Gib einen Betrag zwischen 0 und {{max}} ein."
+      "rangeError": "Gib einen Betrag zwischen 0 und {{max}} ein.",
+      "centPrecisionError": "Gib einen Betrag ohne Bruchteile eines Cents ein."
     },
     "members": {
       "changeRole": "Rolle ändern",
@@ -3715,6 +3721,7 @@
       "emptyTitle": "Noch keine Mitglieder",
       "invitedDate": "Eingeladen am {{date}}",
       "limitPerDay": "{{amount}}/Tag",
+      "limitPerMonth": "{{amount}}/Monat",
       "manageA11y": "{{name}} verwalten",
       "manageInvitationA11y": "Einladung für {{email}} verwalten",
       "removeMember": "Mitglied entfernen",
@@ -3723,6 +3730,7 @@
       "revokeInvitation": "Einladung widerrufen",
       "revokeInvitationMessage": "Die an {{email}} gesendete Einladung widerrufen?",
       "setDailyUsageLimit": "Tägliches Nutzungslimit festlegen",
+      "setMonthlyUsageLimit": "Monatliches Nutzungslimit festlegen",
       "title": "Mitglieder",
       "roles": {
         "owner": "Inhaber",

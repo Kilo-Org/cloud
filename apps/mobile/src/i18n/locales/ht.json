@@ -3694,15 +3694,21 @@
       "thresholdError": "Antre yon montan ki pi gran pase 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Limit sa yo ede kontwole depans, men li posib pou depase yo. Nouvo demann ka kòmanse toutotan gen lajan ki rete anba chak limit ki fikse. Demann k ap trete ak reta nan rapò sou itilizasyon ka fè depans yo depase yon limit. Peryòd itilizasyon yo suiv kalandriye UTC a.",
+      "trackedByokDescription": "Òganizasyon w lan konte depans BYOK yo estime tou, men sèlman pou modèl ki gen yon mak pou swivi depans nan paramèt BYOK yo.",
       "limitLabel": "Limit (USD pa jou)",
+      "monthlyLimitLabel": "Limit (USD pa mwa)",
       "memberNotFound": "Nou pa jwenn manm nan.",
       "noLimitPlaceholder": "Pa gen limit",
       "permissionDenied": "Se sèlman yon pwopriyetè oswa yon administratè òganizasyon an ki ka jere limit itilizasyon yo.",
       "removeLimit": "Retire limit la",
       "title": "Limit itilizasyon chak jou",
+      "monthlyTitle": "Limit itilizasyon chak mwa",
+      "unavailable": "Limit itilizasyon sa a pa disponib pou manm sa a.",
       "blankError": "Antre yon montan, oswa peze Retire limit la anba a.",
       "blankWithoutLimitError": "Antre yon limit chak jou ant 0 ak {{max}}.",
-      "rangeError": "Antre yon montan ant 0 ak {{max}}."
+      "rangeError": "Antre yon montan ant 0 ak {{max}}.",
+      "centPrecisionError": "Antre yon montan an santim antye."
     },
     "members": {
       "changeRole": "Chanje wòl",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Pa gen manm ankò",
       "invitedDate": "Envite {{date}}",
       "limitPerDay": "{{amount}}/jou",
+      "limitPerMonth": "{{amount}}/mwa",
       "manageA11y": "Jere {{name}}",
       "manageInvitationA11y": "Jere envitasyon pou {{email}}",
       "removeMember": "Retire manm",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Anile envitasyon an",
       "revokeInvitationMessage": "Anile envitasyon ki te voye bay {{email}} la?",
       "setDailyUsageLimit": "Mete yon limit itilizasyon chak jou",
+      "setMonthlyUsageLimit": "Mete yon limit itilizasyon chak mwa",
       "title": "Manm",
       "roles": {
         "owner": "Pwopriyetè",

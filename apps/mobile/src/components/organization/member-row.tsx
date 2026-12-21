@@ -26,13 +26,14 @@ type MemberRowProps = {
   member: ActiveOrgMember;
   /** Caller may change this member's role or remove them: management role, not their own, owner rows owner-only. */
   canManage: boolean;
-  /** Caller may set this member's daily usage limit. */
+  /** Caller may set this member's usage limits. */
   canManageLimit: boolean;
   /** Caller's own organization role; it decides which roles the menu offers. */
   callerRole: OrgRole | undefined;
   /** Whether the caller may change the plan; it picks the refusal's sentence. */
   canManageBilling: boolean;
   enableUsageLimits: boolean;
+  enableMonthlyUsageLimits: boolean;
   /** Organization is a sales demo, so spend may be paired with its limit. */
   isSalesDemo: boolean;
   organizationId: string;
@@ -55,6 +56,17 @@ export function roleLabel(role: OrgRole): string {
   return i18n.t(ROLE_LABEL_KEYS[role]);
 }
 
+function spendAgainstLimit(limit: number | null | undefined, usage: number | null | undefined) {
+  if (limit == null) {
+    return null;
+  }
+  // Isolate each amount so its currency symbol stays in place in RTL text.
+  const limitText = isolateLtrBidiText(formatPrefixedMoney(limit, i18n.language));
+  return usage == null
+    ? limitText
+    : `${isolateLtrBidiText(formatPrefixedMoney(usage, i18n.language))} / ${limitText}`;
+}
+
 export function MemberRow({
   member,
   canManage,
@@ -62,6 +74,7 @@ export function MemberRow({
   callerRole,
   canManageBilling,
   enableUsageLimits,
+  enableMonthlyUsageLimits,
   isSalesDemo,
   organizationId,
   removalFailure = null,
@@ -124,10 +137,14 @@ export function MemberRow({
   // Each action carries its own gate: a limit-only caller (an admin facing an
   // owner row) still gets a menu, while role change and removal stay
   // owner-only there.
+  const showMonthlyLimit = enableUsageLimits && enableMonthlyUsageLimits;
   const actionOptions: MenuSheetOption[] = [
     ...(canManage ? [{ label: t('organization.members.changeRole') }] : []),
     ...(canManageLimit && enableUsageLimits
       ? [{ label: t('organization.members.setDailyUsageLimit') }]
+      : []),
+    ...(canManageLimit && showMonthlyLimit
+      ? [{ label: t('organization.members.setMonthlyUsageLimit') }]
       : []),
     ...(canManage ? [{ label: t('organization.members.removeMember'), destructive: true }] : []),
   ];
@@ -195,28 +212,25 @@ export function MemberRow({
     });
   }
 
-  // Today's spend against the member's own daily limit, on the same terms as
-  // web's member card (`DailyUsageLimitDisplay`): the server strips
-  // `currentDailyUsageUsd` for a caller whose role may not read other members'
-  // usage, and web only pairs the two amounts for a sales-demo organization.
-  // Every other case keeps the limit line alone, which every role may see.
-  const currentDailyUsageUsd =
-    'currentDailyUsageUsd' in member ? member.currentDailyUsageUsd : null;
-  // A money amount's symbol is neutral to the paragraph's direction, so each
-  // run keeps its own left-to-right order inside the pair.
+  // Web pairs spend with the limit only for sales demos. Caller roles that
+  // cannot read other members' spend won't receive the usage fields.
+  const dailyUsage =
+    isSalesDemo && 'currentDailyUsageUsd' in member ? member.currentDailyUsageUsd : null;
+  const monthlyUsage =
+    isSalesDemo && 'currentMonthlyUsageUsd' in member ? member.currentMonthlyUsageUsd : null;
   const dailyLimit = enableUsageLimits ? member.dailyUsageLimitUsd : null;
-  const limitText =
-    dailyLimit == null ? null : isolateLtrBidiText(formatPrefixedMoney(dailyLimit, i18n.language));
-  const spendText =
-    isSalesDemo && currentDailyUsageUsd != null
-      ? isolateLtrBidiText(formatPrefixedMoney(currentDailyUsageUsd, i18n.language))
-      : null;
-  // Web pairs the two amounts only when both exist and the organization is a
-  // sales demo; every other case keeps the limit line alone.
-  const pairLine = limitText != null && spendText != null ? `${spendText} / ${limitText}` : null;
-  const spendLine =
-    pairLine ??
-    (limitText == null ? null : t('organization.members.limitPerDay', { amount: limitText }));
+  const monthlyLimit = showMonthlyLimit ? member.monthlyUsageLimitUsd : null;
+  const dailyAmount = spendAgainstLimit(dailyLimit, dailyUsage);
+  const monthlyAmount = spendAgainstLimit(monthlyLimit, monthlyUsage);
+  const dailyLine =
+    dailyAmount === null || (dailyUsage != null && monthlyAmount === null)
+      ? dailyAmount
+      : t('organization.members.limitPerDay', { amount: dailyAmount });
+  const monthlyLine =
+    monthlyAmount === null
+      ? null
+      : t('organization.members.limitPerMonth', { amount: monthlyAmount });
+  const spendLines = [dailyLine, monthlyLine].filter(line => line !== null);
 
   function actionFor(index: number): (() => void) | null {
     const label = actionOptions[index]?.label;
@@ -225,10 +239,12 @@ export function MemberRow({
         setMenu('role');
       };
     }
-    if (label === t('organization.members.setDailyUsageLimit')) {
+    const isMonthly = label === t('organization.members.setMonthlyUsageLimit');
+    if (isMonthly || label === t('organization.members.setDailyUsageLimit')) {
       return () => {
+        const period = isMonthly ? '&period=monthly' : '';
         router.push(
-          `/(app)/(tabs)/(3_profile)/organization/member-limit?memberId=${member.id}` as Href
+          `/(app)/(tabs)/(3_profile)/organization/member-limit?memberId=${member.id}${period}` as Href
         );
       };
     }
@@ -248,7 +264,7 @@ export function MemberRow({
           {member.email}
         </Text>
       </View>
-      <View className="items-end gap-1">
+      <View className="max-w-1/2 items-end gap-1">
         {/* `font-semibold`, not the medium the small chips use elsewhere: the
             Android Arabic fallback ships Regular and Bold only, so a 500 label
             paints Regular for Arabic while the Latin label gets Roboto Medium,
@@ -259,7 +275,11 @@ export function MemberRow({
             {roleLabel(member.role)}
           </Text>
         </View>
-        {spendLine !== null && <Text variant="caption">{spendLine}</Text>}
+        {spendLines.map(line => (
+          <Text key={line} variant="caption">
+            {line}
+          </Text>
+        ))}
       </View>
     </View>
   );
@@ -296,7 +316,7 @@ export function MemberRow({
         accessibilityLabel={[
           t('organization.members.manageA11y', { name: displayName }),
           ...(displayName === member.email ? [] : [member.email]),
-          ...(spendLine === null ? [] : [spendLine]),
+          ...spendLines,
         ].join(', ')}
         className="active:opacity-70"
       >

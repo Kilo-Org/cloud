@@ -3638,15 +3638,21 @@
       "thresholdError": "Tẹ iye owó tó ju 0 lọ."
     },
     "memberLimit": {
+      "guardrailDescription": "Àwọn ààlà wọ̀nyí ń ṣèrànwọ́ láti ṣàkóso ìnáwó, ṣùgbọ́n ìnáwó lè kọjá wọn. A lè bẹ̀rẹ̀ ìbéèrè tuntun níwọ̀n ìgbà tí owó ṣì kù lábẹ́ ọ̀kọ̀ọ̀kan àwọn ààlà tí a ṣètò. Àwọn ìbéèrè tí a ń ṣiṣẹ́ lé lórí àti ìdádúró nínú ìròyìn lílo lè mú kí ìnáwó kọjá ààlà. Àwọn àkókò lílo ń tẹ̀lé kàlẹ́ńdà UTC.",
+      "trackedByokDescription": "Àjọ rẹ tún ń ka ìṣirò iye owó BYOK sí i, ṣùgbọ́n fún àwọn àwòṣe tó ní àmì ìtọ́pinpin iye owó nínú ètò BYOK nìkan.",
       "limitLabel": "Ààlà (USD lójoojúmọ́)",
+      "monthlyLimitLabel": "Ààlà (USD lóṣù)",
       "memberNotFound": "A kò rí ọmọ ẹgbẹ́ náà.",
       "noLimitPlaceholder": "Kò sí ààlà",
       "permissionDenied": "Ẹni tó ni àjọ tàbí alákòóso nìkan ló lè ṣàkóso àwọn ààlà lílo.",
       "removeLimit": "Yọ ààlà kúrò",
       "title": "Ààlà lílo ojoojúmọ́",
+      "monthlyTitle": "Ààlà lílo oṣooṣù",
+      "unavailable": "Ààlà lílo yìí kò sí fún ọmọ ẹgbẹ́ yìí.",
       "blankError": "Tẹ iye owó kan, tàbí tẹ Yọ ààlà kúrò ní ìsàlẹ̀.",
       "blankWithoutLimitError": "Tẹ ààlà ojoojúmọ́ tó wà láàárín 0 àti {{max}}.",
-      "rangeError": "Tẹ iye owó tó wà láàárín 0 àti {{max}}."
+      "rangeError": "Tẹ iye owó tó wà láàárín 0 àti {{max}}.",
+      "centPrecisionError": "Tẹ iye owó tí kò ní ìdá sẹ́ńtì."
     },
     "members": {
       "changeRole": "Yí ipò padà",
@@ -3655,6 +3661,7 @@
       "emptyTitle": "Kò tíì sí ọmọ ẹgbẹ́",
       "invitedDate": "A pè é {{date}}",
       "limitPerDay": "{{amount}}/ọjọ",
+      "limitPerMonth": "{{amount}}/oṣù",
       "manageA11y": "Ṣàkóso {{name}}",
       "manageInvitationA11y": "Ṣàkóso ìkésíni fún {{email}}",
       "removeMember": "Yọ ọmọ ẹgbẹ́ kúrò",
@@ -3663,6 +3670,7 @@
       "revokeInvitation": "Fagilé ìkésíni",
       "revokeInvitationMessage": "Fagilé ìkésíni tí a fi ránṣẹ́ sí {{email}}?",
       "setDailyUsageLimit": "Ṣètò ààlà lílo ojoojúmọ́",
+      "setMonthlyUsageLimit": "Ṣètò ààlà lílo oṣooṣù",
       "title": "Àwọn ọmọ ẹgbẹ́",
       "roles": {
         "owner": "Ẹni tó ni àjọ",

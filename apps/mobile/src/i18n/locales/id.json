@@ -3639,15 +3639,21 @@
       "thresholdError": "Masukkan jumlah yang lebih besar dari 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Batas ini membantu mengendalikan pengeluaran dan masih bisa terlampaui. Permintaan baru dapat dimulai selama masih ada sisa dana pada setiap batas yang ditetapkan. Permintaan yang sedang diproses dan keterlambatan pelaporan penggunaan dapat membuat pengeluaran melebihi batas. Periode penggunaan mengikuti kalender UTC.",
+      "trackedByokDescription": "Organisasi Anda juga menghitung perkiraan biaya BYOK, tetapi hanya untuk model yang memiliki tanda centang pelacakan biaya di pengaturan BYOK.",
       "limitLabel": "Batas (USD per hari)",
+      "monthlyLimitLabel": "Batas (USD per bulan)",
       "memberNotFound": "Anggota tidak ditemukan.",
       "noLimitPlaceholder": "Tanpa batas",
       "permissionDenied": "Hanya pemilik atau admin organisasi yang dapat mengelola batas penggunaan.",
       "removeLimit": "Hapus batas",
       "title": "Batas penggunaan harian",
+      "monthlyTitle": "Batas penggunaan bulanan",
+      "unavailable": "Batas penggunaan ini tidak tersedia untuk anggota ini.",
       "blankError": "Masukkan jumlah atau ketuk Hapus batas di bawah.",
       "blankWithoutLimitError": "Masukkan batas harian antara 0 dan {{max}}.",
-      "rangeError": "Masukkan jumlah antara 0 dan {{max}}."
+      "rangeError": "Masukkan jumlah antara 0 dan {{max}}.",
+      "centPrecisionError": "Masukkan jumlah dalam sen utuh."
     },
     "members": {
       "changeRole": "Ubah peran",
@@ -3656,6 +3662,7 @@
       "emptyTitle": "Belum ada anggota",
       "invitedDate": "Diundang pada {{date}}",
       "limitPerDay": "{{amount}}/hari",
+      "limitPerMonth": "{{amount}}/bulan",
       "manageA11y": "Kelola {{name}}",
       "manageInvitationA11y": "Kelola undangan untuk {{email}}",
       "removeMember": "Keluarkan anggota",
@@ -3664,6 +3671,7 @@
       "revokeInvitation": "Cabut undangan",
       "revokeInvitationMessage": "Cabut undangan yang dikirim ke {{email}}?",
       "setDailyUsageLimit": "Atur batas penggunaan harian",
+      "setMonthlyUsageLimit": "Atur batas penggunaan bulanan",
       "title": "Anggota",
       "roles": {
         "owner": "Pemilik",

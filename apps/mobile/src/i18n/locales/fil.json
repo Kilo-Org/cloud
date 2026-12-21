@@ -3694,15 +3694,21 @@
       "thresholdError": "Maglagay ng halagang mas malaki sa 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Nakakatulong ang mga limitasyong ito na kontrolin ang gastos, pero maaari pa ring lumampas dito. Makakapagsimula ng mga bagong kahilingan hangga't may natitirang halaga sa bawat itinakdang limitasyon. Maaaring lumampas ang gastos dahil sa mga kahilingang pinoproseso pa o sa pagkaantala ng pag-uulat ng paggamit. Sinusunod ng mga panahon ng paggamit ang kalendaryong nakabatay sa UTC.",
+      "trackedByokDescription": "Isinasama rin ng organisasyon mo ang tinatayang gastos sa BYOK, pero para lang sa mga modelong may tsek para sa pagsubaybay sa gastos sa mga setting ng BYOK.",
       "limitLabel": "Limitasyon (USD bawat araw)",
+      "monthlyLimitLabel": "Limitasyon (USD bawat buwan)",
       "memberNotFound": "Hindi makita ang miyembro.",
       "noLimitPlaceholder": "Walang limitasyon",
       "permissionDenied": "Ang may-ari o admin lang ng organisasyon ang maaaring mamahala sa mga limitasyon sa paggamit.",
       "removeLimit": "Alisin ang limitasyon",
       "title": "Pang-araw-araw na limitasyon sa paggamit",
+      "monthlyTitle": "Buwanang limitasyon sa paggamit",
+      "unavailable": "Hindi magagamit ng miyembrong ito ang limitasyong ito sa paggamit.",
       "blankError": "Maglagay ng halaga, o piliin ang Alisin ang limitasyon sa ibaba.",
       "blankWithoutLimitError": "Maglagay ng pang-araw-araw na limitasyon na nasa pagitan ng 0 at {{max}}.",
-      "rangeError": "Maglagay ng halagang nasa pagitan ng 0 at {{max}}."
+      "rangeError": "Maglagay ng halagang nasa pagitan ng 0 at {{max}}.",
+      "centPrecisionError": "Maglagay ng halagang may hanggang dalawang desimal na puwesto."
     },
     "members": {
       "changeRole": "Baguhin ang tungkulin",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Wala pang miyembro",
       "invitedDate": "Inimbitahan noong {{date}}",
       "limitPerDay": "{{amount}}/araw",
+      "limitPerMonth": "{{amount}}/buwan",
       "manageA11y": "Pamahalaan si {{name}}",
       "manageInvitationA11y": "Pamahalaan ang imbitasyon para sa {{email}}",
       "removeMember": "Alisin ang miyembro",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Bawiin ang imbitasyon",
       "revokeInvitationMessage": "Bawiin ang imbitasyong ipinadala sa {{email}}?",
       "setDailyUsageLimit": "Itakda ang pang-araw-araw na limitasyon sa paggamit",
+      "setMonthlyUsageLimit": "Itakda ang buwanang limitasyon sa paggamit",
       "title": "Mga miyembro",
       "roles": {
         "owner": "May-ari",

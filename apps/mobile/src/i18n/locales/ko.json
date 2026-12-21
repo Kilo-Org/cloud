@@ -3634,15 +3634,21 @@
       "thresholdError": "0보다 큰 금액을 입력하세요."
     },
     "memberLimit": {
+      "guardrailDescription": "이 한도는 지출을 관리하기 위한 기준으로, 실제 지출은 한도를 초과할 수 있습니다. 설정된 모든 한도에 잔여 금액이 있으면 새 요청을 시작할 수 있습니다. 이미 처리 중인 요청이나 사용량 보고 지연으로 지출이 한도를 넘을 수 있습니다. 사용 기간은 UTC 달력을 기준으로 합니다.",
+      "trackedByokDescription": "조직에서는 BYOK 설정에서 비용 추적 체크 표시가 있는 모델에 한해 예상 BYOK 비용도 합산합니다.",
       "limitLabel": "일일 한도(USD)",
+      "monthlyLimitLabel": "월간 한도(USD)",
       "memberNotFound": "멤버를 찾을 수 없습니다.",
       "noLimitPlaceholder": "한도 없음",
       "permissionDenied": "조직 소유자 또는 관리자만 사용 한도를 관리할 수 있습니다.",
       "removeLimit": "한도 해제",
       "title": "일일 사용 한도",
+      "monthlyTitle": "월간 사용 한도",
+      "unavailable": "이 멤버에게는 이 사용 한도를 적용할 수 없습니다.",
       "blankError": "금액을 입력하거나 아래의 한도 해제를 누르세요.",
       "blankWithoutLimitError": "0에서 {{max}} 사이의 일일 한도를 입력하세요.",
-      "rangeError": "0에서 {{max}} 사이의 금액을 입력하세요."
+      "rangeError": "0에서 {{max}} 사이의 금액을 입력하세요.",
+      "centPrecisionError": "금액을 1센트 단위로 입력하세요."
     },
     "members": {
       "changeRole": "역할 변경",
@@ -3651,6 +3657,7 @@
       "emptyTitle": "아직 멤버 없음",
       "invitedDate": "{{date}}에 초대됨",
       "limitPerDay": "일일 {{amount}}",
+      "limitPerMonth": "월간 {{amount}}",
       "manageA11y": "{{name}} 관리",
       "manageInvitationA11y": "{{email}} 초대 관리",
       "removeMember": "멤버 제거",
@@ -3659,6 +3666,7 @@
       "revokeInvitation": "초대 철회",
       "revokeInvitationMessage": "{{email}}로 보낸 초대를 철회할까요?",
       "setDailyUsageLimit": "일일 사용 한도 설정",
+      "setMonthlyUsageLimit": "월간 사용 한도 설정",
       "title": "멤버",
       "roles": {
         "owner": "소유자",

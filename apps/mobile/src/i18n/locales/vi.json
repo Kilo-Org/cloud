@@ -3698,15 +3698,21 @@
       "thresholdError": "Hãy nhập số tiền lớn hơn 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Các giới hạn này giúp kiểm soát chi tiêu nhưng không phải là mức trần tuyệt đối. Yêu cầu mới có thể bắt đầu khi mọi giới hạn đã đặt đều còn ngân sách. Yêu cầu đang xử lý và việc báo cáo mức sử dụng chậm có thể khiến chi tiêu vượt giới hạn. Các kỳ sử dụng tính theo lịch UTC.",
+      "trackedByokDescription": "Tổ chức của bạn cũng tính chi phí BYOK ước tính, nhưng chỉ với những mô hình có dấu tích theo dõi chi phí trong cài đặt BYOK.",
       "limitLabel": "Giới hạn (USD mỗi ngày)",
+      "monthlyLimitLabel": "Giới hạn (USD mỗi tháng)",
       "memberNotFound": "Không tìm thấy thành viên.",
       "noLimitPlaceholder": "Không giới hạn",
       "permissionDenied": "Chỉ chủ sở hữu hoặc quản trị viên tổ chức mới có thể quản lý giới hạn sử dụng.",
       "removeLimit": "Bỏ giới hạn",
       "title": "Giới hạn sử dụng hằng ngày",
+      "monthlyTitle": "Giới hạn sử dụng hằng tháng",
+      "unavailable": "Không thể áp dụng giới hạn sử dụng này cho thành viên này.",
       "blankError": "Hãy nhập số tiền hoặc chọn Bỏ giới hạn bên dưới.",
       "blankWithoutLimitError": "Hãy nhập giới hạn hằng ngày từ 0 đến {{max}}.",
-      "rangeError": "Hãy nhập số tiền từ 0 đến {{max}}."
+      "rangeError": "Hãy nhập số tiền từ 0 đến {{max}}.",
+      "centPrecisionError": "Hãy nhập số tiền với tối đa hai chữ số thập phân."
     },
     "members": {
       "changeRole": "Thay đổi vai trò",
@@ -3715,6 +3721,7 @@
       "emptyTitle": "Chưa có thành viên",
       "invitedDate": "Đã mời vào {{date}}",
       "limitPerDay": "{{amount}}/ngày",
+      "limitPerMonth": "{{amount}}/tháng",
       "manageA11y": "Quản lý {{name}}",
       "manageInvitationA11y": "Quản lý lời mời cho {{email}}",
       "removeMember": "Loại thành viên",
@@ -3723,6 +3730,7 @@
       "revokeInvitation": "Thu hồi lời mời",
       "revokeInvitationMessage": "Thu hồi lời mời đã gửi đến {{email}}?",
       "setDailyUsageLimit": "Đặt giới hạn sử dụng hằng ngày",
+      "setMonthlyUsageLimit": "Đặt giới hạn sử dụng hằng tháng",
       "title": "Thành viên",
       "roles": {
         "owner": "Chủ sở hữu",

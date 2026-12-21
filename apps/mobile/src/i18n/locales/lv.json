@@ -3762,15 +3762,21 @@
       "thresholdError": "Ievadi summu, kas ir lielāka par 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Šie limiti palīdz kontrolēt tēriņus, bet nav stingri griesti. Jaunus pieprasījumus var sākt, kamēr katrā iestatītajā limitā vēl ir pieejami līdzekļi. Ja pieprasījumi vēl tiek apstrādāti vai lietojuma dati kavējas, tēriņi var pārsniegt limitu. Lietojuma periodus nosaka pēc UTC kalendāra.",
+      "trackedByokDescription": "Jūsu organizācija ieskaita arī aplēstās BYOK izmaksas, bet tikai modeļiem, kuriem BYOK iestatījumos ir izmaksu uzskaites ķeksītis.",
       "limitLabel": "Limits (USD dienā)",
+      "monthlyLimitLabel": "Limits (USD mēnesī)",
       "memberNotFound": "Dalībnieks nav atrasts.",
       "noLimitPlaceholder": "Bez limita",
       "permissionDenied": "Tikai organizācijas īpašnieks vai administrators var pārvaldīt tēriņu limitus.",
       "removeLimit": "Noņemt limitu",
       "title": "Dienas tēriņu limits",
+      "monthlyTitle": "Mēneša tēriņu limits",
+      "unavailable": "Šim dalībniekam šis tēriņu limits nav pieejams.",
       "blankError": "Ievadi summu vai nospied zemāk esošo pogu „Noņemt limitu”.",
       "blankWithoutLimitError": "Ievadi dienas limitu no 0 līdz {{max}}.",
-      "rangeError": "Ievadi summu no 0 līdz {{max}}."
+      "rangeError": "Ievadi summu no 0 līdz {{max}}.",
+      "centPrecisionError": "Ievadiet summu veselos centos."
     },
     "members": {
       "changeRole": "Mainīt lomu",
@@ -3779,6 +3785,7 @@
       "emptyTitle": "Vēl nav dalībnieku",
       "invitedDate": "Uzaicināts {{date}}",
       "limitPerDay": "{{amount}}/dienā",
+      "limitPerMonth": "{{amount}}/mēnesī",
       "manageA11y": "Pārvaldīt {{name}}",
       "manageInvitationA11y": "Pārvaldīt uzaicinājumu uz {{email}}",
       "removeMember": "Izņemt dalībnieku",
@@ -3787,6 +3794,7 @@
       "revokeInvitation": "Atsaukt uzaicinājumu",
       "revokeInvitationMessage": "Atsaukt uzaicinājumu, kas nosūtīts uz {{email}}?",
       "setDailyUsageLimit": "Iestatīt dienas tēriņu limitu",
+      "setMonthlyUsageLimit": "Iestatīt mēneša tēriņu limitu",
       "title": "Dalībnieki",
       "roles": {
         "owner": "Īpašnieks",

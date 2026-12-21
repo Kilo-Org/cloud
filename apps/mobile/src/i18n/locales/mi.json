@@ -3694,15 +3694,21 @@
       "thresholdError": "Whakaurua he moni nui ake i te 0"
     },
     "memberLimit": {
+      "guardrailDescription": "He tikanga ārai ēnei tepe, ehara i te tepe pūmau. Ka taea te tīmata i ngā tono hou mēnā he toenga tonu kei ia tepe kua whakaritea. Ka nui ake pea ngā whakapaunga i te tepe nā ngā tono e haere kē ana, nā te tōmuri rānei o ngā pūrongo whakamahinga. Ka whai ngā wā whakamahinga i te maramataka UTC.",
+      "trackedByokDescription": "Ka tatauria hoki e tō rōpū ngā utu BYOK kua whakatau tatahia, engari mō ngā tauira anake kua tohua ki te tohu aroturuki utu i ngā tautuhinga BYOK.",
       "limitLabel": "Te tepe (USD ia rā)",
+      "monthlyLimitLabel": "Te tepe (USD ia marama)",
       "memberNotFound": "Kāore i kitea te mema",
       "noLimitPlaceholder": "Kāore he tepe",
       "permissionDenied": "Mā te rangatira, te kaiwhakahaere rānei o te rōpū anake e whakahaere ngā tepe whakamahinga.",
       "removeLimit": "Tangohia te tepe",
       "title": "Te tepe whakamahinga ā-rā",
+      "monthlyTitle": "Te tepe whakamahinga ā-marama",
+      "unavailable": "Kāore tēnei tepe whakamahinga e wātea ana mō tēnei mema.",
       "blankError": "Whakaurua he moni, tangohia rānei te tepe mā te pātene i raro nei",
       "blankWithoutLimitError": "Whakaurua he tepe ā-rā i waenga i te 0 me te {{max}}",
-      "rangeError": "Whakaurua he moni i waenga i te 0 me te {{max}}"
+      "rangeError": "Whakaurua he moni i waenga i te 0 me te {{max}}",
+      "centPrecisionError": "Tāurua he rahinga ki ngā heneti tōpū."
     },
     "members": {
       "changeRole": "Hurihia te tūranga",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Kāore anō he mema",
       "invitedDate": "I pōwhiritia i te {{date}}",
       "limitPerDay": "{{amount}}/rā",
+      "limitPerMonth": "{{amount}}/marama",
       "manageA11y": "Whakahaeretia a {{name}}",
       "manageInvitationA11y": "Whakahaeretia te pōwhiri mō {{email}}",
       "removeMember": "Tangohia te mema",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Whakakorea te pōwhiri",
       "revokeInvitationMessage": "Whakakorea te pōwhiri i tukuna ki {{email}}?",
       "setDailyUsageLimit": "Whakatakotoria te tepe whakamahinga ā-rā",
+      "setMonthlyUsageLimit": "Whakatakotoria te tepe whakamahinga ā-marama",
       "title": "Ngā mema",
       "roles": {
         "owner": "Rangatira",

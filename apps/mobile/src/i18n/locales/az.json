@@ -3694,15 +3694,21 @@
       "thresholdError": "0-Dan böyük məbləğ daxil et."
     },
     "memberLimit": {
+      "guardrailDescription": "Bu limitlər xərclərə nəzarət etmək üçündür və onları aşmaq mümkündür. Təyin edilmiş hər limit üzrə qalıq sıfırdan çox olduğu müddətdə yeni sorğular başlaya bilər. İcrada olan sorğular və istifadə hesabatındakı gecikmələr xərclərin limiti aşmasına səbəb ola bilər. İstifadə dövrləri UTC təqviminə əsaslanır.",
+      "trackedByokDescription": "Təşkilatın təxmini BYOK xərclərini də hesaba qatır, amma yalnız BYOK ayarlarında xərc izləməsi üçün işarələnmiş modellər üzrə.",
       "limitLabel": "Gündəlik limit (USD)",
+      "monthlyLimitLabel": "Aylıq limit (USD)",
       "memberNotFound": "Üzv tapılmadı.",
       "noLimitPlaceholder": "Limit yoxdur",
       "permissionDenied": "Yalnız təşkilat sahibi və ya inzibatçısı istifadə limitlərini idarə edə bilər.",
       "removeLimit": "Limiti götür",
       "title": "Gündəlik istifadə limiti",
+      "monthlyTitle": "Aylıq istifadə limiti",
+      "unavailable": "Bu istifadə limiti həmin üzv üçün əlçatan deyil.",
       "blankError": "Məbləğ daxil et və ya aşağıdakı «Limiti götür» düyməsindən istifadə et.",
       "blankWithoutLimitError": "0 İlə {{max}} arasında gündəlik limit daxil et.",
-      "rangeError": "0 İlə {{max}} arasında məbləğ daxil et."
+      "rangeError": "0 İlə {{max}} arasında məbləğ daxil et.",
+      "centPrecisionError": "Sentin kəsr hissəsi olmayan məbləğ daxil et."
     },
     "members": {
       "changeRole": "Rolu dəyiş",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Hələ üzv yoxdur",
       "invitedDate": "{{date}} tarixində dəvət edilib",
       "limitPerDay": "gündə {{amount}}",
+      "limitPerMonth": "ayda {{amount}}",
       "manageA11y": "{{name}} adlı üzvü idarə et",
       "manageInvitationA11y": "{{email}} üçün dəvəti idarə et",
       "removeMember": "Üzvü çıxar",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Dəvəti ləğv et",
       "revokeInvitationMessage": "{{email}} ünvanına göndərilən dəvət ləğv edilsin?",
       "setDailyUsageLimit": "Gündəlik istifadə limiti təyin et",
+      "setMonthlyUsageLimit": "Aylıq istifadə limiti təyin et",
       "title": "Üzvlər",
       "roles": {
         "owner": "Sahib",

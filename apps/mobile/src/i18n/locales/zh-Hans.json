@@ -3635,15 +3635,21 @@
       "thresholdError": "请输入大于 0 的金额。"
     },
     "memberLimit": {
+      "guardrailDescription": "这些限制有助于控制支出，但并非不可超出的硬性上限。只要所有已设置的上限都还有余额，就可以发起新请求。正在处理的请求和用量报告延迟可能导致支出超出上限。用量统计周期按 UTC 日历计算。",
+      "trackedByokDescription": "你的组织也会计入预估的 BYOK 费用，但仅限在 BYOK 设置中勾选了费用跟踪的模型。",
       "limitLabel": "每日用量上限（USD）",
+      "monthlyLimitLabel": "每月用量上限（USD）",
       "memberNotFound": "未找到成员。",
       "noLimitPlaceholder": "无限制",
       "permissionDenied": "只有组织所有者或管理员可以管理用量上限。",
       "removeLimit": "取消限制",
       "title": "每日用量上限",
+      "monthlyTitle": "每月用量上限",
+      "unavailable": "此成员无法使用这项用量限制。",
       "blankError": "请输入金额，或点击下方的“取消限制”。",
       "blankWithoutLimitError": "请输入 0 到 {{max}} 之间的每日上限。",
-      "rangeError": "请输入 0 到 {{max}} 之间的金额。"
+      "rangeError": "请输入 0 到 {{max}} 之间的金额。",
+      "centPrecisionError": "请输入精确到美分的金额（最多两位小数）。"
     },
     "members": {
       "changeRole": "更改角色",
@@ -3652,6 +3658,7 @@
       "emptyTitle": "暂无成员",
       "invitedDate": "{{date}} 已邀请",
       "limitPerDay": "{{amount}}/天",
+      "limitPerMonth": "{{amount}}/月",
       "manageA11y": "管理 {{name}}",
       "manageInvitationA11y": "管理发给 {{email}} 的邀请",
       "removeMember": "移除成员",
@@ -3660,6 +3667,7 @@
       "revokeInvitation": "撤销邀请",
       "revokeInvitationMessage": "撤销发送给 {{email}} 的邀请？",
       "setDailyUsageLimit": "设置每日用量上限",
+      "setMonthlyUsageLimit": "设置每月用量上限",
       "title": "成员",
       "roles": {
         "owner": "所有者",

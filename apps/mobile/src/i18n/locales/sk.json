@@ -3830,15 +3830,21 @@
       "thresholdError": "Zadaj sumu väčšiu ako 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Tieto limity pomáhajú regulovať výdavky, no nie sú neprekročiteľné. Nové požiadavky možno spustiť, kým pri každom nastavenom limite zostáva kladná suma. Rozpracované požiadavky a oneskorené vykazovanie spotreby môžu viesť k prekročeniu limitu. Obdobia spotreby sa riadia kalendárom v UTC.",
+      "trackedByokDescription": "Organizácia započítava aj odhadované náklady BYOK, ale len pri modeloch, ktoré majú v nastaveniach BYOK začiarknuté sledovanie nákladov.",
       "limitLabel": "Limit (USD za deň)",
+      "monthlyLimitLabel": "Limit (USD za mesiac)",
       "memberNotFound": "Člen sa nenašiel.",
       "noLimitPlaceholder": "Bez limitu",
       "permissionDenied": "Limity spotreby môže spravovať iba vlastník alebo správca organizácie.",
       "removeLimit": "Odstrániť limit",
       "title": "Denný limit spotreby",
+      "monthlyTitle": "Mesačný limit spotreby",
+      "unavailable": "Tento limit spotreby nie je pre tohto člena dostupný.",
       "blankError": "Zadaj sumu alebo klepni na Odstrániť limit nižšie.",
       "blankWithoutLimitError": "Zadaj denný limit od 0 do {{max}}.",
-      "rangeError": "Zadaj sumu od 0 do {{max}}."
+      "rangeError": "Zadaj sumu od 0 do {{max}}.",
+      "centPrecisionError": "Zadaj sumu v celých centoch."
     },
     "members": {
       "changeRole": "Zmeniť rolu",
@@ -3847,6 +3853,7 @@
       "emptyTitle": "Zatiaľ žiadni členovia",
       "invitedDate": "Pozvánka odoslaná {{date}}",
       "limitPerDay": "{{amount}}/deň",
+      "limitPerMonth": "{{amount}}/mesiac",
       "manageA11y": "Spravovať {{name}}",
       "manageInvitationA11y": "Spravovať pozvánku pre {{email}}",
       "removeMember": "Odstrániť člena",
@@ -3855,6 +3862,7 @@
       "revokeInvitation": "Zrušiť pozvánku",
       "revokeInvitationMessage": "Zrušiť pozvánku odoslanú na {{email}}?",
       "setDailyUsageLimit": "Nastaviť denný limit spotreby",
+      "setMonthlyUsageLimit": "Nastaviť mesačný limit spotreby",
       "title": "Členovia",
       "roles": {
         "owner": "Vlastník",

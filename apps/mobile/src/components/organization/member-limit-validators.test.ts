@@ -47,6 +47,21 @@ describe('limitError', () => {
       await i18n.changeLanguage('en');
     }
   });
+
+  it('allows monthly limits through $100,000', () => {
+    expect(limitError('0', false, 'monthly')).toBeNull();
+    expect(limitError('0.0100', false, 'monthly')).toBeNull();
+    expect(limitError('100000', true, 'monthly')).toBeNull();
+    expect(limitError('100000.01', true, 'monthly')).toBe(
+      i18n.t('organization.memberLimit.rangeError', { max: formatNumber(100_000, i18n.language) })
+    );
+  });
+
+  it.each(['daily', 'monthly'] as const)('rejects sub-cent %s amounts', period => {
+    expect(limitError('25.005', true, period)).toBe(
+      i18n.t('organization.memberLimit.centPrecisionError')
+    );
+  });
 });
 
 describe('saveErrorCopy', () => {

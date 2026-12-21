@@ -3766,15 +3766,21 @@
       "thresholdError": "הזן סכום גדול מ-0."
     },
     "memberLimit": {
+      "guardrailDescription": "מגבלות אלה נועדו לרסן את ההוצאות ואינן תקרות קשיחות. אפשר להתחיל בקשות חדשות כל עוד נותר סכום לניצול בכל מגבלה שהוגדרה. בקשות שכבר מתבצעות ועיכובים בדיווח על השימוש עלולים לגרום להוצאות לחרוג מהמגבלה. תקופות השימוש נקבעות לפי לוח השנה ב-UTC.",
+      "trackedByokDescription": "הארגון שלך סופר גם את העלויות המשוערות של BYOK, אך רק עבור מודלים שבהגדרות BYOK מופיע לצידם סימן וי למעקב אחר עלויות.",
       "limitLabel": "מגבלה (USD ליום)",
+      "monthlyLimitLabel": "מגבלה (USD לחודש)",
       "memberNotFound": "החבר לא נמצא.",
       "noLimitPlaceholder": "ללא מגבלה",
       "permissionDenied": "רק בעלים או מנהל של הארגון יכולים לנהל מגבלות שימוש.",
       "removeLimit": "הסרת המגבלה",
       "title": "מגבלת שימוש יומית",
+      "monthlyTitle": "מגבלת שימוש חודשית",
+      "unavailable": "מגבלת שימוש זו אינה זמינה עבור חבר זה.",
       "blankError": "הזן סכום, או הקש על הסרת המגבלה למטה.",
       "blankWithoutLimitError": "הזן מגבלה יומית בין 0 ל-{{max}}.",
-      "rangeError": "הזן סכום בין 0 ל-{{max}}."
+      "rangeError": "הזן סכום בין 0 ל-{{max}}.",
+      "centPrecisionError": "הזן סכום בסנטים שלמים."
     },
     "members": {
       "changeRole": "שינוי תפקיד",
@@ -3783,6 +3789,7 @@
       "emptyTitle": "אין עדיין חברים",
       "invitedDate": "מועד ההזמנה: {{date}}",
       "limitPerDay": "{{amount}} ליום",
+      "limitPerMonth": "{{amount}} לחודש",
       "manageA11y": "ניהול {{name}}",
       "manageInvitationA11y": "ניהול ההזמנה עבור {{email}}",
       "removeMember": "הסרת חבר",
@@ -3791,6 +3798,7 @@
       "revokeInvitation": "ביטול הזמנה",
       "revokeInvitationMessage": "לבטל את ההזמנה שנשלחה אל {{email}}?",
       "setDailyUsageLimit": "הגדרת מגבלת שימוש יומית",
+      "setMonthlyUsageLimit": "הגדרת מגבלת שימוש חודשית",
       "title": "חברים",
       "roles": {
         "owner": "בעלים",

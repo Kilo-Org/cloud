@@ -3633,15 +3633,21 @@
       "thresholdError": "Masukkan amaun yang lebih besar daripada 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Had ini membantu mengawal perbelanjaan dan bukan had mutlak. Permintaan baharu boleh dimulakan selagi masih ada baki peruntukan bagi setiap had yang ditetapkan. Permintaan yang sedang diproses dan kelewatan pelaporan penggunaan boleh menyebabkan perbelanjaan melebihi had. Tempoh penggunaan mengikut kalendar UTC.",
+      "trackedByokDescription": "Organisasi anda turut mengambil kira anggaran kos BYOK, tetapi hanya untuk model yang mempunyai tanda semak penjejakan kos dalam tetapan BYOK.",
       "limitLabel": "Had (USD sehari)",
+      "monthlyLimitLabel": "Had (USD sebulan)",
       "memberNotFound": "Ahli tidak ditemui.",
       "noLimitPlaceholder": "Tiada had",
       "permissionDenied": "Hanya pemilik atau pentadbir organisasi boleh mengurus had penggunaan.",
       "removeLimit": "Buang had",
       "title": "Had penggunaan harian",
+      "monthlyTitle": "Had penggunaan bulanan",
+      "unavailable": "Had penggunaan ini tidak tersedia untuk ahli ini.",
       "blankError": "Masukkan amaun atau ketik Buang had di bawah.",
       "blankWithoutLimitError": "Masukkan had harian antara 0 dan {{max}}.",
-      "rangeError": "Masukkan amaun antara 0 dan {{max}}."
+      "rangeError": "Masukkan amaun antara 0 dan {{max}}.",
+      "centPrecisionError": "Masukkan amaun dalam bilangan sen yang bulat."
     },
     "members": {
       "changeRole": "Tukar peranan",
@@ -3650,6 +3656,7 @@
       "emptyTitle": "Belum ada ahli",
       "invitedDate": "Dijemput pada {{date}}",
       "limitPerDay": "{{amount}}/hari",
+      "limitPerMonth": "{{amount}}/bulan",
       "manageA11y": "Urus {{name}}",
       "manageInvitationA11y": "Urus jemputan untuk {{email}}",
       "removeMember": "Keluarkan ahli",
@@ -3658,6 +3665,7 @@
       "revokeInvitation": "Tarik balik jemputan",
       "revokeInvitationMessage": "Tarik balik jemputan yang dihantar ke {{email}}?",
       "setDailyUsageLimit": "Tetapkan had penggunaan harian",
+      "setMonthlyUsageLimit": "Tetapkan had penggunaan bulanan",
       "title": "Ahli",
       "roles": {
         "owner": "Pemilik",

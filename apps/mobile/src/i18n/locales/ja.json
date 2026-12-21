@@ -3637,15 +3637,21 @@
       "thresholdError": "0より大きい金額を入力してください。"
     },
     "memberLimit": {
+      "guardrailDescription": "これらの上限は支出を抑えるための目安であり、厳密な上限ではありません。設定済みのすべての上限に残額がある場合は、新しいリクエストを開始できます。処理中のリクエストや利用状況の反映の遅れにより、支出が上限を超えることがあります。利用期間はUTCの暦に従います。",
+      "trackedByokDescription": "組織では、BYOK設定で費用追跡のチェックマークが付いているモデルに限り、BYOKの推定費用も利用額に含めます。",
       "limitLabel": "1日の上限額（USD）",
+      "monthlyLimitLabel": "1か月の上限額（USD）",
       "memberNotFound": "メンバーが見つかりません。",
       "noLimitPlaceholder": "上限なし",
       "permissionDenied": "利用上限額を管理できるのは、組織のオーナーまたは管理者のみです。",
       "removeLimit": "上限を解除",
       "title": "1日の利用上限額",
+      "monthlyTitle": "1か月の利用上限額",
+      "unavailable": "このメンバーにはこの利用上限額を設定できません。",
       "blankError": "金額を入力するか、下の「上限を解除」をタップしてください。",
       "blankWithoutLimitError": "0から{{max}}までの1日の上限額を入力してください。",
-      "rangeError": "0から{{max}}までの金額を入力してください。"
+      "rangeError": "0から{{max}}までの金額を入力してください。",
+      "centPrecisionError": "金額は1セント単位で入力してください。"
     },
     "members": {
       "changeRole": "役割を変更",
@@ -3654,6 +3660,7 @@
       "emptyTitle": "まだメンバーがいません",
       "invitedDate": "{{date}}に招待",
       "limitPerDay": "{{amount}}/日",
+      "limitPerMonth": "{{amount}}/月",
       "manageA11y": "{{name}}を管理",
       "manageInvitationA11y": "{{email}}への招待を管理",
       "removeMember": "メンバーの削除",
@@ -3662,6 +3669,7 @@
       "revokeInvitation": "招待の取り消し",
       "revokeInvitationMessage": "{{email}}に送信した招待を取り消しますか？",
       "setDailyUsageLimit": "1日の利用上限額を設定",
+      "setMonthlyUsageLimit": "1か月の利用上限額を設定",
       "title": "メンバー",
       "roles": {
         "owner": "オーナー",

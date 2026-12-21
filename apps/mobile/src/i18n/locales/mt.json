@@ -3898,15 +3898,21 @@
       "thresholdError": "Daħħal ammont akbar minn 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Dawn il-limiti jgħinu biex iżżomm l-infiq taħt kontroll, iżda mhumiex limiti assoluti. Talbiet ġodda jistgħu jibdew sakemm jibqa' ammont disponibbli għal kull limitu stabbilit. Talbiet li diġà qed jiġu pproċessati u dewmien fir-rappurtar tal-użu jistgħu jwasslu biex l-infiq jaqbeż il-limitu. Il-perjodi tal-użu jsegwu l-kalendarju UTC.",
+      "trackedByokDescription": "L-organizzazzjoni tiegħek tqis ukoll l-ispejjeż stmati tal-BYOK, iżda biss għall-mudelli b'marka li tindika t-traċċar tal-ispejjeż fl-issettjar tal-BYOK.",
       "limitLabel": "Limitu (USD kuljum)",
+      "monthlyLimitLabel": "Limitu (USD kull xahar)",
       "memberNotFound": "Il-membru ma nstabx.",
       "noLimitPlaceholder": "L-ebda limitu",
       "permissionDenied": "Is-sid jew amministratur tal-organizzazzjoni biss jistgħu jimmaniġġjaw il-limiti tal-użu.",
       "removeLimit": "Neħħi l-limitu",
       "title": "Limitu tal-użu ta' kuljum",
+      "monthlyTitle": "Limitu tal-użu ta' kull xahar",
+      "unavailable": "Dan il-limitu tal-użu mhuwiex disponibbli għal dan il-membru.",
       "blankError": "Daħħal ammont jew tektek Neħħi l-limitu hawn taħt.",
       "blankWithoutLimitError": "Daħħal limitu ta' kuljum bejn 0 u {{max}}.",
-      "rangeError": "Daħħal ammont bejn 0 u {{max}}."
+      "rangeError": "Daħħal ammont bejn 0 u {{max}}.",
+      "centPrecisionError": "Daħħal ammont f'ċenteżmi sħaħ."
     },
     "members": {
       "changeRole": "Ibdel ir-rwol",
@@ -3915,6 +3921,7 @@
       "emptyTitle": "Għad m'hemmx membri",
       "invitedDate": "Mistieden: {{date}}",
       "limitPerDay": "{{amount}}/jum",
+      "limitPerMonth": "{{amount}}/xahar",
       "manageA11y": "Immaniġġja {{name}}",
       "manageInvitationA11y": "Immaniġġja l-istedina għal {{email}}",
       "removeMember": "Neħħi l-membru",
@@ -3923,6 +3930,7 @@
       "revokeInvitation": "Irtira l-istedina",
       "revokeInvitationMessage": "Tirtira l-istedina mibgħuta lil {{email}}?",
       "setDailyUsageLimit": "Issettja l-limitu tal-użu ta' kuljum",
+      "setMonthlyUsageLimit": "Issettja l-limitu tal-użu ta' kull xahar",
       "title": "Membri",
       "roles": {
         "owner": "Sid",

@@ -3694,15 +3694,21 @@
       "thresholdError": "Shigar da adadin kuɗin da ya fi 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Waɗannan iyakokin suna taimakawa wajen sarrafa kashe kuɗi; ana iya wuce su. Za a iya fara sabbin buƙatu muddin akwai sauran kuɗin da za a iya kashewa a ƙarƙashin kowace iyaka da aka saita. Buƙatun da ake aiwatarwa da jinkirin bayar da rahoton amfani na iya sa kashe kuɗi ya wuce iyaka. Lokutan amfani suna bin kalandar UTC.",
+      "trackedByokDescription": "Ƙungiyarku tana ƙirga ƙiyasin kuɗin BYOK ma, amma ga samfuran da aka yi wa alamar bin diddigin kuɗi a saitunan BYOK kawai.",
       "limitLabel": "Iyaka (USD kowace rana)",
+      "monthlyLimitLabel": "Iyaka (USD kowane wata)",
       "memberNotFound": "Ba a sami memban ba.",
       "noLimitPlaceholder": "Babu iyaka",
       "permissionDenied": "Mai ƙungiya ko mai gudanarwa ne kaɗai zai iya sarrafa iyakokin amfani.",
       "removeLimit": "Cire iyaka",
       "title": "Iyakar amfani a rana",
+      "monthlyTitle": "Iyakar amfani a wata",
+      "unavailable": "Ba a samun wannan iyakar amfani ga wannan memba.",
       "blankError": "Shigar da adadin kuɗi, ko danna Cire iyaka a ƙasa.",
       "blankWithoutLimitError": "Shigar da iyakar yau da kullum tsakanin 0 da {{max}}.",
-      "rangeError": "Shigar da adadin kuɗi tsakanin 0 da {{max}}."
+      "rangeError": "Shigar da adadin kuɗi tsakanin 0 da {{max}}.",
+      "centPrecisionError": "Shigar da adadin kuɗi a cikakkun senti."
     },
     "members": {
       "changeRole": "Canza matsayi",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Babu membobi tukuna",
       "invitedDate": "Ranar gayyata: {{date}}",
       "limitPerDay": "{{amount}}/rana",
+      "limitPerMonth": "{{amount}}/wata",
       "manageA11y": "Sarrafa {{name}}",
       "manageInvitationA11y": "Sarrafa gayyatar {{email}}",
       "removeMember": "Cire memba",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Soke gayyata",
       "revokeInvitationMessage": "Soke gayyatar da aka aika zuwa {{email}}?",
       "setDailyUsageLimit": "Saita iyakar amfani a rana",
+      "setMonthlyUsageLimit": "Saita iyakar amfani a wata",
       "title": "Membobi",
       "roles": {
         "owner": "Mai ƙungiya",

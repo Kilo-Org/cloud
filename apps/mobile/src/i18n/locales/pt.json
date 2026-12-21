@@ -3830,15 +3830,21 @@
       "thresholdError": "Introduza um valor superior a 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Estes limites ajudam a controlar as despesas, mas não são tetos rígidos. É possível iniciar novos pedidos enquanto houver saldo disponível em cada limite definido. Os pedidos em curso e os atrasos no registo da utilização podem levar à ultrapassagem de um limite de despesa. Os períodos de utilização seguem o calendário UTC.",
+      "trackedByokDescription": "A sua organização também contabiliza os custos estimados de BYOK, mas apenas para os modelos com um sinal de visto que indica a monitorização de custos nas definições de BYOK.",
       "limitLabel": "Limite (USD por dia)",
+      "monthlyLimitLabel": "Limite (USD por mês)",
       "memberNotFound": "Não foi possível encontrar o membro.",
       "noLimitPlaceholder": "Sem limite",
       "permissionDenied": "Apenas o proprietário ou um administrador da organização pode gerir os limites de utilização.",
       "removeLimit": "Remover limite",
       "title": "Limite diário de utilização",
+      "monthlyTitle": "Limite mensal de utilização",
+      "unavailable": "Este limite de utilização não está disponível para este membro.",
       "blankError": "Introduza um valor ou remova o limite através da opção abaixo.",
       "blankWithoutLimitError": "Introduza um limite diário entre 0 e {{max}}.",
-      "rangeError": "Introduza um valor entre 0 e {{max}}."
+      "rangeError": "Introduza um valor entre 0 e {{max}}.",
+      "centPrecisionError": "Introduza um montante em cêntimos inteiros."
     },
     "members": {
       "changeRole": "Alterar função",
@@ -3847,6 +3853,7 @@
       "emptyTitle": "Ainda sem membros",
       "invitedDate": "Convidado em {{date}}",
       "limitPerDay": "{{amount}}/dia",
+      "limitPerMonth": "{{amount}}/mês",
       "manageA11y": "Gerir {{name}}",
       "manageInvitationA11y": "Gerir convite para {{email}}",
       "removeMember": "Remover membro",
@@ -3855,6 +3862,7 @@
       "revokeInvitation": "Revogar convite",
       "revokeInvitationMessage": "Revogar o convite enviado para {{email}}?",
       "setDailyUsageLimit": "Definir limite diário de utilização",
+      "setMonthlyUsageLimit": "Definir limite mensal de utilização",
       "title": "Membros",
       "roles": {
         "owner": "Proprietário",

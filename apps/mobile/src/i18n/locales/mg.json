@@ -3694,15 +3694,21 @@
       "thresholdError": "Mampidira vola mihoatra ny 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Fepetra fiarovana ireo fetra ireo fa tsy fetra hentitra. Afaka manomboka ny fangatahana vaovao raha mbola mihoatra ny aotra ny vola sisa azo ampiasaina isaky ny fetra napetraka. Mety hampihoatra ny fetra ny fangatahana efa karakaraina sy ny tatitra momba ny fampiasana tara. Manaraka ny kalandrie UTC ny fe-potoana fampiasana.",
+      "trackedByokDescription": "Manisa ny tomban'ny saran'ny BYOK koa ny fikambananao, fa ho an'ireo maodely misy marika fanaraha-maso ny sarany ao amin'ny tefin'ny BYOK ihany.",
       "limitLabel": "Fetra (USD isan'andro)",
+      "monthlyLimitLabel": "Fetra (USD isam-bolana)",
       "memberNotFound": "Tsy hita ny mpikambana.",
       "noLimitPlaceholder": "Tsy misy fetrany",
       "permissionDenied": "Ny tompon'ny fikambanana na ny mpitantana ihany no afaka mitantana ny fetran'ny fampiasana.",
       "removeLimit": "Esory ny fetra",
       "title": "Fetran'ny fampiasana isan'andro",
+      "monthlyTitle": "Fetran'ny fampiasana isam-bolana",
+      "unavailable": "Tsy azo ampiasaina amin'ity mpikambana ity ity fetran'ny fampiasana ity.",
       "blankError": "Mampidira vola, na tsindrio ny Esory ny fetra etsy ambany.",
       "blankWithoutLimitError": "Mampidira fetra isan'andro eo anelanelan'ny 0 sy {{max}}.",
-      "rangeError": "Mampidira vola eo anelanelan'ny 0 sy {{max}}."
+      "rangeError": "Mampidira vola eo anelanelan'ny 0 sy {{max}}.",
+      "centPrecisionError": "Ampidiro ny vola amin'ny santima feno."
     },
     "members": {
       "changeRole": "Ovao ny andraikitra",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Mbola tsy misy mpikambana",
       "invitedDate": "Nasaina tamin'ny {{date}}",
       "limitPerDay": "{{amount}}/andro",
+      "limitPerMonth": "{{amount}}/volana",
       "manageA11y": "Tantano ny {{name}}",
       "manageInvitationA11y": "Tantano ny fanasana ho an'ny {{email}}",
       "removeMember": "Esory ny mpikambana",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Foano ny fanasana",
       "revokeInvitationMessage": "Hofoanana ve ny fanasana nalefa tany amin'ny {{email}}?",
       "setDailyUsageLimit": "Apetraho ny fetran'ny fampiasana isan'andro",
+      "setMonthlyUsageLimit": "Apetraho ny fetran'ny fampiasana isam-bolana",
       "title": "Mpikambana",
       "roles": {
         "owner": "Tompony",

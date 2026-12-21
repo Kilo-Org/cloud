@@ -204,6 +204,7 @@ export function OrganizationMembersScreen() {
               canManageBilling={isMoneyRole(role)}
               callerRole={role}
               enableUsageLimits={enableUsageLimits && item.member.role !== 'billing_manager'}
+              enableMonthlyUsageLimits={orgWithMembers.data?.require_seats === true}
               isSalesDemo={isSalesDemo}
               organizationId={organizationId}
               removalFailure={readRemovalFailure(removals.snapshot, item.member.id)}

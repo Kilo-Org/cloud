@@ -3694,15 +3694,21 @@
       "thresholdError": "0 Dan katta miqdorni kiriting."
     },
     "memberLimit": {
+      "guardrailDescription": "Bu limitlar xarajatlarni nazorat qilishga yordam beradi, lekin ulardan oshib ketish mumkin. Har bir belgilangan limit bo'yicha mablag' qolgan bo'lsa, yangi so'rovlarni boshlash mumkin. Bajarilayotgan so'rovlar va foydalanish ma'lumotlarining kechikishi tufayli xarajat limitdan oshishi mumkin. Foydalanish davrlari UTC taqvimiga asoslanadi.",
+      "trackedByokDescription": "Tashkilotingiz taxminiy BYOK xarajatlarini ham hisobga oladi, ammo faqat BYOK sozlamalarida xarajatlarni kuzatish uchun belgilangan modellar bo'yicha.",
       "limitLabel": "Limit (USD/kun)",
+      "monthlyLimitLabel": "Limit (USD/oy)",
       "memberNotFound": "A'zo topilmadi.",
       "noLimitPlaceholder": "Limit yo'q",
       "permissionDenied": "Faqat tashkilot egasi yoki administratori foydalanish limitlarini boshqara oladi.",
       "removeLimit": "Limitni olib tashlash",
       "title": "Kunlik foydalanish limiti",
+      "monthlyTitle": "Oylik foydalanish limiti",
+      "unavailable": "Bu a'zo uchun ushbu foydalanish limiti mavjud emas.",
       "blankError": "Miqdor kiriting yoki quyidagi Limitni olib tashlash tugmasini bosing.",
       "blankWithoutLimitError": "0 Va {{max}} oralig'idagi kunlik limitni kiriting.",
-      "rangeError": "0 Va {{max}} oralig'idagi miqdorni kiriting."
+      "rangeError": "0 Va {{max}} oralig'idagi miqdorni kiriting.",
+      "centPrecisionError": "Miqdorni butun sentlarda kiriting."
     },
     "members": {
       "changeRole": "Rolni o'zgartirish",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Hali a'zolar yo'q",
       "invitedDate": "Taklif qilingan sana: {{date}}",
       "limitPerDay": "kuniga {{amount}}",
+      "limitPerMonth": "oyiga {{amount}}",
       "manageA11y": "A'zoni boshqarish: {{name}}",
       "manageInvitationA11y": "{{email}} uchun taklifnomani boshqarish",
       "removeMember": "A'zoni tashkilotdan chiqarish",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Taklifnomani bekor qilish",
       "revokeInvitationMessage": "{{email}} manziliga yuborilgan taklifnoma bekor qilinsinmi?",
       "setDailyUsageLimit": "Kunlik foydalanish limitini o'rnatish",
+      "setMonthlyUsageLimit": "Oylik foydalanish limitini o'rnatish",
       "title": "A'zolar",
       "roles": {
         "owner": "Egasi",

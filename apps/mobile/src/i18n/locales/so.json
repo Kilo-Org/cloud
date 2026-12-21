@@ -3694,15 +3694,21 @@
       "thresholdError": "Geli qaddar ka weyn 0."
     },
     "memberLimit": {
+      "guardrailDescription": "Xadadkani waxay kaa caawinayaan xakamaynta kharashka, balse waa la dhaafi karaa. Codsi cusub waa la bilaabi karaa inta lacag ka harsan tahay xad kasta oo la dejiyay. Codsiyada socda iyo dib u dhaca warbixinta isticmaalka waxay keeni karaan in kharashku xadka dhaafo. Muddada isticmaalka waxaa lagu saleeyaa kalandarka UTC.",
+      "trackedByokDescription": "Ururkaagu sidoo kale wuxuu xisaabiyaa qiyaasta kharashka BYOK, balse kaliya moodeellada calaamadda dabagalka kharashka ku leh dejinta BYOK.",
       "limitLabel": "Xadka (USD maalintii)",
+      "monthlyLimitLabel": "Xadka (USD bishii)",
       "memberNotFound": "Xubinta lama helin.",
       "noLimitPlaceholder": "Ma jiro xad",
       "permissionDenied": "Mulkiilaha ururka ama maamulaha oo keliya ayaa maamuli kara xadka isticmaalka.",
       "removeLimit": "Ka saar xadka",
       "title": "Xadka isticmaalka maalinlaha ah",
+      "monthlyTitle": "Xadka isticmaalka billaha ah",
+      "unavailable": "Xadkan isticmaalka looma dejin karo xubintan.",
       "blankError": "Geli qaddar, ama hoos ka taabo Ka saar xadka.",
       "blankWithoutLimitError": "Geli xad maalinle ah u dhexeeya 0 iyo {{max}}.",
-      "rangeError": "Geli qaddar u dhexeeya 0 iyo {{max}}."
+      "rangeError": "Geli qaddar u dhexeeya 0 iyo {{max}}.",
+      "centPrecisionError": "Geli qaddar aan lahayn jajab senti ah."
     },
     "members": {
       "changeRole": "Beddel doorka",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Weli ma jiraan xubno",
       "invitedDate": "La casuumay {{date}}",
       "limitPerDay": "{{amount}}/maalin",
+      "limitPerMonth": "{{amount}}/bil",
       "manageA11y": "Maamul {{name}}",
       "manageInvitationA11y": "Maamul casuumaadda {{email}}",
       "removeMember": "Ka saar xubinta",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Ka noqo casuumaadda",
       "revokeInvitationMessage": "Ma ka noqonaysaa casuumaadda loo diray {{email}}?",
       "setDailyUsageLimit": "Deji xadka isticmaalka maalinlaha ah",
+      "setMonthlyUsageLimit": "Deji xadka isticmaalka billaha ah",
       "title": "Xubnaha",
       "roles": {
         "owner": "Mulkiile",

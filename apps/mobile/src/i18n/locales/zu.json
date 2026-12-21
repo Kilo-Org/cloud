@@ -3694,15 +3694,21 @@
       "thresholdError": "Faka inani elikhulu kuno-0."
     },
     "memberLimit": {
+      "guardrailDescription": "Le mikhawulo isiza ukulawula izindleko, kodwa ingeqiwa. Izicelo ezintsha zingaqala uma kusasele imali ngaphansi komkhawulo ngamunye obekiwe. Izicelo ezisacutshungulwa nokubambezeleka kokubikwa kokusetshenziswa kungabangela ukuthi izindleko zeqe umkhawulo. Izikhathi zokusetshenziswa zilandela ikhalenda le-UTC.",
+      "trackedByokDescription": "Inhlangano yakho ibala nezindleko ezilinganiselwe ze-BYOK, kodwa kuphela zamamodeli anophawu lokulandelela izindleko kuzilungiselelo ze-BYOK.",
       "limitLabel": "Umkhawulo (USD ngosuku)",
+      "monthlyLimitLabel": "Umkhawulo (USD ngenyanga)",
       "memberNotFound": "Ilungu alitholakalanga.",
       "noLimitPlaceholder": "Akukho mkhawulo",
       "permissionDenied": "Umnikazi wenhlangano noma umlawuli kuphela ongaphatha imikhawulo yokusetshenziswa.",
       "removeLimit": "Susa umkhawulo",
       "title": "Umkhawulo wokusetshenziswa kwansuku zonke",
+      "monthlyTitle": "Umkhawulo wokusetshenziswa kwanyanga zonke",
+      "unavailable": "Lo mkhawulo wokusetshenziswa awutholakali kuleli lungu.",
       "blankError": "Faka inani, noma usebenzise inkinobho yokususa umkhawulo ngezansi.",
       "blankWithoutLimitError": "Faka umkhawulo wansuku zonke ophakathi kuka-0 no-{{max}}.",
-      "rangeError": "Faka inani eliphakathi kuka-0 no-{{max}}."
+      "rangeError": "Faka inani eliphakathi kuka-0 no-{{max}}.",
+      "centPrecisionError": "Faka inani elingenazo izingxenye zesenti."
     },
     "members": {
       "changeRole": "Shintsha iqhaza",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Awekho amalungu okwamanje",
       "invitedDate": "Umenyiwe: {{date}}",
       "limitPerDay": "{{amount}}/ngosuku",
+      "limitPerMonth": "{{amount}}/ngenyanga",
       "manageA11y": "Phatha {{name}}",
       "manageInvitationA11y": "Phatha isimemo sika-{{email}}",
       "removeMember": "Susa ilungu",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Hoxisa isimemo",
       "revokeInvitationMessage": "Uyafuna ukuhoxisa isimemo esithunyelwe ku-{{email}}?",
       "setDailyUsageLimit": "Setha umkhawulo wokusetshenziswa kwansuku zonke",
+      "setMonthlyUsageLimit": "Setha umkhawulo wokusetshenziswa kwanyanga zonke",
       "title": "Amalungu",
       "roles": {
         "owner": "Umnikazi",

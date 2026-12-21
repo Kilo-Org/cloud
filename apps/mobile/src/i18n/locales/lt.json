@@ -3830,15 +3830,21 @@
       "thresholdError": "Įveskite sumą, didesnę nei 0"
     },
     "memberLimit": {
+      "guardrailDescription": "Šios ribos padeda kontroliuoti išlaidas, tačiau jas galima viršyti. Naujas užklausas galima pradėti, kol pagal kiekvieną nustatytą ribą dar liko lėšų. Dėl vykdomų užklausų ir vėluojančių naudojimo duomenų išlaidos gali viršyti ribą. Naudojimo laikotarpiai skaičiuojami pagal UTC kalendorių.",
+      "trackedByokDescription": "Jūsų organizacija taip pat įskaičiuoja numatomas BYOK išlaidas, bet tik tų modelių, kurių išlaidų stebėjimas BYOK nuostatose pažymėtas varnele.",
       "limitLabel": "Riba (USD per dieną)",
+      "monthlyLimitLabel": "Riba (USD per mėnesį)",
       "memberNotFound": "Narys nerastas",
       "noLimitPlaceholder": "Neribojama",
       "permissionDenied": "Tik organizacijos savininkas arba administratorius gali valdyti išlaidų ribas.",
       "removeLimit": "Panaikinti ribą",
       "title": "Dienos išlaidų riba",
+      "monthlyTitle": "Mėnesio išlaidų riba",
+      "unavailable": "Šiam nariui ši išlaidų riba nepasiekiama.",
       "blankError": "Įveskite sumą arba žemiau panaikinkite ribą",
       "blankWithoutLimitError": "Įveskite dienos ribą nuo 0 iki {{max}}",
-      "rangeError": "Įveskite sumą nuo 0 iki {{max}}"
+      "rangeError": "Įveskite sumą nuo 0 iki {{max}}",
+      "centPrecisionError": "Įveskite sumą sveikais centais."
     },
     "members": {
       "changeRole": "Pakeisti vaidmenį",
@@ -3847,6 +3853,7 @@
       "emptyTitle": "Dar nėra narių",
       "invitedDate": "Kvietimas sukurtas {{date}}",
       "limitPerDay": "{{amount}}/dieną",
+      "limitPerMonth": "{{amount}}/mėnesį",
       "manageA11y": "Valdyti nario nustatymus: {{name}}",
       "manageInvitationA11y": "Valdyti {{email}} kvietimą",
       "removeMember": "Pašalinti narį",
@@ -3855,6 +3862,7 @@
       "revokeInvitation": "Atšaukti kvietimą",
       "revokeInvitationMessage": "Atšaukti kvietimą, išsiųstą {{email}}?",
       "setDailyUsageLimit": "Nustatyti dienos išlaidų ribą",
+      "setMonthlyUsageLimit": "Nustatyti mėnesio išlaidų ribą",
       "title": "Nariai",
       "roles": {
         "owner": "Savininkas",

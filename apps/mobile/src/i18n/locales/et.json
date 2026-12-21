@@ -3694,15 +3694,21 @@
       "thresholdError": "Sisesta nullist suurem summa."
     },
     "memberLimit": {
+      "guardrailDescription": "Need piirangud aitavad kulusid ohjata, kuid neid saab ületada. Uusi päringuid saab alustada seni, kuni iga määratud piirangu piires on veel vaba summa. Pooleliolevate päringute ja kasutusandmete hilinemise tõttu võivad kulud piirangu ületada. Kasutusperioodid arvestatakse UTC kalendri järgi.",
+      "trackedByokDescription": "Sinu organisatsioon arvestab ka hinnangulisi BYOK-kulusid, kuid ainult mudelite puhul, millel on BYOK seadetes kulude jälgimise linnuke.",
       "limitLabel": "Piirang (USD päevas)",
+      "monthlyLimitLabel": "Piirang (USD kuus)",
       "memberNotFound": "Liiget ei leitud.",
       "noLimitPlaceholder": "Piirangut pole",
       "permissionDenied": "Kasutuspiiranguid saavad hallata ainult organisatsiooni omanik või administraator.",
       "removeLimit": "Eemalda piirang",
       "title": "Päevane kasutuspiirang",
+      "monthlyTitle": "Kuine kasutuspiirang",
+      "unavailable": "See kasutuspiirang pole selle liikme puhul saadaval.",
       "blankError": "Sisesta summa või eemalda piirang alloleva nupuga.",
       "blankWithoutLimitError": "Sisesta päevane piirang vahemikus 0 kuni {{max}}.",
-      "rangeError": "Sisesta summa vahemikus 0 kuni {{max}}."
+      "rangeError": "Sisesta summa vahemikus 0 kuni {{max}}.",
+      "centPrecisionError": "Sisesta summa, mis ei sisalda sendi murdosi."
     },
     "members": {
       "changeRole": "Muuda rolli",
@@ -3711,6 +3717,7 @@
       "emptyTitle": "Liikmeid pole veel",
       "invitedDate": "Kutsutud {{date}}",
       "limitPerDay": "{{amount}} päevas",
+      "limitPerMonth": "{{amount}} kuus",
       "manageA11y": "Halda liiget {{name}}",
       "manageInvitationA11y": "Halda aadressile {{email}} saadetud kutset",
       "removeMember": "Eemalda liige",
@@ -3719,6 +3726,7 @@
       "revokeInvitation": "Tühista kutse",
       "revokeInvitationMessage": "Kas tühistada aadressile {{email}} saadetud kutse?",
       "setDailyUsageLimit": "Määra päevane kasutuspiirang",
+      "setMonthlyUsageLimit": "Määra kuine kasutuspiirang",
       "title": "Liikmed",
       "roles": {
         "owner": "Omanik",

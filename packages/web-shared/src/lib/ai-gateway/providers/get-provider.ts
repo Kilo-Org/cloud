@@ -40,6 +40,11 @@ import { InvalidByokPrivateProviderCredentialsError } from '@kilocode/web-shared
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { shouldRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import {
+  providerIdsInclude,
+  providerPreferenceIgnores,
+  providerPreferenceOnlyAllows,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-preferences';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import type { User } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -518,13 +523,15 @@ function providerSettingsAllowPartner(
 ): boolean {
   // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
   const slug = partner.definition.partner.inference_provider;
-  const names = (providerIds: Iterable<string>) =>
-    [...providerIds].some(providerId => providerId.toLowerCase() === slug);
-  if (allowedProviders && !names(allowedProviders)) return false;
+  if (allowedProviders && !providerIdsInclude(allowedProviders, slug)) return false;
   if (!provider) return true;
-  if (provider.only && !names(provider.only)) return false;
-  if (provider.ignore && names(provider.ignore)) return false;
-  if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
+  if (!providerPreferenceOnlyAllows(slug, provider)) return false;
+  if (providerPreferenceIgnores(slug, provider)) return false;
+  if (
+    provider.allow_fallbacks === false &&
+    provider.order &&
+    !providerIdsInclude(provider.order, slug)
+  ) {
     return false;
   }
   // The partner bills its own pricing, which a price ceiling does not cover.

@@ -16,6 +16,11 @@ import {
   type CustomRouterErrorCode,
 } from '@kilocode/auto-routing-contracts';
 import type { AutoDecisionRejection } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-decision';
+import {
+  canonicalInferenceProviderId,
+  getIgnoredProviderIds,
+  getOnlyProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-preferences';
 
 export function dataCollectionRequiredResponse() {
   const error =
@@ -48,14 +53,16 @@ export function allowedInferenceProviders(
   inferenceProviders: readonly string[],
   ...providerConfigs: ReadonlyArray<OpenRouterProviderConfig | undefined>
 ): string[] {
-  return inferenceProviders.filter(inferenceProvider =>
-    providerConfigs.every(
-      provider =>
-        !provider ||
-        ((!provider.only || provider.only.includes(inferenceProvider)) &&
-          (!provider.ignore || !provider.ignore.includes(inferenceProvider)))
-    )
-  );
+  const constraints = providerConfigs.map(provider => ({
+    only: getOnlyProviderIds(provider?.only),
+    ignored: getIgnoredProviderIds(provider?.ignore),
+  }));
+  return inferenceProviders.filter(inferenceProvider => {
+    const canonical = canonicalInferenceProviderId(inferenceProvider);
+    return constraints.every(
+      ({ only, ignored }) => (!only || only.has(canonical)) && !ignored.has(canonical)
+    );
+  });
 }
 
 // Policy refusals never answer 401 or 403: Kilo clients read those statuses as a rejected Kilo

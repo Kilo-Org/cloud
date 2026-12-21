@@ -8,12 +8,16 @@ import {
   getRequestIgnoredVercelProviderIds,
   getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
-  normalizeInferenceProviderId,
   normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
   VertexCredentialsSchema,
   VercelUserByokInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  canonicalInferenceProviderId,
+  getIgnoredProviderIds,
+  getOnlyProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-preferences';
 import type {
   GatewayRequest,
   OpenRouterProviderConfig,
@@ -85,15 +89,13 @@ export function getVercelInferenceProvidersExcludingIgnored(
   onlyProviders: string[] | undefined,
   vercelInferenceProviders: string[]
 ) {
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
-  const only = onlyProviders
-    ? new Set(onlyProviders.map(openRouterToVercelInferenceProviderId))
-    : null;
+  const ignored = getIgnoredProviderIds(ignoredProviders);
+  const only = getOnlyProviderIds(onlyProviders);
 
-  return routableVercelProviderIds(
-    vercelInferenceProviders,
-    providerId => !ignored.has(providerId) && (only === null || only.has(providerId))
-  );
+  return routableVercelProviderIds(vercelInferenceProviders, providerId => {
+    const canonical = canonicalInferenceProviderId(providerId);
+    return !ignored.has(canonical) && (!only || only.has(canonical));
+  });
 }
 
 /**
@@ -116,10 +118,10 @@ function getVercelOnlyProvidersExcludingIgnored(
   if (!onlyProviders) {
     throw new Error('Vercel inference provider data is unavailable to apply provider.ignore');
   }
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
+  const ignored = getIgnoredProviderIds(ignoredProviders);
   return routableVercelProviderIds(
     onlyProviders.map(openRouterToVercelInferenceProviderId),
-    providerId => !ignored.has(providerId)
+    providerId => !ignored.has(canonicalInferenceProviderId(providerId))
   );
 }
 
@@ -133,14 +135,11 @@ function effectiveVercelOnlyProviders(
   provider: Pick<OpenRouterProviderConfig, 'only' | 'ignore'> | undefined,
   vercelInferenceProviders: string[] | null
 ): string[] | undefined {
+  const only = provider?.only?.length ? provider.only : undefined;
   if (!provider?.ignore?.length) {
-    return provider?.only?.map(openRouterToVercelInferenceProviderId);
+    return only?.map(openRouterToVercelInferenceProviderId);
   }
-  return getVercelOnlyProvidersExcludingIgnored(
-    provider.ignore,
-    provider.only,
-    vercelInferenceProviders
-  );
+  return getVercelOnlyProvidersExcludingIgnored(provider.ignore, only, vercelInferenceProviders);
 }
 
 /** The `GetProviderInput` fields that decide whether Kilo's own route uses the Vercel AI Gateway. */
@@ -217,7 +216,9 @@ export async function shouldRouteToVercel(
       // Both halves of the opt-out decision need the config. Read it once, so
       // neither half can observe a different snapshot than the other.
       const provider = await getRoutingProviderConfig();
-      const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));
+      const hasProviderFilter = Boolean(
+        provider && (provider.only?.length || provider.ignore?.length)
+      );
       if (hasProviderFilter) {
         const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
           readCachedWithSource(getOpenRouterModelsMetadataFromDatabase),
@@ -255,7 +256,7 @@ async function allowsOnlyVercelProviders(
   requestedModel: string,
   provider: OpenRouterProviderConfig | undefined
 ): Promise<boolean> {
-  if (!provider || (!provider.only && !provider.ignore?.length)) return false;
+  if (!provider || (!provider.only?.length && !provider.ignore?.length)) return false;
   const { only, ignore = [] } = provider;
   const [openRouterModels, vercelModelId] = await Promise.all([
     getOpenRouterModelsMetadataFromDatabase(),
@@ -272,12 +273,12 @@ async function allowsOnlyVercelProviders(
       : undefined;
   if (!openRouterModel) return false;
 
-  const onlyProviders = only && new Set(only.map(normalizeInferenceProviderId));
-  const ignoredProviders = new Set(ignore.map(normalizeInferenceProviderId));
+  const onlyProviders = getOnlyProviderIds(only);
+  const ignoredProviders = getIgnoredProviderIds(ignore);
   const openRouterServesAllowedProvider = openRouterModel.endpoints.some(({ tag }) => {
     // An endpoint without a tag could belong to any provider.
     if (!tag) return true;
-    const providerId = normalizeInferenceProviderId(tag);
+    const providerId = canonicalInferenceProviderId(tag);
     return !ignoredProviders.has(providerId) && (!onlyProviders || onlyProviders.has(providerId));
   });
   if (openRouterServesAllowedProvider) return false;
@@ -450,7 +451,7 @@ export async function canRouteToVercel(
     return true;
   }
 
-  if (provider && (provider.only || provider.ignore?.length)) {
+  if (provider && (provider.only?.length || provider.ignore?.length)) {
     const { only, ignore } = provider;
     const vercelInferenceProviders =
       await getCachedVercelInferenceProviderIdsForModel(vercelModelId);
@@ -474,7 +475,10 @@ export async function canRouteToVercel(
         );
         return false;
       }
-    } else if (only && hasVercelInferenceProviderFor(only, vercelInferenceProviders) === false) {
+    } else if (
+      only?.length &&
+      hasVercelInferenceProviderFor(only, vercelInferenceProviders) === false
+    ) {
       console.debug(
         '[shouldRouteToVercel] none of the requested inference providers are available on Vercel'
       );
@@ -650,13 +654,13 @@ export async function getNonChatGatewayOptions(params: {
     };
   }
   const vercelInferenceProviders =
-    provider?.only || provider?.ignore?.length
+    provider?.only?.length || provider?.ignore?.length
       ? await getCachedVercelInferenceProviderIdsForModel(vercelModelId)
       : null;
   // The chat path was already vetted by `canRouteToVercel`, so it sends a mapped `only` list even
   // when none of those providers is compatible. This path has no such check, so it rejects instead.
   const only =
-    provider?.only &&
+    provider?.only?.length &&
     !provider.ignore?.length &&
     hasVercelInferenceProviderFor(provider.only, vercelInferenceProviders) === false
       ? []

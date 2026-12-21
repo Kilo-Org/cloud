@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
+  allowedInferenceProviders,
   inferenceProvidersNotAllowedResponse,
   unknownModelResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -66,5 +67,52 @@ describe('inferenceProvidersNotAllowedResponse', () => {
       error_type: ProxyErrorType.provider_not_allowed,
       message: error,
     });
+  });
+});
+
+describe('allowedInferenceProviders', () => {
+  it('treats an absent or empty only list as no restriction', () => {
+    expect(allowedInferenceProviders(['openai', 'anthropic'], { only: [] })).toEqual([
+      'openai',
+      'anthropic',
+    ]);
+    expect(allowedInferenceProviders(['openai', 'anthropic'], {})).toEqual(['openai', 'anthropic']);
+  });
+
+  it('rejects a non-empty only list that matches no provider', () => {
+    expect(allowedInferenceProviders(['openai'], { only: ['anthropic'] })).toEqual([]);
+  });
+
+  it('matches mixed-case and cross-gateway provider spellings', () => {
+    expect(
+      allowedInferenceProviders(['amazon-bedrock', 'google-vertex', 'openai'], {
+        only: ['Bedrock', 'GOOGLE-VERTEX'],
+      })
+    ).toEqual(['amazon-bedrock', 'google-vertex']);
+    expect(allowedInferenceProviders(['together', 'openai'], { ignore: ['togetherai'] })).toEqual([
+      'openai',
+    ]);
+  });
+
+  it('normalizes slash-suffixed only entries and ignores endpoint-scoped ignores', () => {
+    expect(allowedInferenceProviders(['deepinfra'], { only: ['deepinfra/turbo'] })).toEqual([
+      'deepinfra',
+    ]);
+    expect(
+      allowedInferenceProviders(['deepinfra', 'openai'], { ignore: ['deepinfra/turbo'] })
+    ).toEqual(['deepinfra', 'openai']);
+    expect(allowedInferenceProviders(['deepinfra/turbo'], { ignore: ['deepinfra/turbo'] })).toEqual(
+      ['deepinfra/turbo']
+    );
+  });
+
+  it('requires every provider config to allow the provider', () => {
+    expect(
+      allowedInferenceProviders(
+        ['openai', 'azure'],
+        { only: ['openai', 'azure'] },
+        { ignore: ['Azure'] }
+      )
+    ).toEqual(['openai']);
   });
 });

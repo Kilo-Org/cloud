@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  canonicalInferenceProviderId,
+  getIgnoredProviderIds,
+  providerIdsInclude,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-preferences';
 
 export const providerPrivacySchema = z.object({
   data_collection: z.enum(['allow', 'deny']).optional(),
@@ -47,10 +52,12 @@ export function composeProviderPreferences(params: {
 }): ComposedProviderPreferences {
   const { requestProvider, organizationOnly, effectivePrivacy } = params;
   const requestOnly = requestProvider?.only?.length ? requestProvider.only : undefined;
-  const requestIgnore = requestProvider?.ignore ?? [];
+  const ignoredProviders = getIgnoredProviderIds(requestProvider?.ignore);
   const only = organizationOnly
     ? (requestOnly ?? organizationOnly).filter(
-        provider => organizationOnly.includes(provider) && !requestIgnore.includes(provider)
+        provider =>
+          providerIdsInclude(organizationOnly, provider) &&
+          !ignoredProviders.has(canonicalInferenceProviderId(provider))
       )
     : requestOnly;
   if (only?.length === 0) return { kind: 'none' };

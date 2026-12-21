@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  autoProviderPreferences,
   createBatchedProviderLookup,
   resolveModelProviderAccess,
 } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
@@ -228,5 +229,30 @@ describe('createBatchedProviderLookup', () => {
     expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
     expect(getProviderSlugsForModels).toHaveBeenCalledWith(batchIds);
     expect(getProviderSlugsForModel).toHaveBeenCalledWith('anthropic/claude');
+  });
+});
+
+describe('autoProviderPreferences', () => {
+  it('treats an empty only list as no restriction', () => {
+    const preferences = autoProviderPreferences({ only: [] });
+
+    expect(preferences.allows('openai')).toBe(true);
+  });
+
+  it('matches Vercel spellings and mixed case against provider slugs', () => {
+    const only = autoProviderPreferences({ only: ['TogetherAI'] });
+    const ignore = autoProviderPreferences({ ignore: ['Vertex'] });
+
+    expect(only.allows('together')).toBe(true);
+    expect(only.allows('openai')).toBe(false);
+    expect(ignore.ignores('google-vertex')).toBe(true);
+    expect([...ignore.ignoredVercel]).toEqual(['vertex']);
+  });
+
+  it('keeps a provider eligible when only one of its endpoints is ignored', () => {
+    const preferences = autoProviderPreferences({ ignore: ['deepinfra/turbo'] });
+
+    expect(preferences.ignores('deepinfra')).toBe(false);
+    expect(preferences.ignoredVercel.size).toBe(0);
   });
 });

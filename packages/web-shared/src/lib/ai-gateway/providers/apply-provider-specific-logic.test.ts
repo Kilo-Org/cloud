@@ -2467,6 +2467,14 @@ describe('remainingOnlyProviders', () => {
     ['an empty only list', [], ['amazon-bedrock'], null],
     ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
     ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['a Vercel-spelled ignored slug', ['google-vertex'], ['vertex'], []],
+    ['a mixed-case ignored slug', ['openai'], ['OpenAI'], []],
+    [
+      'an endpoint-scoped ignored slug',
+      ['deepinfra', 'openai'],
+      ['deepinfra/turbo'],
+      ['deepinfra', 'openai'],
+    ],
     ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
     ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
   ] as const)('with %s', (_name, only, ignored, expected) => {

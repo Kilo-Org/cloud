@@ -325,6 +325,20 @@ export function openRouterToVercelInferenceProviderId(providerId: string): strin
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
+/**
+ * One canonical key for a provider id across OpenRouter and Vercel spellings. Trims, lowercases,
+ * cuts a `/...` suffix, resolves the Vercel `vertexAnthropic` endpoint alias, and translates
+ * OpenRouter slugs to their Vercel ids (`amazon-bedrock` and `bedrock`, `together` and
+ * `togetherai`, `google-vertex` and `vertex`, and so on).
+ */
+export function canonicalInferenceProviderId(providerId: string): string {
+  const normalized = normalizeInferenceProviderId(providerId);
+  if (normalized === 'vertexanthropic') {
+    return normalizeVercelInferenceProviderIdForRouting('vertexAnthropic');
+  }
+  return openRouterToVercelInferenceProviderId(normalized);
+}
+
 /** The Vercel provider a user BYOK key is sent to. Vercel serves Codestral keys as Mistral keys. */
 export function getVercelProviderIdForUserByok(providerId: string): string {
   return providerId === DirectUserByokInferenceProviderIdSchema.enum.codestral
@@ -339,7 +353,11 @@ export function getVercelProviderIdForUserByok(providerId: string): string {
 export function getRequestIgnoredVercelProviderIds(
   provider: { ignore?: string[] } | undefined
 ): ReadonlySet<string> {
-  return new Set((provider?.ignore ?? []).map(openRouterToVercelInferenceProviderId));
+  return new Set(
+    (provider?.ignore ?? [])
+      .filter(providerId => !providerId.includes('/'))
+      .map(canonicalInferenceProviderId)
+  );
 }
 
 const providerPolicyVercelProviderIds: ReadonlySet<string> = new Set(

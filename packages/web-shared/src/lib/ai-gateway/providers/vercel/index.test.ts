@@ -96,8 +96,8 @@ describe('hasVercelInferenceProviderFor', () => {
     expect(hasVercelInferenceProviderFor(['google-vertex'], ['anthropic', 'bedrock'])).toBe(false);
   });
 
-  it('rejects an empty only list when provider data is available', () => {
-    expect(hasVercelInferenceProviderFor([], ['anthropic'])).toBe(false);
+  it('accepts an empty only list as no restriction when provider data is available', () => {
+    expect(hasVercelInferenceProviderFor([], ['anthropic'])).toBe(true);
   });
 
   it('returns undefined when the model has no cached provider entry', () => {
@@ -192,6 +192,32 @@ describe('getVercelInferenceProvidersExcludingIgnored', () => {
         'another-future-provider',
       ])
     ).toEqual(['anthropic', 'another-future-provider']);
+  });
+
+  it('matches only and ignore entries across case and gateway spellings', () => {
+    expect(
+      getVercelInferenceProvidersExcludingIgnored(
+        ['TogetherAI'],
+        ['Amazon-Bedrock', 'google-vertex'],
+        ['bedrock', 'vertex', 'togetherai']
+      )
+    ).toEqual(['bedrock', 'vertex']);
+  });
+
+  it('does not exclude a provider for an endpoint-scoped ignore entry', () => {
+    expect(
+      getVercelInferenceProvidersExcludingIgnored(['bedrock/eu'], undefined, [
+        'bedrock',
+        'anthropic',
+      ])
+    ).toEqual(['bedrock', 'anthropic']);
+  });
+
+  it('treats an empty only list as no restriction', () => {
+    expect(getVercelInferenceProvidersExcludingIgnored([], [], ['bedrock', 'anthropic'])).toEqual([
+      'bedrock',
+      'anthropic',
+    ]);
   });
 });
 
@@ -341,6 +367,19 @@ describe('convertProviderOptions', () => {
     expect(() => convertProviderOptions(request, null)).toThrow(
       'Vercel inference provider data is unavailable to apply provider.ignore'
     );
+  });
+
+  it('treats an empty only list as no restriction', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: [] },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.only).toBeUndefined();
   });
 });
 
@@ -2075,7 +2114,7 @@ describe('getNonChatGatewayOptions', () => {
     }
   );
 
-  it('rejects an empty allow-list even without provider data', async () => {
+  it('treats an empty allow-list as no restriction without provider data', async () => {
     const getOptions = await loadGetOptions(null);
 
     await expect(
@@ -2085,7 +2124,12 @@ describe('getNonChatGatewayOptions', () => {
         provider: { only: [] },
         dataRegion: null,
       })
-    ).resolves.toEqual({ kind: 'no-eligible-provider', providers: [] });
+    ).resolves.toMatchObject({ kind: 'routable', gateway: { only: undefined } });
+  });
+
+  it('rejects a non-empty allow-list that is ignored even without provider data', async () => {
+    const getOptions = await loadGetOptions(null);
+
     await expect(
       getOptions({
         vercelModelId: 'openai/text-embedding-3-small',

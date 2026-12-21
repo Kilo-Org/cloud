@@ -197,6 +197,34 @@ describe('composeProviderPreferences', () => {
       })
     ).toEqual({ kind: 'eligible', provider: undefined });
   });
+
+  it('matches organization routes across provider case and gateway spellings', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['Amazon-Bedrock', 'openai'] };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['bedrock', 'openai'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['Amazon-Bedrock', 'openai'] } });
+  });
+
+  it('does not drop a provider for an endpoint-scoped ignore entry', () => {
+    const requestProvider: OpenRouterProviderConfig = { ignore: ['amazon-bedrock/eu'] };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['amazon-bedrock', 'openai'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({
+      kind: 'eligible',
+      provider: {
+        ignore: ['amazon-bedrock/eu'],
+        only: ['amazon-bedrock', 'openai'],
+      },
+    });
+  });
 });
 
 describe('providerPrivacySchema', () => {

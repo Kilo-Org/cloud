@@ -23,6 +23,10 @@ import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/a
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import {
+  canonicalInferenceProviderId,
+  getIgnoredProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-preferences';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
@@ -36,10 +40,7 @@ import {
   isInferenceProviderUserByok,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import {
-  isVercelUserByokProviderAllowed,
-  normalizeInferenceProviderId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { isVercelUserByokProviderAllowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
@@ -479,10 +480,11 @@ export async function resolveProviderAndPolicy(
       const routingProvider = effectiveProviderConfig ?? request.body.provider;
       // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
       // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
-      const requestIgnored = (routingProvider?.ignore ?? [])
-        .filter(provider => !provider.includes('/'))
-        .map(provider => normalizeInferenceProviderId(provider))
-        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const kiloIgnored = getIgnoredProviderIds(kiloIgnoredProviders);
+      const requestIgnored = (routingProvider?.ignore ?? []).filter(
+        provider =>
+          !provider.includes('/') && !kiloIgnored.has(canonicalInferenceProviderId(provider))
+      );
       const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
       if (
         requestRemaining?.length &&

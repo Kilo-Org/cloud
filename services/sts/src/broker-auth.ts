@@ -34,34 +34,27 @@ const CallerKeysSchema = z.union([
   z.array(BrokerCallerKeySchema).min(1).max(2),
 ]);
 
-const TEXT_ENCODER = new TextEncoder();
-
 let warnedInvalidConfig = false;
 const warnedMalformedWorkloads = new Set<string>();
-let cacheGeneration = 0;
-let cachedConfigDigest: string | undefined;
-let cachedConfig: Promise<BrokerCallerConfig> | undefined;
-const pendingByDigest = new Map<string, Promise<BrokerCallerConfig>>();
+let cachedRawKeys: string | undefined;
+let cachedConfig: BrokerCallerConfig | undefined;
+let pendingRawKeys: string | undefined;
+let pendingConfig: Promise<BrokerCallerConfig> | undefined;
 
 function clearCachedConfig(): void {
-  cacheGeneration += 1;
-  if (cachedConfigDigest !== undefined || cachedConfig !== undefined) {
-    cachedConfigDigest = undefined;
+  if (
+    cachedRawKeys !== undefined ||
+    cachedConfig !== undefined ||
+    pendingRawKeys !== undefined ||
+    pendingConfig !== undefined
+  ) {
+    cachedRawKeys = undefined;
     cachedConfig = undefined;
+    pendingRawKeys = undefined;
+    pendingConfig = undefined;
     warnedInvalidConfig = false;
     warnedMalformedWorkloads.clear();
   }
-}
-
-async function digestRawKeys(rawKeys: string): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(rawKeys))
-  );
-  let hex = '';
-  for (const byte of digest) {
-    hex += byte.toString(16).padStart(2, '0');
-  }
-  return hex;
 }
 
 function logInvalidConfig(): void {
@@ -120,47 +113,42 @@ async function parseBrokerCallerConfig(rawKeys: string): Promise<BrokerCallerCon
   return { kind: 'configured', keys, malformedWorkloads };
 }
 
-async function brokerCallerConfig(rawKeys: string): Promise<BrokerCallerConfig> {
-  const generation = cacheGeneration;
-  const digest = await digestRawKeys(rawKeys);
-  if (cachedConfigDigest === digest && cachedConfig !== undefined) {
+function brokerCallerConfig(rawKeys: string): BrokerCallerConfig | Promise<BrokerCallerConfig> {
+  if (cachedRawKeys === rawKeys && cachedConfig !== undefined) {
     return cachedConfig;
   }
-  let pending = pendingByDigest.get(digest);
-  if (pending === undefined) {
-    pending = parseBrokerCallerConfig(rawKeys);
-    pendingByDigest.set(digest, pending);
-    const clearPending = () => {
-      if (pendingByDigest.get(digest) === pending) {
-        pendingByDigest.delete(digest);
-      }
-    };
-    void pending.then(clearPending, clearPending);
+  if (pendingRawKeys === rawKeys && pendingConfig !== undefined) {
+    return pendingConfig;
   }
-  if (generation === cacheGeneration) {
-    cacheGeneration += 1;
-    cachedConfigDigest = digest;
-    cachedConfig = pending;
-    void pending.then(
-      config => {
-        if (cachedConfig !== pending) return;
-        if (config.kind === 'configured') {
-          warnedInvalidConfig = false;
-          for (const workload of warnedMalformedWorkloads) {
-            if (!config.malformedWorkloads.has(workload)) {
-              warnedMalformedWorkloads.delete(workload);
-            }
+  const pending = parseBrokerCallerConfig(rawKeys);
+  pendingRawKeys = rawKeys;
+  pendingConfig = pending;
+  void pending.then(
+    config => {
+      if (pendingConfig !== pending) return;
+      pendingRawKeys = undefined;
+      pendingConfig = undefined;
+      cachedRawKeys = rawKeys;
+      cachedConfig = config;
+      if (config.kind === 'configured') {
+        warnedInvalidConfig = false;
+        for (const workload of warnedMalformedWorkloads) {
+          if (!config.malformedWorkloads.has(workload)) {
+            warnedMalformedWorkloads.delete(workload);
           }
         }
-      },
-      () => {
-        if (cachedConfig === pending) {
-          cachedConfigDigest = undefined;
-          cachedConfig = undefined;
-        }
       }
-    );
-  }
+    },
+    () => {
+      if (pendingConfig !== pending) return;
+      pendingRawKeys = undefined;
+      pendingConfig = undefined;
+      if (cachedRawKeys === rawKeys) {
+        cachedRawKeys = undefined;
+        cachedConfig = undefined;
+      }
+    }
+  );
   return pending;
 }
 
@@ -180,7 +168,8 @@ export async function verifyBrokerCaller(
     logInvalidConfig();
     return { mode: 'refused', reason: 'config_invalid' };
   }
-  const parsed = await brokerCallerConfig(rawKeys);
+  const configOrPending = brokerCallerConfig(rawKeys);
+  const parsed = configOrPending instanceof Promise ? await configOrPending : configOrPending;
   if (parsed.kind === 'malformed') {
     logInvalidConfig();
     return { mode: 'refused', reason: 'config_invalid' };

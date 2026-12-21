@@ -917,6 +917,8 @@ async function settleIdentity(
       if (live === null) {
         return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
+      // Do not hold a Postgres connection across the provider's JWKS fetch.
+      deps.releaseStore?.();
       const identity = await oidcIdentity(
         deps.methods.settings,
         deps.attestation,

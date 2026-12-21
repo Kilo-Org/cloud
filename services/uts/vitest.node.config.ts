@@ -20,6 +20,7 @@ export default defineConfig({
     // `pnpm test` runs the unit, repo and script projects, which need no database.
     projects: [
       {
+        extends: true,
         // Pure Node unit tests: no Workers runtime or bindings. The Workers-runtime unit tests
         // run in the Workers pool (vitest.config.ts).
         test: {
@@ -33,6 +34,7 @@ export default defineConfig({
         },
       },
       {
+        extends: true,
         test: {
           name: 'repo',
           environment: 'node',
@@ -40,6 +42,7 @@ export default defineConfig({
         },
       },
       {
+        extends: true,
         // The sign-in pages' browser script, run in a fresh JavaScript context (node:vm), which
         // the Workers runtime does not offer, and the checks of the provider sign-in proof.
         test: {
@@ -49,6 +52,7 @@ export default defineConfig({
         },
       },
       {
+        extends: true,
         // `pnpm test:postgres`. Needs the identity-store Postgres: `pnpm db:up` (see README,
         // "Local database and tests").
         test: {

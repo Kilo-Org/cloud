@@ -323,7 +323,7 @@ describe('native sign-in identity-store connection reuse', () => {
     let endedAtResolve: boolean | undefined;
     const resolver: NonNullable<SignInMethods['resolve']> = async () => {
       events.push('resolve');
-      endedAtResolve = clients[0]?.ended;
+      endedAtResolve = clients.every(client => client.ended);
       return { outcome: 'ready', accountId: 'account-1' };
     };
     const { deps } = sessionDeps(session, { resolve: resolver });
@@ -368,9 +368,11 @@ describe('native sign-in identity-store connection reuse', () => {
       .setIssuedAt()
       .setExpirationTime('1h')
       .sign(privateKey);
+    let endedAtJwks: boolean | undefined;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url !== jwksUrl) throw new Error(`unexpected fetch ${url}`);
+      endedAtJwks = clients.every(client => client.ended);
       return new Response(JSON.stringify({ keys: [jwk] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -400,7 +402,7 @@ describe('native sign-in identity-store connection reuse', () => {
     let endedAtResolve: boolean | undefined;
     const resolver: NonNullable<SignInMethods['resolve']> = async () => {
       events.push('resolve');
-      endedAtResolve = clients[0]?.ended;
+      endedAtResolve = clients.every(client => client.ended);
       return { outcome: 'ready', accountId: 'account-1' };
     };
     const { deps } = sessionDeps(session, {
@@ -444,12 +446,14 @@ describe('native sign-in identity-store connection reuse', () => {
 
     expect(queries.map(query => ({ clientId: query.clientId, text: query.text }))).toEqual([
       { clientId: 1, text: "SELECT 'readFlow'" },
-      { clientId: 1, text: "SELECT 'localSignInOwner'" },
-      { clientId: 2, text: "SELECT 'completeFlow'" },
-      { clientId: 2, text: "SELECT 'issueCode'" },
+      { clientId: 2, text: "SELECT 'localSignInOwner'" },
+      { clientId: 3, text: "SELECT 'completeFlow'" },
+      { clientId: 3, text: "SELECT 'issueCode'" },
     ]);
+    expect(endedAtJwks).toBe(true);
     expect(endedAtResolve).toBe(true);
     expect(events.indexOf('end:1')).toBeLessThan(events.indexOf('resolve'));
+    expect(events.indexOf('end:2')).toBeLessThan(events.indexOf('resolve'));
     expect(clients.every(client => client.ended)).toBe(true);
   });
 });

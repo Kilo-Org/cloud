@@ -17,6 +17,7 @@ import {
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
   AgentConfigSchema,
+  StoredAgentConfigSchema,
   PermissionConfigSchema,
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
@@ -1572,6 +1573,12 @@ describe('AgentConfigSchema bounds', () => {
     expect(result.success).toBe(true);
   });
 
+  it('accepts a bare permission action on both schemas', () => {
+    expect(PermissionConfigSchema.safeParse('allow').success).toBe(true);
+    expect(AgentConfigSchema.safeParse({ permission: 'deny' }).success).toBe(true);
+    expect(StoredAgentConfigSchema.safeParse({ permission: 'ask' }).success).toBe(true);
+  });
+
   it('rejects deeply nested or oversized options', () => {
     let deep: Record<string, unknown> = { leaf: true };
     for (let index = 0; index < 50; index += 1) deep = { nested: deep };
@@ -1587,9 +1594,7 @@ describe('AgentConfigSchema bounds', () => {
   });
 
   it('rejects oversized permission maps and pattern keys', () => {
-    expect(
-      PermissionConfigSchema.safeParse({ ['t'.repeat(1000)]: 'allow' }).success
-    ).toBe(false);
+    expect(PermissionConfigSchema.safeParse({ ['t'.repeat(1000)]: 'allow' }).success).toBe(false);
 
     const tooManyTools: Record<string, string> = {};
     for (let index = 0; index < 200; index += 1) tooManyTools[`tool${index}`] = 'allow';
@@ -1602,6 +1607,18 @@ describe('AgentConfigSchema bounds', () => {
     expect(
       PermissionConfigSchema.safeParse({ bash: { ['p'.repeat(1000)]: 'allow' } }).success
     ).toBe(false);
+  });
+
+  it('accepts stored configs over the write bounds on the read schema', () => {
+    const manyKeys: Record<string, unknown> = {};
+    for (let index = 0; index < 2000; index += 1) manyKeys[`k${index}`] = index;
+    expect(AgentConfigSchema.safeParse({ options: manyKeys }).success).toBe(false);
+    expect(StoredAgentConfigSchema.safeParse({ options: manyKeys }).success).toBe(true);
+
+    const tooManyTools: Record<string, string> = {};
+    for (let index = 0; index < 200; index += 1) tooManyTools[`tool${index}`] = 'allow';
+    expect(AgentConfigSchema.safeParse({ permission: tooManyTools }).success).toBe(false);
+    expect(StoredAgentConfigSchema.safeParse({ permission: tooManyTools }).success).toBe(true);
   });
 });
 

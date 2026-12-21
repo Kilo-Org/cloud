@@ -6,7 +6,7 @@ import {
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import { eq, max, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { MAX_PROFILE_AGENTS } from './contracts/agents';
@@ -176,6 +176,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export const MAX_IMPORT_FIELD_CHANGES = 100;
 export const MAX_IMPORT_FIELD_PATH_LENGTH = 500;
 export const MAX_IMPORT_FIELD_DEPTH = 10;
+const ROOT_FIELD_PATH = '(root)';
 
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -194,13 +195,17 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   };
 
   while (stack.length > 0) {
-    const [left, right] = stack.pop()!;
+    const pair = stack.pop();
+    if (pair === undefined) break;
+    const [left, right] = pair;
     if (left === right) continue;
     if (Array.isArray(left) && Array.isArray(right)) {
-      if (left.length !== right.length) return false;
-      if (markPair(left, right)) continue;
-      for (let index = 0; index < left.length; index += 1) {
-        stack.push([left[index], right[index]]);
+      const leftItems: unknown[] = left;
+      const rightItems: unknown[] = right;
+      if (leftItems.length !== rightItems.length) return false;
+      if (markPair(leftItems, rightItems)) continue;
+      for (let index = 0; index < leftItems.length; index += 1) {
+        stack.push([leftItems[index], rightItems[index]]);
       }
       continue;
     }
@@ -227,8 +232,9 @@ export function collectFieldChanges(
 ): void {
   const addChange = (field: string, beforeValue: unknown, afterValue: unknown): void => {
     if (changes.length >= MAX_IMPORT_FIELD_CHANGES) return;
-    if (changes.some(change => change.field === field)) return;
-    changes.push({ field, before: beforeValue ?? null, after: afterValue ?? null });
+    const label = field.length > 0 ? field : ROOT_FIELD_PATH;
+    if (changes.some(change => change.field === label)) return;
+    changes.push({ field: label, before: beforeValue ?? null, after: afterValue ?? null });
   };
 
   const walk = (left: unknown, right: unknown, field: string, depth: number): void => {
@@ -309,7 +315,11 @@ function importedAgentToPostImport(agent: ImportedAgent): PostImportAgent {
 }
 
 function storedAgentToPostImport(agent: ProfileAgentResponse): PostImportAgent {
-  return { slug: agent.slug, name: agent.name, config: AgentConfigSchema.parse(agent.config) };
+  return {
+    slug: agent.slug,
+    name: agent.name,
+    config: StoredAgentConfigSchema.parse(agent.config),
+  };
 }
 
 function importedCommandToPostImport(command: ImportedKiloCommand): PostImportKiloCommand {

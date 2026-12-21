@@ -26,7 +26,7 @@ import {
   MAX_IMPORT_ENCODED_LENGTH,
   selectImportItems,
 } from '@kilocode/cloud-agent-profile/import';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import type { ProfileOwner } from '@kilocode/cloud-agent-profile';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
@@ -172,7 +172,7 @@ const ProfileAgentResponseSchema = z.object({
   id: z.uuid(),
   slug: z.string(),
   name: z.string(),
-  config: AgentConfigSchema,
+  config: StoredAgentConfigSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -226,7 +226,7 @@ const ImportFieldChangeSchema = z.object({
 const PreviewAgentSchema = z.object({
   slug: z.string(),
   name: z.string(),
-  config: AgentConfigSchema,
+  config: StoredAgentConfigSchema,
 });
 
 const PreviewKiloCommandSchema = z.object({

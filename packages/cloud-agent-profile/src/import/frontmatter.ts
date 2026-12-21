@@ -167,7 +167,7 @@ function splitKeyValue(text: string): { key: string; rest: string } {
 }
 
 /** Maximum nesting depth accepted in frontmatter maps. */
-export const MAX_IMPORT_CONFIG_NESTING_DEPTH = 10;
+export const MAX_IMPORT_FRONTMATTER_NESTING_DEPTH = 10;
 
 function parseMap(
   lines: SourceLine[],
@@ -175,7 +175,7 @@ function parseMap(
   indent: number,
   depth = 0
 ): [Record<string, unknown>, number] {
-  if (depth > MAX_IMPORT_CONFIG_NESTING_DEPTH) {
+  if (depth > MAX_IMPORT_FRONTMATTER_NESTING_DEPTH) {
     throw new FrontmatterError('Frontmatter nesting is too deep');
   }
   const result = Object.create(null) as Record<string, unknown>;

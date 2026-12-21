@@ -54,6 +54,7 @@ describe('collectFieldChanges', () => {
     expect(changes.length).toBeGreaterThan(0);
     expect(changes.length).toBeLessThanOrEqual(MAX_IMPORT_FIELD_CHANGES);
     for (const change of changes) {
+      expect(change.field.length).toBeGreaterThan(0);
       expect(change.field.length).toBeLessThanOrEqual(MAX_IMPORT_FIELD_PATH_LENGTH);
     }
     expect(new Set(changes.map(change => change.field)).size).toBe(changes.length);

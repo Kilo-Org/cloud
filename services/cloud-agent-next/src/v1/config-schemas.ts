@@ -5,7 +5,7 @@ import {
   environmentRepositoryEntrySchema,
 } from '@kilocode/cloud-agent-profile';
 import { setupScriptSchema } from '@kilocode/cloud-agent-profile/setup-script';
-import { AgentConfigSchema } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema } from '@kilocode/db/schema-types';
 import {
   egressDomainSchema,
   egressModeSchema,
@@ -341,7 +341,7 @@ export const profileResponseSchema = z.object({
       id: z.uuid(),
       slug: z.string(),
       name: z.string(),
-      config: AgentConfigSchema,
+      config: StoredAgentConfigSchema,
       createdAt: z.string(),
       updatedAt: z.string(),
     })

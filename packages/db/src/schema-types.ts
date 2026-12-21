@@ -2100,8 +2100,9 @@ type StructureBounds = {
 
 /**
  * Validate a JSON-like value against structural bounds without serializing it
- * first, so hostile input cannot exhaust the stack or allocate a giant string.
- * Shared references are allowed; cycles are rejected.
+ * first, so deeply nested or oversized values are rejected without exhausting
+ * the stack or building a large string. Shared references are allowed; cycles
+ * are rejected.
  */
 function isWithinStructureBounds(value: unknown, bounds: StructureBounds): boolean {
   let keyCount = 0;
@@ -2111,7 +2112,8 @@ function isWithinStructureBounds(value: unknown, bounds: StructureBounds): boole
   const stack: Array<{ value: unknown; depth: number; exit?: boolean }> = [{ value, depth: 0 }];
 
   while (stack.length > 0) {
-    const entry = stack.pop()!;
+    const entry = stack.pop();
+    if (entry === undefined) break;
     if (entry.exit) {
       active.delete(entry.value as object);
       continue;
@@ -2133,12 +2135,13 @@ function isWithinStructureBounds(value: unknown, bounds: StructureBounds): boole
       if (active.has(current)) return false;
       if (entry.depth > bounds.maxDepth) return false;
       if (Array.isArray(current)) {
-        if (current.length > bounds.maxKeys) return false;
-        serializedSize += 2 + current.length;
+        const items: unknown[] = current;
+        if (items.length > bounds.maxKeys) return false;
+        serializedSize += 2 + items.length;
         active.add(current);
         stack.push({ value: current, depth: entry.depth, exit: true });
-        for (let index = current.length - 1; index >= 0; index -= 1) {
-          stack.push({ value: current[index], depth: entry.depth + 1 });
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ value: items[index], depth: entry.depth + 1 });
         }
       } else {
         const keys = Object.keys(current);
@@ -2147,14 +2150,10 @@ function isWithinStructureBounds(value: unknown, bounds: StructureBounds): boole
         serializedSize += 2 + keys.length;
         active.add(current);
         stack.push({ value: current, depth: entry.depth, exit: true });
-        for (let index = keys.length - 1; index >= 0; index -= 1) {
-          const key = keys[index];
+        for (const key of keys) {
           if (key.length > bounds.maxKeyLength) return false;
           serializedSize += key.length + 4;
-          stack.push({
-            value: (current as Record<string, unknown>)[key],
-            depth: entry.depth + 1,
-          });
+          stack.push({ value: (current as Record<string, unknown>)[key], depth: entry.depth + 1 });
         }
       }
     } else {
@@ -2232,38 +2231,41 @@ const PermissionRuleSchema = z.union([
   z.record(z.string(), PermissionActionOrNullSchema),
 ]);
 
+const PermissionMapBaseSchema = z
+  .object({
+    read: PermissionRuleSchema.optional(),
+    edit: PermissionRuleSchema.optional(),
+    glob: PermissionRuleSchema.optional(),
+    grep: PermissionRuleSchema.optional(),
+    list: PermissionRuleSchema.optional(),
+    bash: PermissionRuleSchema.optional(),
+    task: PermissionRuleSchema.optional(),
+    external_directory: PermissionRuleSchema.optional(),
+    // Action-only (no per-pattern sub-targets) — matches CLI shape.
+    todowrite: PermissionActionOrNullSchema.optional(),
+    question: PermissionActionOrNullSchema.optional(),
+    webfetch: PermissionActionOrNullSchema.optional(),
+    websearch: PermissionActionOrNullSchema.optional(),
+    codesearch: PermissionActionOrNullSchema.optional(),
+    doom_loop: PermissionActionOrNullSchema.optional(),
+    lsp: PermissionRuleSchema.optional(),
+    skill: PermissionRuleSchema.optional(),
+    agent_manager: PermissionRuleSchema.optional(),
+  })
+  .catchall(PermissionRuleSchema);
+
 /**
  * Permission config. Either a bare action (shorthand for "all tools at this
  * level") or a per-tool map. Accepts unknown tool keys so new CLI tools
  * don't immediately fail validation.
  */
+const PermissionConfigBaseSchema = z.union([PermissionActionSchema, PermissionMapBaseSchema]);
+
 export const PermissionConfigSchema = z.union([
   PermissionActionSchema,
-  z
-    .object({
-      read: PermissionRuleSchema.optional(),
-      edit: PermissionRuleSchema.optional(),
-      glob: PermissionRuleSchema.optional(),
-      grep: PermissionRuleSchema.optional(),
-      list: PermissionRuleSchema.optional(),
-      bash: PermissionRuleSchema.optional(),
-      task: PermissionRuleSchema.optional(),
-      external_directory: PermissionRuleSchema.optional(),
-      // Action-only (no per-pattern sub-targets) — matches CLI shape.
-      todowrite: PermissionActionOrNullSchema.optional(),
-      question: PermissionActionOrNullSchema.optional(),
-      webfetch: PermissionActionOrNullSchema.optional(),
-      websearch: PermissionActionOrNullSchema.optional(),
-      codesearch: PermissionActionOrNullSchema.optional(),
-      doom_loop: PermissionActionOrNullSchema.optional(),
-      lsp: PermissionRuleSchema.optional(),
-      skill: PermissionRuleSchema.optional(),
-      agent_manager: PermissionRuleSchema.optional(),
-    })
-    .catchall(PermissionRuleSchema)
-    .refine(isPermissionMapWithinBounds, {
-      message: 'Permission config exceeds size limits',
-    }),
+  PermissionMapBaseSchema.refine(isPermissionMapWithinBounds, {
+    message: 'Permission config exceeds size limits',
+  }),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2278,13 +2280,8 @@ const AgentColorSchema = z.union([
   z.enum(['primary', 'secondary', 'accent', 'success', 'warning', 'error', 'info']),
 ]);
 
-/**
- * Authoritative validator for a profile-scoped Agent's `config` jsonb column.
- * All fields optional — the CLI pulls defaults from the model and profile
- * layers. An empty `{}` is a valid agent.
- */
-export const AgentConfigSchema = z
-  .object({
+function agentConfigSchemaFields() {
+  return {
     prompt: z.string().max(50_000).optional(),
     description: z.string().max(2_000).optional(),
     mode: AgentVisibilitySchema.optional(),
@@ -2296,22 +2293,49 @@ export const AgentConfigSchema = z
     hidden: z.boolean().optional(),
     disable: z.boolean().optional(),
     color: AgentColorSchema.optional(),
-    permission: PermissionConfigSchema.optional(),
-    /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z
-      .record(z.string(), z.unknown())
-      .refine(value => isWithinStructureBounds(value, AGENT_OPTIONS_BOUNDS), {
-        message: 'Agent options exceed size limits',
-      })
-      .optional(),
-  })
+  };
+}
+
+const AgentConfigBaseSchema = z.object({
+  ...agentConfigSchemaFields(),
+  permission: PermissionConfigBaseSchema.optional(),
+  /** Freeform bag — CLI rolls unknown top-level keys into here. */
+  options: z.record(z.string(), z.unknown()).optional(),
+});
+
+const AgentConfigObjectSchema = AgentConfigBaseSchema.extend({
+  permission: PermissionConfigSchema.optional(),
+  /** Freeform bag — CLI rolls unknown top-level keys into here. */
+  options: z
+    .record(z.string(), z.unknown())
+    .refine(value => isWithinStructureBounds(value, AGENT_OPTIONS_BOUNDS), {
+      message: 'Agent options exceed size limits',
+    })
+    .optional(),
+});
+
+/**
+ * Authoritative validator for a profile-scoped Agent's `config` jsonb column.
+ * All fields optional — the CLI pulls defaults from the model and profile
+ * layers. An empty `{}` is a valid agent.
+ */
+export const AgentConfigSchema = AgentConfigObjectSchema.refine(
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
-  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-    message: 'variant requires a model — variants are model-specific',
-    path: ['variant'],
-  });
+  c => !c.variant || (typeof c.model === 'string' && c.model.length > 0),
+  { message: 'variant requires a model — variants are model-specific', path: ['variant'] }
+);
+
+/**
+ * Read-path validator for agent configs loaded from storage. Rows written
+ * before the size limits existed may exceed them, so reads validate the shape
+ * without rejecting on the newer bounds.
+ */
+export const StoredAgentConfigSchema = AgentConfigBaseSchema.refine(
+  c => !c.variant || (typeof c.model === 'string' && c.model.length > 0),
+  { message: 'variant requires a model — variants are model-specific', path: ['variant'] }
+);
 
 export type AgentVisibility = z.infer<typeof AgentVisibilitySchema>;
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;

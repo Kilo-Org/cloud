@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { MAX_IMPORT_CONFIG_NESTING_DEPTH, parseFrontmatter } from './frontmatter';
+import { MAX_IMPORT_FRONTMATTER_NESTING_DEPTH, parseFrontmatter } from './frontmatter';
 
 describe('parseFrontmatter', () => {
   test('preserves prototype-like keys as data and detects duplicates', () => {
@@ -168,7 +168,7 @@ describe('parseFrontmatter', () => {
   });
 
   test('rejects frontmatter nested deeper than the configured limit', () => {
-    const depth = MAX_IMPORT_CONFIG_NESTING_DEPTH + 2;
+    const depth = MAX_IMPORT_FRONTMATTER_NESTING_DEPTH + 2;
     const lines = ['---'];
     for (let index = 0; index < depth; index += 1) {
       lines.push(`${'  '.repeat(index)}level${index}:`);

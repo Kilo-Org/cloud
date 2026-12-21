@@ -557,7 +557,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
       'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pinKey, { algorithms: [alg] });',
+      'await compactVerify(proof, publicKey, { algorithms: [alg] });',
     ],
   },
   'services/sts/src/jwks-snapshot.ts': {

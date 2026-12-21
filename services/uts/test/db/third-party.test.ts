@@ -3097,5 +3097,10 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     expect(
       retry.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionAId)
     ).toBe(true);
+    expect(
+      retry.feedEntries.some(
+        entry => entry.kind === 'third_party_family' && entry.id === oidcFamilyA
+      )
+    ).toBe(true);
   });
 });

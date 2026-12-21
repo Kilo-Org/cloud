@@ -254,12 +254,14 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
       document: thirdPartyClients.document,
     })
     .from(thirdPartyGrantFamilies)
+    // Use the stored active client document even past its short (default 1h) CIMD HTTP cache TTL:
+    // browser sessions live up to 30 days and refresh tokens do not re-fetch CIMD metadata, while
+    // `status = 'active'` excludes blocked clients and dispatch re-validates the URI under SSRF guards.
     .innerJoin(
       thirdPartyClients,
       and(
         eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
-        eq(thirdPartyClients.status, 'active'),
-        gt(thirdPartyClients.cacheExpiresAt, sql`now()`)
+        eq(thirdPartyClients.status, 'active')
       )
     )
     .where(

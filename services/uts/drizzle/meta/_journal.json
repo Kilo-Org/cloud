@@ -1065,6 +1065,13 @@
       "when": 1797636400000,
       "tag": "0151_third_party_family_issuer_session_access",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1797636800000,
+      "tag": "0152_third_party_family_issuer_session_idx",
+      "breakpoints": true
     }
   ]
 }

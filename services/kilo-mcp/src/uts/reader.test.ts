@@ -219,5 +219,29 @@ describe('UTS reader workload-oidc service account admission', () => {
       () => {}
     );
     expect(humanSub).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+
+    const metadataClientId = 'https://client.example.com/client.json';
+    const metadataClient = await signedReader.read(
+      mint({ sub: 'user-human-123', org: orgId, client_id: metadataClientId }),
+      new Request(developmentResource, { method: 'POST' }),
+      signedDeployment,
+      () => {}
+    );
+    expect(metadataClient.kind).toBe('accepted');
+
+    for (const clientId of [
+      'https://client.example.com:8443/client.json',
+      `${metadataClientId}?`,
+      `${metadataClientId}#`,
+    ]) {
+      expect(
+        await signedReader.read(
+          mint({ sub: 'user-human-123', org: orgId, client_id: clientId }),
+          new Request(developmentResource, { method: 'POST' }),
+          signedDeployment,
+          () => {}
+        )
+      ).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+    }
   });
 });

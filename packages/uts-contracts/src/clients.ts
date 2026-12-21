@@ -34,6 +34,29 @@ export function isPreregisteredThirdPartyClientId(
 }
 
 /**
+ * Why `clientId` is not a Client ID Metadata Document URL, or null when it is: HTTPS, in its
+ * canonical form, without credentials, a port, a query (including an empty trailing `?`), a
+ * fragment (including an empty trailing `#`), or a root path. The UTS issuer adds its length
+ * limit and public-host fetch guards; the MCP reader and org-pending grants use this shape alone.
+ */
+export function clientIdMetadataDocumentUrlProblem(clientId: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(clientId);
+  } catch {
+    return 'not a URL';
+  }
+  if (url.protocol !== 'https:') return 'not HTTPS';
+  if (url.href !== clientId) return 'not in canonical form';
+  if (url.username !== '' || url.password !== '') return 'carries credentials';
+  if (url.port !== '') return 'names a port';
+  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
+  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
+  if (url.pathname === '/' || url.pathname === '') return 'has no path';
+  return null;
+}
+
+/**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback
  * address (desktop), a private-use-scheme URI (mobile), or a browser-owned HTTPS URI (extension).

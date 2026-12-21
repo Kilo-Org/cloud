@@ -195,7 +195,12 @@ import {
   resourceOriginOf,
   TokenResponseSchema,
 } from './oauth';
-import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
+import {
+  KILO_PI_CLIENT_ID,
+  clientIdMetadataDocumentUrlProblem,
+  firstPartyClient,
+  isKiloWebLoopbackRedirect,
+} from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -3097,6 +3102,25 @@ describe('the canonical UTS verification contract', () => {
     expect(() =>
       incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '16' }))
     ).toThrow('malformed incomplete-signers header');
+  });
+});
+
+describe('Client ID Metadata Document URL shape', () => {
+  it('accepts an HTTPS URL with a path and refuses ports and empty query or fragment markers', () => {
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com/client.json')).toBeNull();
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com:8443/client.json')).toBe(
+      'names a port'
+    );
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com/client.json?')).toBe(
+      'has a query or fragment'
+    );
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com/client.json#')).toBe(
+      'has a query or fragment'
+    );
+    expect(clientIdMetadataDocumentUrlProblem('http://client.example.com/client.json')).toBe(
+      'not HTTPS'
+    );
+    expect(clientIdMetadataDocumentUrlProblem('https://client.example.com/')).toBe('has no path');
   });
 });
 

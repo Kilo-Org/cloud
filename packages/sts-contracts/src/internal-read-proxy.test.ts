@@ -3,6 +3,7 @@ import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
@@ -17,6 +18,7 @@ import {
   InternalReadProxyServiceErrorSchema,
   InternalReadProxyTokenNameSchema,
   internalReadProxyAuditSource,
+  internalReadProxyAuditStreamPrefix,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -430,6 +432,24 @@ describe('internal-read-proxy contracts', () => {
     }
     for (const type of INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES) {
       expect(type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)).toBe(true);
+    }
+    expect(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE).toEqual({
+      tokenIssued: 'ai.kilo.internal_read_proxy.token.issued',
+      tokenRevoked: 'ai.kilo.internal_read_proxy.token.revoked',
+      tokenDenied: 'ai.kilo.internal_read_proxy.token.denied',
+      subjectRevoked: 'ai.kilo.internal_read_proxy.subject.revoked',
+      queryAdmitted: 'ai.kilo.internal_read_proxy.query.admitted',
+      queryExecuted: 'ai.kilo.internal_read_proxy.query.executed',
+      queryDenied: 'ai.kilo.internal_read_proxy.query.denied',
+      queryFailed: 'ai.kilo.internal_read_proxy.query.failed',
+    });
+    expect(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES).toEqual(
+      Object.values(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE)
+    );
+    for (const environment of ['production', 'development'] as const) {
+      expect(internalReadProxyAuditStreamPrefix(environment)).toBe(
+        `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:`
+      );
     }
   });
 

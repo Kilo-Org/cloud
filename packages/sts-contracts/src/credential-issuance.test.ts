@@ -3,6 +3,8 @@ import type { AuditEvent } from './audit';
 import {
   CREDENTIAL_ISSUANCE_TYPE,
   WebCredentialIssuanceLabelsSchema,
+  isCredentialIssuanceReceipt,
+  utsCredentialIssuanceReceipt,
   webCredentialIssuanceReceipt,
 } from './credential-issuance';
 
@@ -134,5 +136,109 @@ describe('Web credential issuance labels', () => {
     expect(() =>
       labels({ route: 'native_exchange', flow: 'native_exchange', family: 'uts' })
     ).toThrow();
+  });
+});
+
+const UTS_SCOPE = 'kilo-gateway:inference';
+const isValidUtsScope = (scope: string): boolean => scope === UTS_SCOPE;
+
+function utsLabels(overrides: Record<string, unknown> = {}) {
+  return Object.fromEntries(
+    Object.entries({
+      producer: 'uts',
+      route: 'oauth_token',
+      version: '11111111-0022-4033-8044-555555555555',
+      family: 'uts',
+      kind: 'access',
+      flow: 'authorization_code',
+      change: 'created',
+      scope: UTS_SCOPE,
+      retry: 'initial',
+      ...overrides,
+    }).filter(([, value]) => value !== undefined)
+  );
+}
+
+function utsReceipt(value: unknown): AuditEvent {
+  return utsCredentialIssuanceReceipt({
+    environment: 'development',
+    labels: value,
+    time: '2026-12-01T00:00:00.000Z',
+    id: '00000000-0000-4000-8000-000000000001',
+    isValidUtsScope,
+  });
+}
+
+describe('UTS credential issuance receipts', () => {
+  it('constructs and validates receipts with the injected scope predicate', () => {
+    const created = utsReceipt(utsLabels());
+    expect(created.source).toBe('kilo:credential-issuance:development');
+    expect(created.data.actor).toEqual({ kind: 'system', id: 'uts' });
+    expect(created.data.activityId).toBe(1);
+
+    const refreshed = utsReceipt(
+      utsLabels({
+        kind: 'refresh',
+        flow: 'refresh_token',
+        change: 'created',
+        scope: undefined,
+        retry: undefined,
+      })
+    );
+    expect(refreshed.data.activityId).toBe(1);
+
+    const extended = utsReceipt(
+      utsLabels({
+        flow: 'refresh_token',
+        change: 'validity_extended',
+        retry: undefined,
+      })
+    );
+    expect(extended.data.activityId).toBe(3);
+
+    const device = utsReceipt(
+      utsLabels({
+        route: 'device_token',
+        flow: 'device_code',
+        retry: undefined,
+      })
+    );
+    expect(device.data.activityId).toBe(1);
+
+    expect(isCredentialIssuanceReceipt(extended, 'uts', isValidUtsScope)).toBe(true);
+    expect(isCredentialIssuanceReceipt(extended, 'web', isValidUtsScope)).toBe(false);
+    const wrongActor: AuditEvent = {
+      ...created,
+      data: { ...created.data, actor: { kind: 'system', id: 'web' } },
+    };
+    expect(isCredentialIssuanceReceipt(wrongActor, 'uts', isValidUtsScope)).toBe(false);
+    const wrongActivity: AuditEvent = {
+      ...created,
+      data: { ...created.data, activityId: 3 },
+    };
+    expect(isCredentialIssuanceReceipt(wrongActivity, 'uts', isValidUtsScope)).toBe(false);
+  });
+
+  it('refuses UTS receipts that violate scope, route, retry, or change rules', () => {
+    expect(() => utsReceipt(utsLabels({ scope: 'uts:invented' }))).toThrow();
+    expect(() => utsReceipt(utsLabels({ scope: undefined }))).toThrow();
+    expect(() =>
+      utsReceipt(
+        utsLabels({
+          kind: 'refresh',
+          flow: 'refresh_token',
+          change: 'created',
+          retry: undefined,
+        })
+      )
+    ).toThrow();
+    expect(() => utsReceipt(utsLabels({ retry: undefined }))).toThrow();
+    expect(() =>
+      utsReceipt(utsLabels({ flow: 'refresh_token', change: 'validity_extended' }))
+    ).toThrow();
+    expect(() =>
+      utsReceipt(utsLabels({ route: 'device_token', flow: 'authorization_code', retry: 'initial' }))
+    ).toThrow();
+    expect(() => utsReceipt(utsLabels({ kind: 'refresh', change: 'validity_extended' }))).toThrow();
   });
 });

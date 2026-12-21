@@ -74,7 +74,13 @@ it.each([
       expect(append('code_retry', retryId, 2, retryEpoch)).toBe('pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
-      expect(outbox.read().map(receipt => receipt.data.attributes.retry)).toEqual(labels);
+      expect(
+        outbox
+          .read()
+          .map(receipt =>
+            receipt.data.attributes.producer === 'uts' ? receipt.data.attributes.retry : undefined
+          )
+      ).toEqual(labels);
       expect(outbox.hasCountedRefresh(key)).toBe(sameEpoch);
     });
   }

@@ -6,6 +6,7 @@ import {
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   auditDeadLetterQueue,
   internalReadProxyAuditSource,
+  internalReadProxyAuditStreamPrefix,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyAuditQueueName,
   isValidInternalReadProxyStreamRest,
@@ -176,7 +177,7 @@ export function streamRefusal(
   }
   const prefix =
     producer.kind === 'internal-read-proxy'
-      ? `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${producer.environment}:`
+      ? internalReadProxyAuditStreamPrefix(producer.environment)
       : `${producer.kind}:${producer.environment}:`;
   if (!batch.stream.startsWith(prefix)) return 'stream_not_allowed';
   const rest = batch.stream.slice(prefix.length);

@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
@@ -372,7 +373,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const expiresAt = now + input.ttlDays * DAY_MS;
 
     const event = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.token.issued',
+      INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.tokenIssued,
       OCSF_CLASS.accountChange,
       OCSF_API_ACTIVITY.create,
       'success',
@@ -581,7 +582,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           this.#bindStream(input.service);
           this.ctx.storage.kv.delete(feedVerifiedKey(input.tokenId));
           const event = this.#buildEvent(
-            'ai.kilo.internal_read_proxy.token.revoked',
+            INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.tokenRevoked,
             OCSF_CLASS.accountChange,
             OCSF_API_ACTIVITY.delete,
             'success',
@@ -685,7 +686,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           .run();
 
         const event = this.#buildEvent(
-          'ai.kilo.internal_read_proxy.subject.revoked',
+          INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.subjectRevoked,
           OCSF_CLASS.accountChange,
           OCSF_API_ACTIVITY.delete,
           'success',
@@ -798,7 +799,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       .run();
     this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
     const event = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.subject.revoked',
+      INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.subjectRevoked,
       OCSF_CLASS.accountChange,
       OCSF_API_ACTIVITY.delete,
       'success',
@@ -1547,7 +1548,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   ): void {
     this.#bindStream(service);
     const deniedEvent = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.token.denied',
+      INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.tokenDenied,
       OCSF_CLASS.accountChange,
       OCSF_API_ACTIVITY.create,
       'denied',

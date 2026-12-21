@@ -1,11 +1,11 @@
 import {
-  type INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE,
   internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
-  type InternalReadProxyAuditEventType,
   type InternalReadProxyKnownService,
+  type InternalReadProxyQueryAuditEventType,
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
 import {
@@ -45,14 +45,9 @@ export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
   return (acc & 3) as 0 | 1 | 2 | 3;
 }
 
-type QueryAuditEventType = Extract<
-  InternalReadProxyAuditEventType,
-  `${typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.${string}`
->;
-
 export function buildQueryAuditEvent(
   config: ProxyConfig,
-  type: QueryAuditEventType,
+  type: InternalReadProxyQueryAuditEventType,
   outcome: 'success' | 'failure' | 'denied',
   actor: AuditEvent['data']['actor'],
   attributes: AuditEvent['data']['attributes']
@@ -149,11 +144,17 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
       }
       const { reason, target } = refusal;
       const { auditOk } = await auditAndRelease(
-        buildQueryAuditEvent(config, 'ai.kilo.internal_read_proxy.query.denied', 'denied', actor, {
-          ...attributes,
-          reason,
-          ...(target === undefined ? {} : { target }),
-        })
+        buildQueryAuditEvent(
+          config,
+          INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.queryDenied,
+          'denied',
+          actor,
+          {
+            ...attributes,
+            reason,
+            ...(target === undefined ? {} : { target }),
+          }
+        )
       );
       if (!auditOk) {
         return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
@@ -164,11 +165,17 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     const requestAttributes = { ...attributes, ...dispatch.requestAttributes };
     if (lease.admittedRecorded !== true) {
       await auditAndRelease(
-        buildQueryAuditEvent(config, 'ai.kilo.internal_read_proxy.query.failed', 'failure', actor, {
-          ...requestAttributes,
-          resultStatus: 'unavailable',
-          bytesOut: 0,
-        })
+        buildQueryAuditEvent(
+          config,
+          INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.queryFailed,
+          'failure',
+          actor,
+          {
+            ...requestAttributes,
+            resultStatus: 'unavailable',
+            bytesOut: 0,
+          }
+        )
       );
       return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
     }
@@ -179,8 +186,8 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
       buildQueryAuditEvent(
         config,
         output.status === 'ok'
-          ? 'ai.kilo.internal_read_proxy.query.executed'
-          : 'ai.kilo.internal_read_proxy.query.failed',
+          ? INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.queryExecuted
+          : INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE.queryFailed,
         output.status === 'ok' ? 'success' : 'failure',
         actor,
         {

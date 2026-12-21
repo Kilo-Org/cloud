@@ -84,7 +84,13 @@ import {
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+import {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
+  verifyCallbackToken,
+} from '@kilocode/worker-utils/callback-token';
 import { readCallbackDeliveryAttempt } from '@kilocode/worker-utils/callback-delivery-attempt';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -1470,7 +1476,7 @@ export async function POST(
       'code_review_status',
       'code_review_status',
       async () => {
-        const callbackToken = req.headers.get('X-Callback-Token');
+        const callbackToken = req.headers.get(CALLBACK_TOKEN_HEADER);
         const secret = callbackToken
           ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
           : '';
@@ -1479,7 +1485,7 @@ export async function POST(
           (await verifyCallbackToken({
             token: callbackToken,
             secret,
-            scope: 'code-review-status-callback',
+            scope: CODE_REVIEW_STATUS_CALLBACK_SCOPE,
             resourceParts: [reviewId, callbackAttemptId],
             observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
           }));
@@ -1488,7 +1494,7 @@ export async function POST(
     );
     if (admission instanceof NextResponse) return admission;
     if (admission.credential === 'sts') {
-      const token = req.headers.get('X-Code-Review-Attempt-Proof');
+      const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
       if (
         !token ||
         !z.uuid().safeParse(reviewId).success ||
@@ -1504,7 +1510,7 @@ export async function POST(
         !(await verifyCallbackToken({
           token,
           secret,
-          scope: 'code-review-attempt-proof',
+          scope: CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
           resourceParts: [reviewId, callbackAttemptId],
         })) ||
         !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId))

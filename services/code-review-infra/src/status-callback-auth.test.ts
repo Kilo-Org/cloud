@@ -5,7 +5,7 @@ import {
   STATUS_CALLBACK_SCOPE,
   StatusCallbackCredentialError,
   statusCallbackCredential,
-} from '../../src/status-callback-auth';
+} from './status-callback-auth';
 
 const SECRET = 'synthetic-callback-secret';
 const TOKEN = 'synthetic.status.token';

@@ -101,8 +101,73 @@ const sessionIdField = z.uuid();
 
 const cloudAgentSessionIdField = z.string().min(1).max(255);
 
+// Portable flag-free patterns shared verbatim by Zod and the generated MCP JSON Schema:
+// valid Gregorian UTC ISO 8601 datetime excluding year 0000 (which PostgreSQL rejects on
+// timestamptz cast), paired with the same RFC 9562 / nil / max UUID grammar as `z.uuid()`.
+const NON_ZERO_YEAR_SOURCE = '(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])';
+const NON_ZERO_LEAP_YEAR_SOURCE =
+  '(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)';
+const UTC_ISO_DATETIME_SOURCE = `(?:${NON_ZERO_LEAP_YEAR_SOURCE}-02-29|${NON_ZERO_YEAR_SOURCE}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z`;
+const UUID_SOURCE =
+  '(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)';
+
+const LEGACY_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}$`);
+const COMPOSITE_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}\\|${UUID_SOURCE}$`);
+
+type ParsedListCursor =
+  | { kind: 'timestamp'; timestamp: string }
+  | { kind: 'composite'; timestamp: string; sessionId: string };
+
+function parseListCursor(cursor: string): ParsedListCursor | null {
+  if (LEGACY_LIST_CURSOR_PATTERN.test(cursor)) {
+    return { kind: 'timestamp', timestamp: cursor };
+  }
+  if (!COMPOSITE_LIST_CURSOR_PATTERN.test(cursor)) {
+    return null;
+  }
+  const separator = cursor.indexOf('|');
+  return {
+    kind: 'composite',
+    timestamp: cursor.slice(0, separator),
+    sessionId: cursor.slice(separator + 1),
+  };
+}
+
+/**
+ * Normalize a PostgreSQL timestamptz string to UTC ISO 8601 without losing
+ * sub-millisecond microseconds (`Date#toISOString` truncates to milliseconds).
+ */
+export function formatPgTimestampToUtcIso(pgTimestamp: string): string {
+  const match =
+    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(
+      pgTimestamp.trim()
+    );
+  if (!match) {
+    return new Date(pgTimestamp).toISOString();
+  }
+  const [, datePart, timePart, fractionalPart, rawOffset] = match;
+  let offset = rawOffset;
+  if (/^[+-]\d{2}$/.test(offset)) {
+    offset = `${offset}:00`;
+  } else if (/^[+-]\d{4}$/.test(offset)) {
+    offset = `${offset.slice(0, 3)}:${offset.slice(3)}`;
+  }
+  const wholeSecondUtc = new Date(`${datePart}T${timePart}${offset}`).toISOString().slice(0, 19);
+  const trimmedFraction = fractionalPart ? fractionalPart.slice(0, 6).replace(/0+$/, '') : '';
+  return trimmedFraction ? `${wholeSecondUtc}.${trimmedFraction}Z` : `${wholeSecondUtc}Z`;
+}
+
+function encodeListCursor(pgTimestamp: string, sessionId: string): string {
+  return `${formatPgTimestampToUtcIso(pgTimestamp)}|${sessionId}`;
+}
+
+const ListSessionsCursorSchema = z.union([
+  z.string().regex(LEGACY_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+  z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+]);
+
 const ListSessionsInputSchema = z.object({
-  cursor: z.iso.datetime().optional(),
+  cursor: ListSessionsCursorSchema.optional(),
   limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
   createdOnPlatform: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
   orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
@@ -499,31 +564,41 @@ export const cliSessionsRouter = createTRPCRouter({
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
 
     if (cursor) {
-      whereConditions.push(lt(orderColumn, cursor));
+      const parsedCursor = parseListCursor(cursor);
+      if (!parsedCursor) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid pagination cursor' });
+      }
+      if (parsedCursor.kind === 'composite') {
+        whereConditions.push(
+          sql`(${orderColumn}, ${cliSessions.session_id}) < (${parsedCursor.timestamp}::timestamptz, ${parsedCursor.sessionId}::uuid)`
+        );
+      } else {
+        whereConditions.push(lt(orderColumn, parsedCursor.timestamp));
+      }
     }
 
     const results = await db
       .select(commonSessionFields)
       .from(cliSessions)
       .where(and(...whereConditions))
-      .orderBy(desc(orderColumn))
+      .orderBy(desc(orderColumn), desc(cliSessions.session_id))
       .limit(limit + 1);
 
     const hasMore = results.length > limit;
     const resultSessions = hasMore ? results.slice(0, limit) : results;
+    const lastSession = resultSessions.at(-1);
 
     const nextCursor =
-      resultSessions.length > 0
-        ? new Date(
-            orderBy === 'updated_at'
-              ? resultSessions[resultSessions.length - 1].updated_at
-              : resultSessions[resultSessions.length - 1].created_at
-          ).toISOString()
+      hasMore && lastSession
+        ? encodeListCursor(
+            orderBy === 'updated_at' ? lastSession.updated_at : lastSession.created_at,
+            lastSession.session_id
+          )
         : null;
 
     return {
       cliSessions: resultSessions,
-      nextCursor: hasMore ? nextCursor : null,
+      nextCursor,
     };
   }),
 

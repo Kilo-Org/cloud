@@ -16,7 +16,12 @@ import {
 import { copyBlobs, deleteBlobs, generateSignedUrls } from '@/lib/r2/cli-sessions';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
-import { sanitizeGitUrl, isValidGitUrl, sanitizeForPostgres } from './cli-sessions-router';
+import {
+  formatPgTimestampToUtcIso,
+  isValidGitUrl,
+  sanitizeForPostgres,
+  sanitizeGitUrl,
+} from './cli-sessions-router';
 
 const signedSessionBlobUrls = {
   api_conversation_history_blob_url: 'https://signed-url.example.com/api_conversation_history',
@@ -234,6 +239,148 @@ describe('cli-sessions-router', () => {
       });
       expect(secondPage.cliSessions).toHaveLength(1);
       expect(secondPage.nextCursor).toBeNull();
+
+      const seenIds = [...firstPage.cliSessions, ...secondPage.cliSessions].map(s => s.session_id);
+      expect(new Set(seenIds).size).toBe(3);
+    });
+
+    it('should paginate without skipping rows that share an identical timestamp or millisecond', async () => {
+      const tiedUser = await insertTestUser({
+        google_user_email: 'cli-sessions-tied-cursor@example.com',
+        google_user_name: 'CLI Sessions Tied Cursor User',
+        is_admin: false,
+      });
+      const caller = await createCallerForUser(tiedUser.id);
+
+      const tiedExact = '2026-06-01T12:00:00.123456Z';
+      const subMsEarlier = '2026-06-01T12:00:00.123100Z';
+      try {
+        const inserted = await db
+          .insert(cliSessions)
+          .values([
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Tied A',
+              created_on_platform: 'cli',
+              created_at: tiedExact,
+              updated_at: tiedExact,
+            },
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Tied B',
+              created_on_platform: 'cli',
+              created_at: tiedExact,
+              updated_at: tiedExact,
+            },
+            {
+              kilo_user_id: tiedUser.id,
+              title: 'Same-ms Earlier',
+              created_on_platform: 'cli',
+              created_at: subMsEarlier,
+              updated_at: subMsEarlier,
+            },
+          ])
+          .returning({ session_id: cliSessions.session_id });
+
+        const collected: string[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 4; page += 1) {
+          const response = await caller.cliSessions.list({ limit: 1, cursor });
+          collected.push(...response.cliSessions.map(s => s.session_id));
+          if (!response.nextCursor) break;
+          cursor = response.nextCursor;
+        }
+
+        expect(collected).toHaveLength(3);
+        expect(new Set(collected)).toEqual(new Set(inserted.map(row => row.session_id)));
+
+        // Uppercase UUIDs in composite cursors are accepted identically across tRPC and MCP.
+        const firstComposite = await caller.cliSessions.list({ limit: 1 });
+        expect(firstComposite.nextCursor).not.toBeNull();
+        const [firstTs, firstId] = firstComposite.nextCursor!.split('|');
+        const upperCursorPage = await caller.cliSessions.list({
+          cursor: `${firstTs}|${firstId.toUpperCase()}`,
+          limit: 2,
+        });
+        expect(upperCursorPage.cliSessions).toHaveLength(2);
+
+        // Legacy ISO datetime cursors remain accepted for backwards compatibility.
+        const legacyPage = await caller.cliSessions.list({
+          cursor: tiedExact,
+          limit: 10,
+        });
+        expect(legacyPage.cliSessions.map(s => s.title)).toEqual(['Same-ms Earlier']);
+      } finally {
+        await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, tiedUser.id));
+      }
+    });
+
+    it('should paginate by created_at independently of updated_at', async () => {
+      const createdOrderUser = await insertTestUser({
+        google_user_email: 'cli-sessions-created-order@example.com',
+        google_user_name: 'CLI Sessions Created Order User',
+        is_admin: false,
+      });
+      const caller = await createCallerForUser(createdOrderUser.id);
+
+      try {
+        await db.insert(cliSessions).values([
+          {
+            kilo_user_id: createdOrderUser.id,
+            title: 'Created Earlier Updated Later',
+            created_on_platform: 'cli',
+            created_at: '2026-06-01T10:00:00.123456Z',
+            updated_at: '2026-06-01T12:00:00.000000Z',
+          },
+          {
+            kilo_user_id: createdOrderUser.id,
+            title: 'Created Later Updated Earlier',
+            created_on_platform: 'cli',
+            created_at: '2026-06-01T11:00:00.123456Z',
+            updated_at: '2026-06-01T09:00:00.000000Z',
+          },
+        ]);
+
+        const page1 = await caller.cliSessions.list({ orderBy: 'created_at', limit: 1 });
+        expect(page1.cliSessions.map(s => s.title)).toEqual(['Created Later Updated Earlier']);
+        expect(page1.nextCursor).not.toBeNull();
+
+        const page2 = await caller.cliSessions.list({
+          orderBy: 'created_at',
+          cursor: page1.nextCursor!,
+          limit: 1,
+        });
+        expect(page2.cliSessions.map(s => s.title)).toEqual(['Created Earlier Updated Later']);
+        expect(page2.nextCursor).toBeNull();
+      } finally {
+        await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, createdOrderUser.id));
+      }
+    });
+
+    it('should normalize non-UTC PostgreSQL timestamps without losing microseconds', () => {
+      expect(formatPgTimestampToUtcIso('2026-06-01 14:00:00.123456+02')).toBe(
+        '2026-06-01T12:00:00.123456Z'
+      );
+      expect(formatPgTimestampToUtcIso('2026-06-01 06:30:00.000450-05:30')).toBe(
+        '2026-06-01T12:00:00.00045Z'
+      );
+      expect(formatPgTimestampToUtcIso('2026-06-01 12:00:00+00')).toBe('2026-06-01T12:00:00Z');
+    });
+
+    it('should reject malformed and year-zero pagination cursors with BAD_REQUEST', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+
+      for (const badCursor of [
+        '0000-01-01T00:00:00Z',
+        '0000-01-01T00:00:00Z|00000000-0000-4000-8000-000000000001',
+        '2026-02-31T00:00:00Z|00000000-0000-4000-8000-000000000001',
+        '2026-06-01T12:00:00Z|not-a-uuid',
+        '2026-06-01T12:00:00Z|00000000-0000-9000-8000-000000000001',
+      ]) {
+        await expect(caller.cliSessions.list({ cursor: badCursor })).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+        });
+      }
     });
 
     it('should respect custom limit', async () => {

@@ -41,7 +41,16 @@ export async function expectNonExchangeableCloudAgentToken(
       authorizationPepper: user.api_token_pepper,
     },
   });
-  expect(claims.exp - claims.iat).toBe(3600);
+  if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
+    throw new Error('Expected numeric issued-at and expiration claims');
+  }
+  // Delegated tokens clamp their expiry to the caller authority token's remaining
+  // lifetime, so crossing a wall-clock second boundary during a test legitimately
+  // shortens `exp - iat` by the elapsed seconds while never exceeding one hour.
+  const oneHourSeconds = 3600;
+  const lifetimeSeconds = claims.exp - claims.iat;
+  expect(lifetimeSeconds).toBeLessThanOrEqual(oneHourSeconds);
+  expect(lifetimeSeconds).toBeGreaterThanOrEqual(oneHourSeconds - 60);
   expect(isKiloCredentialExchangeEligible(context, { legacy: 'five-year-api' })).toBe(false);
 
   await expect(

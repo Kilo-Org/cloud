@@ -24,11 +24,14 @@ export type AttentionSignal =
       message: string;
     };
 
-const NEEDS_INPUT_STATUSES = new Set(['question', 'permission']);
-
 /** Statuses that mean the session is waiting for the user to answer a question or approve a permission. */
+export const NEEDS_INPUT_STATUSES = ['question', 'permission'] as const;
+
+const NEEDS_INPUT_STATUS_SET = new Set<string>(NEEDS_INPUT_STATUSES);
+
+/** True when the status means the session is waiting for the user to answer a question or approve a permission. */
 export function isNeedsInputStatus(status: string | null | undefined): boolean {
-  return status !== null && status !== undefined && NEEDS_INPUT_STATUSES.has(status);
+  return status !== null && status !== undefined && NEEDS_INPUT_STATUS_SET.has(status);
 }
 
 /**

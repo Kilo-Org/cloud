@@ -7,6 +7,7 @@ import {
   extractTextFromPartItemData,
   isCompletedStatus,
   isNeedsInputStatus,
+  NEEDS_INPUT_STATUSES,
 } from './session-ingest-attention';
 
 function completedAssistantMessageJson(data: Record<string, unknown>): string {
@@ -128,6 +129,15 @@ describe('isCompletedStatus', () => {
 });
 
 describe('isNeedsInputStatus', () => {
+  it('derives the predicate from the canonical needs-input status list', () => {
+    expect(NEEDS_INPUT_STATUSES).toEqual(['question', 'permission']);
+    for (const status of ['question', 'permission', 'idle', 'busy', 'retry']) {
+      expect(isNeedsInputStatus(status)).toBe(
+        (NEEDS_INPUT_STATUSES as readonly string[]).includes(status)
+      );
+    }
+  });
+
   it('returns true for question and permission', () => {
     expect(isNeedsInputStatus('question')).toBe(true);
     expect(isNeedsInputStatus('permission')).toBe(true);

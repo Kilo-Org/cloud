@@ -9,7 +9,7 @@ import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { isNeedsInputStatus } from '../dos/session-ingest-attention';
+import { isNeedsInputStatus, NEEDS_INPUT_STATUSES } from '../dos/session-ingest-attention';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
@@ -844,7 +844,7 @@ export async function resetAttentionStatusOnCliDisconnect(
           eq(cli_sessions_v2.kilo_user_id, kiloUserId),
           // Re-check in WHERE so a concurrent non-eligible write wins.
           or(
-            inArray(cli_sessions_v2.status, ['question', 'permission']),
+            inArray(cli_sessions_v2.status, [...NEEDS_INPUT_STATUSES]),
             and(
               eq(cli_sessions_v2.status, 'busy'),
               isNotNull(cli_sessions_v2.status_updated_at),

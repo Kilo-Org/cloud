@@ -48,10 +48,29 @@ import {
   GITHUB_IP_ALLOW_LIST,
   GitHubUserAccessTokenOpSchema,
   GitHubUserAccessTokenResponseSchema,
+  getTokenForIntegrationParamsSchema as GetTokenForIntegrationParamsSchema,
+  type GetTokenForIntegrationParams,
+  type GetTokenForIntegrationResult,
+  type GetTokenForRepoFailure,
+  type GetTokenForRepoParams,
+  type GetTokenForRepoResult,
+  type GetTokenForRepoSuccess,
+  type GetTokenForRepositoryIdParams,
+  type GitTokenReadService,
   type GitHubBrokerRejectionProvenance,
-  type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
+
+export type {
+  GetTokenForIntegrationParams,
+  GetTokenForIntegrationResult,
+  GetTokenForRepoFailure,
+  GetTokenForRepoParams,
+  GetTokenForRepoResult,
+  GetTokenForRepoSuccess,
+  GetTokenForRepositoryIdParams,
+  GitTokenReadService,
+};
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   GIT_TOKEN_REQUEST_MAX_BYTES,
@@ -172,44 +191,6 @@ import {
   BITBUCKET_API_ORIGIN,
   BITBUCKET_GIT_ORIGIN,
 } from '@kilocode/worker-utils/scm-capability-contract';
-
-export type GetTokenForRepoParams = {
-  githubRepo: string;
-  userId: string;
-  orgId?: string;
-  expectedIntegrationId?: string;
-};
-
-export type GetTokenForRepositoryIdParams = {
-  repositoryId: number;
-  userId: string;
-  orgId?: string;
-  expectedIntegrationId: string;
-};
-
-export type GetTokenForRepoSuccess = {
-  success: true;
-  token: string;
-  installationId: string;
-  accountLogin: string;
-  appType: GitHubAppType;
-};
-
-export type GetTokenForRepoFailure = {
-  success: false;
-  reason: GitHubRepositoryAuthorizationFailureReason;
-  rejectionProvenance?: GitHubBrokerRejectionProvenance;
-};
-
-export type GetTokenForRepoResult = GetTokenForRepoSuccess | GetTokenForRepoFailure;
-
-const GetTokenForIntegrationParamsSchema = z.object({
-  integrationId: z.string().uuid(),
-  userId: z.string().min(1),
-  orgId: z.string().uuid().optional(),
-});
-
-export type GetTokenForIntegrationParams = z.infer<typeof GetTokenForIntegrationParamsSchema>;
 
 export type {
   GetGitLabTokenParams,
@@ -801,7 +782,10 @@ const RPC_ROUTES: Record<GitTokenRpcRoute, InternalRpcRouteContract> = {
 };
 const gitTokenRpcPropsSchema = z.object({ caller: z.string().min(1) });
 
-export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
+export class GitTokenRPCEntrypoint
+  extends WorkerEntrypoint<CloudflareEnv>
+  implements GitTokenReadService
+{
   private githubService: GitHubTokenService;
   private installationLookupService: InstallationLookupService;
   private hostedWorkspaceGitHubRepositories: HostedWorkspaceGitHubRepositories;
@@ -2034,7 +2018,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   async getTokenForIntegration(
     params: GetTokenForIntegrationParams,
     auth?: unknown
-  ): Promise<{ success: true; token: string } | { success: false; reason: 'unavailable' }> {
+  ): Promise<GetTokenForIntegrationResult> {
     if ((await this.#admitRpc(auth, 'getTokenForIntegration')) !== 'admitted') {
       return { success: false, reason: 'unavailable' };
     }

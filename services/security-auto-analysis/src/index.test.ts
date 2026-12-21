@@ -83,7 +83,7 @@ const ATTEMPT_TOKEN = 'attempt-token-123';
 
 function callbackRequest(headers: Record<string, string> = {}): Request {
   return new Request(
-    `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
+    `https://example.test/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
@@ -121,7 +121,7 @@ async function remediationCallbackTokenFor(
 }
 
 function manualRemediationRequest(headers: Record<string, string>): Request {
-  return new Request('https://security-auto-analysis/internal/remediation/start', {
+  return new Request('https://example.test/internal/remediation/start', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -369,12 +369,9 @@ describe('security analysis callback ingress', () => {
   it('rejects production callbacks without an attempt token before reading the callback secret', async () => {
     const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
-      new Request(
-        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
-        {
-          method: 'POST',
-        }
-      ),
+      new Request(`https://example.test/internal/security-analysis-callback/${FINDING_ID}`, {
+        method: 'POST',
+      }),
       {
         CALLBACK_TOKEN_SECRET: { get },
         ENVIRONMENT: 'production',
@@ -388,7 +385,7 @@ describe('security analysis callback ingress', () => {
     const response = await worker.fetch(callbackRequest(), {
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
-    } as CloudflareEnv);
+    } as unknown as CloudflareEnv);
 
     expect(response.status).toBe(401);
   });
@@ -398,7 +395,7 @@ describe('security analysis callback ingress', () => {
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    } as unknown as CloudflareEnv);
 
     expect(response.status).toBe(401);
   });
@@ -409,7 +406,7 @@ describe('security analysis callback ingress', () => {
       {
         ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
-      } as CloudflareEnv
+      } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(401);
@@ -418,10 +415,9 @@ describe('security analysis callback ingress', () => {
   it('rejects callbacks without an attempt token before reading the callback secret', async () => {
     const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
-      new Request(
-        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
-        { method: 'POST' }
-      ),
+      new Request(`https://example.test/internal/security-analysis-callback/${FINDING_ID}`, {
+        method: 'POST',
+      }),
       {
         ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get },
@@ -439,7 +435,7 @@ describe('security analysis callback ingress', () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const response = await worker.fetch(
       new Request(
-        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
+        `https://example.test/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
         {
           method: 'POST',
           headers: {
@@ -454,7 +450,7 @@ describe('security analysis callback ingress', () => {
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         CALLBACK_QUEUE: {
           sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
-            queued.push(batch);
+            queued.push([...batch]);
           },
         },
       } as unknown as CloudflareEnv
@@ -475,11 +471,11 @@ describe('security analysis callback ingress', () => {
         ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         CALLBACK_QUEUE: {
-          sendBatch: async batch => {
-            queued.push(batch);
+          sendBatch: async (batch: Iterable<MessageSendRequest<unknown>>) => {
+            queued.push([...batch]);
           },
         },
-      } as CloudflareEnv
+      } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(202);
@@ -494,7 +490,7 @@ describe('security analysis callback ingress', () => {
   it('accepts authenticated failed callbacks for durable Worker terminalization', async () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const request = new Request(
-      `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
+      `https://example.test/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
       {
         method: 'POST',
         headers: {
@@ -514,11 +510,11 @@ describe('security analysis callback ingress', () => {
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       CALLBACK_QUEUE: {
-        sendBatch: async batch => {
-          queued.push(batch);
+        sendBatch: async (batch: Iterable<MessageSendRequest<unknown>>) => {
+          queued.push([...batch]);
         },
       },
-    } as CloudflareEnv);
+    } as unknown as CloudflareEnv);
 
     expect(response.status).toBe(202);
     expect(queued[0]?.[0]?.body).toMatchObject({
@@ -530,10 +526,10 @@ describe('security analysis callback ingress', () => {
 
   it('rejects manual analysis commands while Worker command routing is paused', async () => {
     const response = await worker.fetch(
-      new Request('https://security-auto-analysis/internal/manual-analysis-start', {
+      new Request('https://example.test/internal/manual-analysis-start', {
         method: 'POST',
       }),
-      { MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: 'false' } as CloudflareEnv
+      { MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: 'false' } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(503);
@@ -542,7 +538,7 @@ describe('security analysis callback ingress', () => {
   it('compensates the accepted command when manual analysis queue admission fails', async () => {
     await expect(
       worker.fetch(
-        new Request('https://security-auto-analysis/internal/manual-analysis-start', {
+        new Request('https://example.test/internal/manual-analysis-start', {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -576,7 +572,7 @@ describe('security analysis callback ingress', () => {
   it('accepts manual analysis commands by enqueuing Worker-owned orchestration', async () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const response = await worker.fetch(
-      new Request('https://security-auto-analysis/internal/manual-analysis-start', {
+      new Request('https://example.test/internal/manual-analysis-start', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -595,11 +591,11 @@ describe('security analysis callback ingress', () => {
         ...CONTROL_ENV,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         MANUAL_ANALYSIS_QUEUE: {
-          sendBatch: async batch => {
-            queued.push(batch);
+          sendBatch: async (batch: Iterable<MessageSendRequest<unknown>>) => {
+            queued.push([...batch]);
           },
         },
-      } as CloudflareEnv
+      } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(202);
@@ -620,7 +616,7 @@ describe('security analysis callback ingress', () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const commandId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
     const response = await worker.fetch(
-      new Request('https://security-auto-analysis/internal/apply-auto-remediation', {
+      new Request('https://example.test/internal/apply-auto-remediation', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -636,11 +632,11 @@ describe('security analysis callback ingress', () => {
       {
         ...CONTROL_ENV,
         REMEDIATION_COMMAND_QUEUE: {
-          sendBatch: async batch => {
-            queued.push(batch);
+          sendBatch: async (batch: Iterable<MessageSendRequest<unknown>>) => {
+            queued.push([...batch]);
           },
         },
-      } as CloudflareEnv
+      } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(202);
@@ -658,7 +654,7 @@ describe('security analysis callback ingress', () => {
   it('rejects remediation callbacks without an attempt token', async () => {
     const response = await worker.fetch(
       new Request(
-        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}`,
+        `https://example.test/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}`,
         { method: 'POST' }
       ),
       {
@@ -677,7 +673,7 @@ describe('security analysis callback ingress', () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const response = await worker.fetch(
       new Request(
-        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
+        `https://example.test/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
         {
           method: 'POST',
           headers: {
@@ -692,7 +688,7 @@ describe('security analysis callback ingress', () => {
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         REMEDIATION_CALLBACK_QUEUE: {
           sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
-            queued.push(batch);
+            queued.push([...batch]);
           },
         },
       } as unknown as CloudflareEnv
@@ -709,7 +705,7 @@ describe('security analysis callback ingress', () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const response = await worker.fetch(
       new Request(
-        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
+        `https://example.test/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
         {
           method: 'POST',
           headers: {
@@ -730,11 +726,11 @@ describe('security analysis callback ingress', () => {
         ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         REMEDIATION_CALLBACK_QUEUE: {
-          sendBatch: async batch => {
-            queued.push(batch);
+          sendBatch: async (batch: Iterable<MessageSendRequest<unknown>>) => {
+            queued.push([...batch]);
           },
         },
-      } as CloudflareEnv
+      } as unknown as CloudflareEnv
     );
 
     expect(response.status).toBe(202);

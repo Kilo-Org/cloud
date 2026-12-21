@@ -351,7 +351,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
           getTokenForRepositoryId,
         },
       } as unknown as CloudflareEnv,
-      { waitUntil, passThroughOnException: vi.fn() }
+      { waitUntil, passThroughOnException: vi.fn() } as unknown as ExecutionContext
     );
 
     expect(startSecurityAnalysis).toHaveBeenCalledWith(

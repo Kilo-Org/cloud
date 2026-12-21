@@ -4,6 +4,7 @@ import {
   CREDENTIAL_ISSUANCE_TYPE,
   WebCredentialIssuanceLabelsSchema,
   isCredentialIssuanceReceipt,
+  utsCredentialIssuanceLabelsSchema,
   utsCredentialIssuanceReceipt,
   webCredentialIssuanceReceipt,
 } from './credential-issuance';
@@ -240,5 +241,24 @@ describe('UTS credential issuance receipts', () => {
       utsReceipt(utsLabels({ route: 'device_token', flow: 'authorization_code', retry: 'initial' }))
     ).toThrow();
     expect(() => utsReceipt(utsLabels({ kind: 'refresh', change: 'validity_extended' }))).toThrow();
+  });
+
+  it('requires validity_extended for an access refresh-token receipt with retry omitted', () => {
+    const withoutRetry = utsLabels({ flow: 'refresh_token', retry: undefined });
+    expect(withoutRetry).not.toHaveProperty('retry');
+    expect(utsReceipt({ ...withoutRetry, change: 'validity_extended' }).data.activityId).toBe(3);
+    expect(() => utsReceipt({ ...withoutRetry, change: 'created' })).toThrow();
+  });
+
+  it('accepts an explicitly undefined retry and omits it from the built receipt', () => {
+    const labels = {
+      ...utsLabels({ flow: 'refresh_token', change: 'validity_extended', retry: undefined }),
+      retry: undefined,
+    };
+    expect(labels).toHaveProperty('retry', undefined);
+    expect(utsCredentialIssuanceLabelsSchema(isValidUtsScope).safeParse(labels).success).toBe(true);
+    const receipt = utsReceipt(labels);
+    expect(receipt.data.attributes).not.toHaveProperty('retry');
+    expect(isCredentialIssuanceReceipt(receipt, 'uts', isValidUtsScope)).toBe(true);
   });
 });

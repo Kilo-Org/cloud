@@ -280,7 +280,10 @@ export function utsCredentialIssuanceReceipt(input: {
   isValidUtsScope: CredentialIssuanceScopeLookup;
 }): AuditEvent {
   const labels = utsCredentialIssuanceLabelsSchema(input.isValidUtsScope).parse(input.labels);
-  return credentialIssuanceReceiptSchema(input.isValidUtsScope).parse({
+  // Accept an explicitly undefined `retry` as absent, but never carry that undefined value into
+  // the audit event attributes, whose values must be defined.
+  const { retry, ...attributes } = labels;
+  const receipt: AuditEvent = {
     specversion: '1.0',
     id: input.id,
     source: `${CREDENTIAL_ISSUANCE_SOURCE}${input.environment}`,
@@ -292,7 +295,9 @@ export function utsCredentialIssuanceReceipt(input: {
       activityId: labels.change === 'created' ? 1 : 3,
       outcome: 'success',
       actor: { kind: 'system', id: 'uts' },
-      attributes: labels,
+      attributes: retry === undefined ? attributes : { ...attributes, retry },
     },
-  });
+  };
+  credentialIssuanceReceiptSchema(input.isValidUtsScope).parse(receipt);
+  return receipt;
 }

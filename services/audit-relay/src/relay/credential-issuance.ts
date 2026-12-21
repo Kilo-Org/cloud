@@ -2,8 +2,10 @@ import {
   CREDENTIAL_ISSUANCE_SOURCE,
   CREDENTIAL_ISSUANCE_STREAM,
   CREDENTIAL_ISSUANCE_TYPE,
-  isCredentialIssuanceReceipt as isCanonicalCredentialIssuanceReceipt,
+  credentialIssuanceReceiptSchema,
   webCredentialIssuanceReceipt,
+  type CredentialIssuanceProducer,
+  type CredentialIssuanceScopeLookup,
 } from '@kilocode/sts-contracts';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 
@@ -14,10 +16,13 @@ export {
   webCredentialIssuanceReceipt,
 };
 
-export function isCredentialIssuanceReceipt(event: unknown, producer: 'web' | 'uts'): boolean {
-  return isCanonicalCredentialIssuanceReceipt(
-    event,
-    producer,
-    scope => utsScopeEntry(scope) !== null
-  );
+const isValidUtsScope: CredentialIssuanceScopeLookup = scope => utsScopeEntry(scope) !== null;
+const ReceiptSchema = credentialIssuanceReceiptSchema(isValidUtsScope);
+
+export function isCredentialIssuanceReceipt(
+  event: unknown,
+  producer: CredentialIssuanceProducer
+): boolean {
+  const receipt = ReceiptSchema.safeParse(event);
+  return receipt.success && receipt.data.data.attributes.producer === producer;
 }

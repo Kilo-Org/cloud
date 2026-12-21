@@ -85,3 +85,60 @@ it.each([
     });
   }
 );
+
+it('accepts only development UTS receipts in the fixture outbox', async () => {
+  const namespace = env.UTS_LOGIN_ROTATION_DO;
+  const stub = namespace.get(namespace.newUniqueId());
+  await runInDurableObject(stub, (_instance, state) => {
+    const outbox = new CredentialIssuanceFixtureOutbox(state, env);
+    const utsReceipt = {
+      specversion: '1.0',
+      id: '00000000-0000-4000-8000-000000000003',
+      source: 'kilo:credential-issuance:development',
+      type: 'ai.kilo.user_credential.issued',
+      time: '2026-11-30T12:00:00.000Z',
+      datacontenttype: 'application/json',
+      data: {
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
+        attributes: {
+          producer: 'uts',
+          route: 'oauth_token',
+          version: '11111111-0022-4033-8044-555555555555',
+          family: 'uts',
+          flow: 'authorization_code',
+          retry: 'initial',
+          kind: 'refresh',
+          change: 'created',
+        },
+      },
+    } as const;
+    const webReceipt = {
+      ...utsReceipt,
+      id: '00000000-0000-4000-8000-000000000004',
+      data: {
+        ...utsReceipt.data,
+        actor: { kind: 'system', id: 'web' },
+        attributes: {
+          producer: 'web',
+          route: 'nextauth_session',
+          version: 'dpl_0123456789abcdefGHIJKLMNOP',
+          family: 'legacy',
+          kind: 'browser_session',
+          flow: 'sign_in',
+          change: 'created',
+        },
+      },
+    } as const;
+
+    expect(() => outbox.append({ events: [utsReceipt] })).not.toThrow();
+    expect(() =>
+      outbox.append({
+        events: [{ ...utsReceipt, source: 'kilo:credential-issuance:production' }],
+      })
+    ).toThrow();
+    expect(() => outbox.append({ events: [webReceipt] })).toThrow();
+  });
+});

@@ -1,4 +1,5 @@
 import {
+  CREDENTIAL_ISSUANCE_SOURCE,
   credentialIssuanceReceiptSchema,
   utsCredentialIssuanceReceipt,
   type UtsCredentialIssuanceLabels,
@@ -24,7 +25,13 @@ export type IssuanceFixtureEnv = {
 const isDevelopmentScope = (scope: string): boolean => developmentScopes(scope) !== null;
 const CodeRetrySchema = z.enum(['initial', 'code_retry']);
 const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CodeRetrySchema });
-const ReceiptSchema = credentialIssuanceReceiptSchema(isDevelopmentScope);
+const ReceiptSchema = credentialIssuanceReceiptSchema(isDevelopmentScope).refine(
+  receipt =>
+    receipt.source === `${CREDENTIAL_ISSUANCE_SOURCE}development` &&
+    receipt.data.actor.id === 'uts' &&
+    receipt.data.attributes.producer === 'uts',
+  { message: 'a development fixture receipt must be a UTS development receipt' }
+);
 
 type Receipt = z.infer<typeof ReceiptSchema>;
 type ReceiptAttributes = UtsCredentialIssuanceLabels;

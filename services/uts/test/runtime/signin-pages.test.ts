@@ -874,6 +874,11 @@ describe('sign-in page tiles', () => {
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
+      'd="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044'
+    );
+    expect(html).toContain('h-9.2592593v-7.4074074h11.6402116');
+    expect(html).not.toContain('h9.2592593v-7.4074074h11.6402116');
+    expect(html).toContain(
       '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
     );
     expect(html).toContain(

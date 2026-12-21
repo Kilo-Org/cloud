@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SIGNIN_BASE_CSS } from '@kilocode/app-shared/auth';
 
 // Mirrors apps/web/src/app/globals.css and the Cloud UI primitives. Cloud is dark-only;
 // use local font fallbacks so the issuer does not need to allow font requests in its CSP.
@@ -14,81 +15,12 @@ const NOSCRIPT_CSS = `
 `;
 
 const CSS = `
+${SIGNIN_BASE_CSS}
 :root {
-  color-scheme: dark;
-  --background: #151515;
-  --foreground: #fafafa;
-  --card: #202020;
-  --muted-foreground: #a3a3a3;
-  --secondary: #333333;
-  --accent: #3a3a3a;
-  --border: #ffffff1a;
-  /* Standalone fields need a 3:1 boundary against the card even without focus. */
-  --input: #ffffff66;
-  --input-background: #ffffff0a;
-  --primary: #ffdd00;
-  --primary-foreground: #1f1f1f;
-  --primary-hover: #edcd00;
-  --link: #60a5fa;
-  --link-hover: #93c5fd;
-  --warning: #fdd94a;
-  --warning-surface: #f0a9001a;
-  --warning-border: #f0a90033;
-  --destructive: #ef4444;
-  --error: #fca5a5;
-  --error-surface: #ef44441a;
-  --error-border: #ef444433;
-  --radius-md: 8px;
-  --radius-xl: 14px;
-  --control-height: 2.25rem;
-  --control-size-touch: 2.75rem;
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-  line-height: 1.5;
-  background: var(--background);
-  color: var(--foreground);
 }
 
-*, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-
-body {
-  display: grid;
-  place-items: center;
-  min-block-size: 100vh;
-  min-block-size: 100svh;
-  margin: 0;
-  padding: 2rem 1rem;
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-  background: var(--background);
-}
-
-.auth-shell { inline-size: min(100%, 28rem); min-inline-size: 0; }
-.brand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
-  margin-block-end: 1.5rem;
-  font: 700 1.5rem/1 'JetBrains Mono', ui-monospace, monospace;
-}
-
-.card {
-  padding: 1.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  background: var(--card);
-}
-
-:is(h1, p, ul, dl, dd) { margin: 0; }
-h1 { font-size: 1.5rem; font-weight: 600; line-height: 1.2; letter-spacing: -0.015em; }
-p, dt { color: var(--muted-foreground); }
-strong { color: var(--foreground); font-weight: 600; }
-.card > :not(:first-child, [hidden], #status:empty), noscript p { margin-block-start: 1rem; }
-.card noscript { margin: 0; }
-
-.stack, .card form, .providers, .app-list > li {
+.stack, .providers, .app-list > li {
   display: grid;
   gap: 0.75rem;
 }
@@ -239,40 +171,12 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
   .code-slots .code-dash { display: none; }
 }
 
-button, .button {
-  position: relative;
-  overflow: visible;
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: 0.5rem;
-  min-block-size: var(--control-height);
-  padding: 0.5rem 0.875rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font: 500 0.75rem/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
-  text-align: center;
-  text-decoration: none;
-  cursor: pointer;
-}
-:is(button, .button):hover:not(:disabled) { background: var(--primary-hover); color: var(--primary-foreground); }
-button:disabled { opacity: 0.5; cursor: not-allowed; }
-/* A disabled primary is no longer the primary action: a secondary fill and a muted label,
-   rather than the brand fill at half opacity. Outline and link controls keep the dimmed
-   treatment, so a disabled Deny still reads as the outline button it was. */
-button:disabled:not(.button-outline, .account button, .app-list button) {
-  opacity: 1;
-  background: var(--secondary);
-  color: var(--muted-foreground);
-}
-.button-outline, .app-list button {
+.app-list button {
   border-color: var(--border);
   background: transparent;
   color: var(--foreground);
 }
-:is(.button-outline, .app-list button):hover:not(:disabled) { background: var(--accent); color: var(--foreground); }
+.app-list button:hover:not(:disabled) { background: var(--accent); color: var(--foreground); }
 
 .account button {
   justify-self: start;
@@ -285,32 +189,14 @@ button:disabled:not(.button-outline, .account button, .app-list button) {
   text-underline-offset: 0.2em;
 }
 .account button:hover:not(:disabled) { background: transparent; color: var(--link-hover); }
-a { color: var(--link); text-underline-offset: 0.2em; }
-a:hover { color: var(--link-hover); }
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-inline-size: var(--control-size-touch);
-  min-block-size: var(--control-size-touch);
-}
-:is(a, button, input, select, summary):focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
 
-.notice, #status:not(:empty), .account {
+#status:not(:empty), .account {
   padding: 0.75rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--secondary);
   color: var(--foreground);
 }
-.notice-warning { border-color: var(--warning-border); background: var(--warning-surface); color: var(--warning); }
-.notice-error { border-color: var(--error-border); background: var(--error-surface); color: var(--error); }
-/* A notice's own paragraphs keep the notice's color on the dark card; its <strong> keeps the
-   foreground emphasis. The card's spacing rule skips [hidden], so a hidden notice adds none. */
-.notice > p { color: inherit; }
 .account { padding-block-end: 0; }
 
 .details {
@@ -323,7 +209,6 @@ a:hover { color: var(--link-hover); }
 }
 .details ul { padding-inline-start: 1rem; }
 .card > ul:not(.providers, .app-list) { padding-inline-start: 1.25rem; }
-.actions { display: flex; gap: 0.5rem; }
 .actions > button { flex: 1 1 0; min-inline-size: 0; }
 .consent-option {
   display: flex;
@@ -351,7 +236,6 @@ a:hover { color: var(--link-hover); }
 .app-list button { justify-self: start; }
 
 @media (max-width: 30rem) {
-  .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }
 }
 /* Mouse screens get 40px sign-in tiles; any touch pointer keeps the 44px touch target. */

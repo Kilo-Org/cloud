@@ -3961,6 +3961,7 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       ),
       {
         ...oauthDeps(fakeGrants().access),
+        attestation: { kind: 'refused' as const, problems: [] },
         clients: async id =>
           id === dcrId
             ? { kind: 'client', client: record }

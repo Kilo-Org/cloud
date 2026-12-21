@@ -6,6 +6,7 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, SelectedFields } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
+  activeOrganizationMembershipMemberCondition,
   inheritedParentMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationsTable,
@@ -97,7 +98,8 @@ export async function selectCallerRoleRows(
     .where(
       and(
         eq(organization_memberships.kilo_user_id, kiloUserId),
-        organizationFilter(organization_memberships.organization_id)
+        organizationFilter(organization_memberships.organization_id),
+        activeOrganizationMembershipMemberCondition(organization_memberships.kilo_user_id)
       )
     );
   const inherited = fromDb

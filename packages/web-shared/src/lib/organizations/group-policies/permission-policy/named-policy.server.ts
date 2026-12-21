@@ -24,6 +24,7 @@ import {
   readOrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { activeOrganizationMembershipMemberCondition } from '@kilocode/worker-utils/organization-membership';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -106,7 +107,8 @@ async function getMembership(tx: DrizzleTransaction, organizationId: string, use
       and(
         eq(organization_memberships.organization_id, organizationId),
         eq(organization_memberships.kilo_user_id, userId),
-        isNull(organizations.deleted_at)
+        isNull(organizations.deleted_at),
+        activeOrganizationMembershipMemberCondition(organization_memberships.kilo_user_id)
       )
     );
   return membership;
@@ -361,7 +363,8 @@ async function readMemberPolicyState(
       and(
         eq(organization_memberships.organization_id, organizationId),
         eq(organization_memberships.kilo_user_id, kiloUserId),
-        isNull(organizations.deleted_at)
+        isNull(organizations.deleted_at),
+        activeOrganizationMembershipMemberCondition(organization_memberships.kilo_user_id)
       )
     );
   if (!state) {
@@ -510,7 +513,8 @@ export async function assertNamedPolicyMembersCompatible(
       and(
         eq(organization_memberships.organization_id, organizationId),
         inArray(organization_memberships.kilo_user_id, uniqueUserIds),
-        isNull(organizations.deleted_at)
+        isNull(organizations.deleted_at),
+        activeOrganizationMembershipMemberCondition(organization_memberships.kilo_user_id)
       )
     );
   if (memberships.length !== uniqueUserIds.length) {

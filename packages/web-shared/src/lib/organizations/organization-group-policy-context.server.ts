@@ -13,6 +13,7 @@ import {
   parseGroupPolicies,
   canonicalSettingsFrom,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
+import { activeOrganizationMembershipMemberCondition } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -72,7 +73,8 @@ export async function getOrganizationGroupPolicyContext(params: {
   const membershipCondition = memberSubject
     ? and(
         eq(organization_memberships.organization_id, params.organizationId),
-        eq(organization_memberships.kilo_user_id, memberSubject.kiloUserId)
+        eq(organization_memberships.kilo_user_id, memberSubject.kiloUserId),
+        activeOrganizationMembershipMemberCondition(organization_memberships.kilo_user_id)
       )
     : sql`false`;
   const groupMembershipCondition = memberSubject

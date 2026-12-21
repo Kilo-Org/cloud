@@ -1,8 +1,14 @@
+import { organizations } from '@kilocode/db/schema';
 import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
+  organizationMembershipJoinCondition,
+  parentOrganizationMembershipsTable,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -43,6 +49,37 @@ describe('findEffectiveOrganizationMemberRole', () => {
     expect(db.select).toHaveBeenCalledOnce();
     expect(db.leftJoin).toHaveBeenCalledTimes(3);
     expect(db.limit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('organization service account membership predicates', () => {
+  it('excludes suspended and soft-deleted service accounts without adding bind parameters', () => {
+    const dialect = new PgDialect();
+    const direct = dialect.sqlToQuery(
+      directOrganizationMembershipCondition({ organizationId: 'org_1', kiloUserId: 'usr_1' })
+    );
+    const join = dialect.sqlToQuery(
+      organizationMembershipJoinCondition({
+        kiloUserId: 'usr_1',
+        organizationIdColumn: organizations.id,
+      })
+    );
+    const inherited = dialect.sqlToQuery(
+      inheritedParentMembershipJoinCondition(
+        parentOrganizationMembershipsTable,
+        organizations,
+        'usr_1'
+      )
+    );
+
+    for (const query of [direct, join, inherited]) {
+      expect(query.sql).toContain('NOT EXISTS');
+      expect(query.sql).toContain('"organization_service_accounts" AS "inactive_service_account"');
+      expect(query.sql).toContain('"inactive_service_account"."kilo_user_id"');
+      expect(query.sql).toContain(`"inactive_service_account"."status" <> 'active'`);
+      expect(query.sql).toContain('"inactive_service_account"."deleted_at" IS NOT NULL');
+    }
+    expect(direct.params).toEqual(['org_1', 'usr_1']);
   });
 });
 

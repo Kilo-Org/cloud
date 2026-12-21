@@ -20,6 +20,7 @@ import {
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
+  type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import {
   logCredentialRefused,
@@ -37,11 +38,43 @@ export type AuthContext = {
   callerKind: 'user';
 };
 
-/** Fixed log labels for the `/v1/*` paths; the request path itself is never logged. */
-const V1_ROUTES: Partial<Record<string, GuardRoute>> = {
-  '/v1/badges': 'badges',
-  '/v1/badges/mark-read': 'badges_mark_read',
+type BadgeRouteDefinition = {
+  methods: readonly string[];
+  path: string;
+  guard: GuardRoute;
+  uts: UtsUserRoute;
 };
+
+/**
+ * The single definition of each public badge route: HTTP methods, path, legacy guard log label,
+ * and UTS contract. Routing, guard labels and UTS matching are all derived from this table.
+ */
+export const badgeRoutes = {
+  badgesRead: {
+    methods: ['GET', 'HEAD'],
+    path: '/v1/badges',
+    guard: 'badges',
+    uts: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+  },
+  badgesWrite: {
+    methods: ['POST'],
+    path: '/v1/badges/mark-read',
+    guard: 'badges_mark_read',
+    uts: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+  },
+} as const satisfies Record<string, BadgeRouteDefinition>;
+
+export type NotificationsUserRoute = keyof typeof badgeRoutes;
+
+const BADGE_ROUTE_ENTRIES = Object.entries(badgeRoutes) as unknown as [
+  NotificationsUserRoute,
+  BadgeRouteDefinition,
+][];
+
+/** Fixed log labels for the `/v1/*` paths; the request path itself is never logged. */
+const V1_ROUTES: Partial<Record<string, GuardRoute>> = Object.fromEntries(
+  BADGE_ROUTE_ENTRIES.map(([, route]) => [route.path, route.guard])
+);
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
@@ -55,19 +88,17 @@ const SIGNER_RETRY_AFTER_SECONDS = 5;
  */
 export const notificationsUserGate = createUtsUserGate({
   audience: NOTIFICATIONS_AUDIENCE,
-  routes: {
-    /** `GET /v1/badges`. */
-    badgesRead: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
-    /** `POST /v1/badges/mark-read`. */
-    badgesWrite: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
-  },
+  routes: Object.fromEntries(BADGE_ROUTE_ENTRIES.map(([id, route]) => [id, route.uts])) as Record<
+    NotificationsUserRoute,
+    UtsUserRoute
+  >,
 });
-export type NotificationsUserRoute = 'badgesRead' | 'badgesWrite';
 
 /** The UTS route of a registered `/v1` method and path; any other request has none. */
 function utsRouteOf(method: string, path: string): NotificationsUserRoute | null {
-  if (path === '/v1/badges' && (method === 'GET' || method === 'HEAD')) return 'badgesRead';
-  if (path === '/v1/badges/mark-read' && method === 'POST') return 'badgesWrite';
+  for (const [id, route] of BADGE_ROUTE_ENTRIES) {
+    if (route.path === path && route.methods.includes(method)) return id;
+  }
   return null;
 }
 

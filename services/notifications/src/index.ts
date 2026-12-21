@@ -52,7 +52,13 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
+import {
+  authMiddleware,
+  badgeRoutes,
+  notificationsUserGate,
+  userBearerEnv,
+  type AuthContext,
+} from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -135,7 +141,7 @@ app.use(
 );
 app.use('/v1/*', authMiddleware);
 
-app.get('/v1/badges', async c => {
+app.on([...badgeRoutes.badgesRead.methods], badgeRoutes.badgesRead.path, async c => {
   const userId = c.get('callerId');
   const stub = getNotificationChannelStub(c.env, userId);
   const buckets = await stub.listNonZeroBuckets(userId);
@@ -143,7 +149,7 @@ app.get('/v1/badges', async c => {
   return c.json(response);
 });
 
-app.post('/v1/badges/mark-read', async c => {
+app.on([...badgeRoutes.badgesWrite.methods], badgeRoutes.badgesWrite.path, async c => {
   const userId = c.get('callerId');
   const body: unknown = await c.req.json().catch(() => null);
   const parsedBody = markBadgeReadInputSchema.safeParse(body);

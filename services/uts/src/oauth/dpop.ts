@@ -1,3 +1,4 @@
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import { UTS_DPOP_ALGORITHMS } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { EmbeddedJWK, calculateJwkThumbprint, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -9,9 +10,6 @@ import { type DpopNonceConfig, dpopNonceIsValid } from './dpop-nonce';
  * endpoint verifies one proof per call, before it reads the grant; the grant statement then
  * records the proof's `jti` under the proof's key, so a proof is accepted once (design 5.7).
  */
-
-/** Design 7 allows 60 seconds of clock skew; a proof is accepted while its `iat` is that close. */
-const DPOP_IAT_WINDOW_SECONDS = 60;
 
 const DPOP_TYPE = 'dpop+jwt';
 /** A proof holds one public key and a few claims; anything larger is refused unread. */
@@ -154,7 +152,7 @@ export async function verifyDpopProof(
   if (targetUrl === null || parseProofHtu(claims.htu) !== targetUrl) {
     return { status: 'invalid', reason: 'htu' };
   }
-  if (Math.abs(claims.iat - nowSeconds) > DPOP_IAT_WINDOW_SECONDS) {
+  if (Math.abs(claims.iat - nowSeconds) > TOKEN_CLOCK_SKEW_SECONDS) {
     return { status: 'invalid', reason: 'iat' };
   }
   if (nonce !== undefined) {

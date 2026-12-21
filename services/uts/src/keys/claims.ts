@@ -9,14 +9,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
-/** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
-/** Legacy default token JWS algorithm; active signers read `publicJwk.alg` directly. */
-export const UTS_TOKEN_ALG = 'EdDSA';
-export const UTS_TOKEN_TYPE = 'at+jwt';
-
-/** OIDC Core 2: an ID token is a plain JWT, signed with the same `EdDSA` keys as access tokens. */
-export const UTS_ID_TOKEN_TYPE = 'JWT';
-
 /** The longest lifetime of a UTS ID token. */
 export const UTS_MAX_ID_TOKEN_LIFETIME_SECONDS = 10 * 60;
 

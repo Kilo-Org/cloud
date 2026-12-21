@@ -321,7 +321,9 @@ describe('clientAttestationRefusal', () => {
 
   it('accepts a valid pair under a ready config and fails closed without grants ledger', async () => {
     const consumed = new Set<string>();
-    const grants = (async <T>(fn: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => Promise<T>) =>
+    const grants = (async <T>(
+      fn: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => Promise<T>
+    ) =>
       fn({
         consumeJti: async u => {
           if (consumed.has(u.jti)) return false;
@@ -542,8 +544,9 @@ describe('clientAttestationRefusal', () => {
       config: { endpoints: { issuer: ISSUER }, environment: 'production' },
       scopes: () => ({ requiresSession: false, patEligible: false }),
       userCodeSecret: Buffer.alloc(32, 7).toString('base64url'),
-      signIn: async <T>(fn: (s: { createDeviceCode: () => Promise<{ outcome: string }> }) => Promise<T>) =>
-        fn({ createDeviceCode: async () => ({ outcome: 'created' }) }),
+      signIn: async <T>(
+        fn: (s: { createDeviceCode: () => Promise<{ outcome: string }> }) => Promise<T>
+      ) => fn({ createDeviceCode: async () => ({ outcome: 'created' }) }),
       clientAttesters: () => attesters,
       grants,
       dpopNonce,

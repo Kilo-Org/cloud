@@ -13,6 +13,7 @@ import {
   type Dist,
   type ProdMetrics,
 } from '../src/scoreboard/schema';
+import { DECISION_TIMING_PHASES } from '@kilocode/auto-routing-contracts';
 import {
   estimateClassifiedMetrics,
   estimateShadowMetrics,
@@ -24,14 +25,7 @@ const requestPrefix =
   "['cloudflare-logpush'] | where ScriptName == 'auto-routing' and ['Event.Request.URL'] endswith '/decide'";
 const decisionPrefix = `${requestPrefix} | mv-expand Logs | extend m=tostring(Logs.Message[0]) | where m startswith '{"event":"auto_routing_decision"' | extend j=parse_json(m)`;
 const sampledPrefix = `${decisionPrefix} | where j.sampled == true and j.status == 'classified'`;
-const phases = [
-  'capabilitiesMs',
-  'tableMs',
-  'prepMs',
-  'cacheReadMs',
-  'classifierMs',
-  'totalMs',
-] as const;
+const phases = DECISION_TIMING_PHASES;
 const percentiles =
   '| summarize n=count(), p50=percentile(value, 50), p90=percentile(value, 90), p99=percentile(value, 99)';
 const nullableNumber = z.number().finite().nullable();

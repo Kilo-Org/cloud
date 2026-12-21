@@ -86,6 +86,17 @@ describe('security agent command helpers', () => {
     ).toBe('Queued action failed. Retry action.');
   });
 
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'ignores inherited prototype key %j',
+    resultCode => {
+      expect(
+        getSecurityCommandFailureMessage(
+          command({ resultCode, lastErrorRedacted: 'raw backend text' })
+        )
+      ).toBe('Queued action failed. Retry action.');
+    }
+  );
+
   it('curates the codes the workers emit with their own recovery steps', () => {
     expect(
       getSecurityCommandFailureMessage(

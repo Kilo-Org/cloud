@@ -17,7 +17,9 @@ const STRUCTURED_CREDENTIAL_KINDS: Readonly<Record<string, StructuredCredentialK
 
 /** The JSON shape a provider's credential takes, or null for a single API key. */
 export function getStructuredCredentialKind(providerId: string): StructuredCredentialKind | null {
-  return STRUCTURED_CREDENTIAL_KINDS[providerId] ?? null;
+  return Object.hasOwn(STRUCTURED_CREDENTIAL_KINDS, providerId)
+    ? (STRUCTURED_CREDENTIAL_KINDS[providerId] ?? null)
+    : null;
 }
 
 /** AWS Bedrock's IAM key pair, which one of its two credential shapes carries. */

@@ -137,8 +137,9 @@ const FAILURE_MESSAGE_BY_RESULT_CODE: Record<string, string> = {
 };
 
 export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
-  const knownMessage = command.resultCode
-    ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode]
-    : undefined;
+  const knownMessage =
+    command.resultCode && Object.hasOwn(FAILURE_MESSAGE_BY_RESULT_CODE, command.resultCode)
+      ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode]
+      : undefined;
   return knownMessage ?? 'Queued action failed. Retry action.';
 }

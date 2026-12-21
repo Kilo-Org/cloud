@@ -154,6 +154,7 @@ function probe(overrides: Partial<ProbeRow> = {}): ProbeRow {
 
 function migrationDb(row: ProbeRow) {
   const queries: string[] = [];
+  const params: unknown[][] = [];
   const tx = {
     select() {
       let table = '';
@@ -177,14 +178,17 @@ function migrationDb(row: ProbeRow) {
           onFulfilled?: (value: Record<string, unknown>[]) => Result
         ) {
           queries.push(`select:${table}:${dialect.sqlToQuery(condition ?? sql`true`).sql}`);
+          params.push([]);
           return Promise.resolve([] as Record<string, unknown>[]).then(onFulfilled);
         },
       };
       return builder;
     },
     async execute(query: SQL) {
-      const text = dialect.sqlToQuery(query).sql;
+      const compiled = dialect.sqlToQuery(query);
+      const text = compiled.sql;
       queries.push(text);
+      params.push(compiled.params);
       if (text.includes('pg_try_advisory_xact_lock_shared')) return { rows: [{ locked: true }] };
       if (text.includes('AS fenced')) return { rows: [{ fenced: false }] };
       if (text.includes('account_status')) {
@@ -196,7 +200,7 @@ function migrationDb(row: ProbeRow) {
       return { rows: [] };
     },
   } as unknown as UtsDb;
-  return { tx, queries };
+  return { tx, queries, params };
 }
 
 describe('workflow grant create authority overlap', () => {
@@ -279,6 +283,93 @@ describe('git-forge migration single probe', () => {
       expect(result.outcome).toBe('subject_revoked');
       expect(db.queries.some(query => query.includes('insert into'))).toBe(false);
     }
+  });
+
+  it('canonicalizes an uppercase organization UUID on replay and insertion', async () => {
+    const existing = probe({
+      existing_id: '44444444-4444-4444-8444-444444444444',
+      existing_account_id: ACCOUNT,
+      existing_org_id: ORG,
+      existing_purpose: 'git-forge',
+      existing_requesting_workload: 'web',
+      existing_allowed_scopes: [GITLAB_SCOPE],
+      existing_status: 'active',
+      existing_created_at: '2026-01-01 00:00:00+00',
+      existing_server_migration: true,
+    });
+    const replay = migrationDb(existing);
+    const replayResult = await migrateGitForgeGrant(
+      replay.tx,
+      { ...migrationInput(), org: ORG.toUpperCase() },
+      member(ORG)
+    );
+    expect(replayResult.outcome).toBe('created');
+    expect(replay.queries.some(query => query.includes('insert into'))).toBe(false);
+
+    const fresh = migrationDb(probe());
+    const insertResult = await migrateGitForgeGrant(
+      fresh.tx,
+      { ...migrationInput(), org: ORG.toUpperCase() },
+      member(ORG)
+    );
+    expect(insertResult.outcome).toBe('created');
+    const insertIndex = fresh.queries.findIndex(query =>
+      query.trimStart().startsWith('insert into')
+    );
+    expect(insertIndex).toBeGreaterThanOrEqual(0);
+    expect(fresh.params[insertIndex]).toContain(ORG);
+    expect(fresh.params[insertIndex]).not.toContain(ORG.toUpperCase());
+  });
+
+  it('canonicalizes the organization before resolving authority', async () => {
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue(member(ORG));
+    const db = migrationDb(probe());
+    const store = {
+      drizzle: async () => {
+        throw new Error('unexpected drizzle call');
+      },
+      transaction: async <Result>(work: (tx: unknown) => Promise<Result>) => work(db.tx),
+    } as unknown as Parameters<typeof identityStoreWorkflowGrants>[0];
+    const grants = identityStoreWorkflowGrants(store, ports);
+    const result = await grants.migrateGitForgeGrant({
+      ...migrationInput(),
+      org: ORG.toUpperCase(),
+    });
+    expect(result.outcome).toBe('created');
+    expect(mocks.resolveOrgAuthorityOrNull).toHaveBeenCalledWith(ports, ACCOUNT, ORG);
+    const insertIndex = db.queries.findIndex(query => query.trimStart().startsWith('insert into'));
+    expect(db.params[insertIndex]).toContain(ORG);
+  });
+
+  it('derives the same revocation grant id for uppercase and lowercase organization UUIDs', async () => {
+    const tombstoneGrantId = async (org: string) => {
+      const db = migrationDb(probe());
+      const store = {
+        drizzle: async () => {
+          throw new Error('unexpected drizzle call');
+        },
+        transaction: async <Result>(work: (tx: unknown) => Promise<Result>) => work(db.tx),
+      } as unknown as Parameters<typeof identityStoreWorkflowGrants>[0];
+      const grants = identityStoreWorkflowGrants(store, ports);
+      await grants.revokeMigratedGitForgeGrant({
+        environment: 'development',
+        accountId: ACCOUNT,
+        revokedByWorkload: 'web',
+        idempotencyKey: '33333333-3333-4333-8333-333333333333',
+        scopes: [GITLAB_SCOPE],
+        org,
+      });
+      const index = db.queries.findIndex(
+        query =>
+          query.trimStart().startsWith('insert into') &&
+          query.includes('retired_workflow_migrations')
+      );
+      expect(index).toBeGreaterThanOrEqual(0);
+      return db.params[index]?.[0];
+    };
+    const canonical = await tombstoneGrantId(ORG);
+    expect(canonical).toEqual(expect.any(String));
+    expect(await tombstoneGrantId(ORG.toUpperCase())).toBe(canonical);
   });
 
   it('replays only a matching active server-migrated grant and refuses mismatches', async () => {

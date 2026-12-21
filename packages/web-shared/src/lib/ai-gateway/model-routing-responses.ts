@@ -16,6 +16,10 @@ import {
   type CustomRouterErrorCode,
 } from '@kilocode/auto-routing-contracts';
 import type { AutoDecisionRejection } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-decision';
+import {
+  NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE,
+  REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 
 export function dataCollectionRequiredResponse() {
   const error =
@@ -64,8 +68,8 @@ export function allowedInferenceProviders(
 export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonly string[]) {
   const error =
     inferenceProviders.length > 0
-      ? `No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: ${inferenceProviders.join(', ')}.`
-      : 'No eligible provider can serve the selected model. Select another model or update your provider routing settings.';
+      ? `${NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE} Select another model, update your provider routing settings, or ask an organization admin to enable provider: ${inferenceProviders.join(', ')}.`
+      : `${NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE} Select another model or update your provider routing settings.`;
   return NextResponse.json(
     {
       error: error,
@@ -127,7 +131,7 @@ export function modelNotAllowedResponse() {
     {
       error: 'Model not allowed for your team.',
       error_type: ProxyErrorType.model_not_allowed,
-      message: 'The requested model is not allowed for your team.',
+      message: REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE,
     },
     { status: 404 }
   );

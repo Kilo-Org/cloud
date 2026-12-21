@@ -8,9 +8,10 @@ export const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d22
 
 /** Internal bots are platform-owned workload users, not per-org product bots. */
 export const INTERNAL_BOT_USER_ID_PREFIX = 'bot-internal-';
-export const INTERNAL_BOT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const INTERNAL_BOT_SLUG_SOURCE = '[a-z0-9][a-z0-9-]{0,40}';
+export const INTERNAL_BOT_SLUG_PATTERN = new RegExp(`^${INTERNAL_BOT_SLUG_SOURCE}$`);
 export const INTERNAL_BOT_USER_ID_PATTERN = new RegExp(
-  `^${INTERNAL_BOT_USER_ID_PREFIX}[a-z0-9][a-z0-9-]{0,40}$`
+  `^${INTERNAL_BOT_USER_ID_PREFIX}${INTERNAL_BOT_SLUG_SOURCE}$`
 );
 
 export const InternalBotUserIdSchema = z.string().regex(INTERNAL_BOT_USER_ID_PATTERN);
@@ -28,8 +29,10 @@ export function internalBotUserEmail<Slug extends string>(
 /** Managed service accounts are organization-owned bot users with a lowercase UUID suffix. */
 export const SERVICE_ACCOUNT_USER_ID_PREFIX = 'bot-sa-';
 export const SERVICE_ACCOUNT_EMAIL_DOMAIN = BOT_EMAIL_DOMAIN;
-export const SERVICE_ACCOUNT_USER_ID_PATTERN =
-  /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SERVICE_ACCOUNT_UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const SERVICE_ACCOUNT_USER_ID_PATTERN = new RegExp(
+  `^${SERVICE_ACCOUNT_USER_ID_PREFIX}${SERVICE_ACCOUNT_UUID_SOURCE}$`
+);
 
 export const ServiceAccountUserIdSchema = z.string().regex(SERVICE_ACCOUNT_USER_ID_PATTERN);
 
@@ -51,5 +54,11 @@ export function isServiceAccountUserId(userId: string): boolean {
  * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
  * A policy names the whole account string, never a prefix.
  */
-export const UTS_BOT_ACCOUNT_PATTERN =
-  /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+export const UTS_BOT_ACCOUNT_PATTERN = new RegExp(
+  `^(?:${INTERNAL_BOT_USER_ID_PREFIX}${INTERNAL_BOT_SLUG_SOURCE}|bot-(?:webhook|ci)-${SERVICE_ACCOUNT_UUID_SOURCE})$`
+);
+
+/** The default benchmark bot identity: its slug, account and fixed payer organization. */
+export const DEFAULT_BENCHMARK_BOT_SLUG = 'benchmark';
+export const DEFAULT_BENCHMARK_USER_ID = internalBotUserId(DEFAULT_BENCHMARK_BOT_SLUG);
+export const DEFAULT_BENCHMARK_ORG_ID = INTERNAL_BOT_PAYER_ORGANIZATION_ID;

@@ -22,6 +22,12 @@ import {
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import {
+  openAiChatGptByokEligibilityCacheGeneration,
+  readOpenAiChatGptByokEligibilityCache,
+  resetOpenAiChatGptByokEligibilityCacheForTest,
+  writeOpenAiChatGptByokEligibilityCache,
+} from './byok-eligibility-cache';
+import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
@@ -121,6 +127,7 @@ describe('openai-chatgpt connection store', () => {
   beforeEach(() => {
     rows = [];
     activeOwner = USER_OWNER;
+    resetOpenAiChatGptByokEligibilityCacheForTest();
 
     mockDb.select.mockReset();
     mockDb.select.mockImplementation(() => ({
@@ -177,6 +184,36 @@ describe('openai-chatgpt connection store', () => {
         return Promise.resolve(undefined);
       }),
     }));
+  });
+
+  function seedCachedEligibility(owner: OpenAiChatGptOwner): void {
+    const key = openAiChatGptOwnerKey(owner);
+    writeOpenAiChatGptByokEligibilityCache(
+      key,
+      true,
+      openAiChatGptByokEligibilityCacheGeneration()
+    );
+    expect(readOpenAiChatGptByokEligibilityCache(key)).toBe(true);
+  }
+
+  it('invalidates cached eligibility when the connection is saved, cleared, or toggled', async () => {
+    const key = openAiChatGptOwnerKey(USER_OWNER);
+
+    seedCachedEligibility(USER_OWNER);
+    await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+    expect(readOpenAiChatGptByokEligibilityCache(key)).toBeNull();
+
+    seedCachedEligibility(USER_OWNER);
+    await setOpenAiChatGptConnectionEnabled(USER_OWNER, false);
+    expect(readOpenAiChatGptByokEligibilityCache(key)).toBeNull();
+
+    seedCachedEligibility(USER_OWNER);
+    await setOpenAiChatGptConnectionEnabled(USER_OWNER, true);
+    expect(readOpenAiChatGptByokEligibilityCache(key)).toBeNull();
+
+    seedCachedEligibility(USER_OWNER);
+    await clearOpenAiChatGptConnection(USER_OWNER);
+    expect(readOpenAiChatGptByokEligibilityCache(key)).toBeNull();
   });
 
   it('round-trips an encrypted personal connection', async () => {

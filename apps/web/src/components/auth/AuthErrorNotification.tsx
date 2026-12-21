@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
@@ -66,15 +67,15 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
     title: 'Magic Link Not Sent',
     body: 'We could not send your magic link. Please try again.',
   },
-  'ACCOUNT-ALREADY-LINKED': {
+  [PENDING_LINK_FAILURES.accountAlreadyLinked]: {
     title: 'Account Already Linked',
     body: 'This account is already linked to another user. Please use a different account or contact support if you believe this is an error.',
   },
-  'PROVIDER-ALREADY-LINKED': {
+  [PENDING_LINK_FAILURES.providerAlreadyLinked]: {
     title: 'Provider Already Linked',
     body: 'You already have this type of account linked. Please unlink the existing account first.',
   },
-  'LINKING-FAILED': {
+  [PENDING_LINK_FAILURES.linkingFailed]: {
     title: 'Account Linking Failed',
     body: 'Account linking failed. Please try again or contact support if the problem persists.',
   },

@@ -35,7 +35,7 @@
  * The same line is drawn in `e2e/time.ts`, for the same reason.
  */
 import { Duration, Effect, Layer } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import { said } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { type Tool, ToolRegistry } from '../src/core/tool.js';
@@ -314,7 +314,7 @@ for (const model of models) {
   console.log('model', model);
   console.log('\nshape             calls     answered');
 
-  const shapes = ['messages', 'responses', 'chat_completions'] as const;
+  const shapes = apiKinds;
   const called: ApiKind[] = [];
   for (const kind of shapes) {
     if (await twice(kind, () => runShape(model, kind))) {

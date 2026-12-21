@@ -42,8 +42,12 @@ export const DO_CAPABILITY_BUCKET_MS = 30_000;
 
 /** A configured key: opaque secret text; its UTF-8 bytes are the HMAC key. */
 const CapabilityKeySchema = z.string().min(32).max(512);
-/** One presented token: exactly one base64url HMAC-SHA256 (32 bytes, unpadded). */
-const PresentedCapabilitySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+type Version = 'v1' | 'v2';
+
+// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
+const PresentedCapabilitySchema = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -90,34 +94,36 @@ function logMalformedConfig(): void {
   }
 }
 
-function importCapabilityKey(secret: string): Promise<CryptoKey> {
-  let imported = importedKeys.get(secret);
+function importCapabilityKey(secret: string, version: Version): Promise<CryptoKey> {
+  const cacheKey = `${version}:${secret}`;
+  let imported = importedKeys.get(cacheKey);
   if (imported === undefined) {
     if (importedKeys.size >= 4) importedKeys.clear();
     imported = crypto.subtle.importKey(
       'raw',
       TEXT_ENCODER.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
+      { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
       false,
       ['sign']
     );
-    importedKeys.set(secret, imported);
+    importedKeys.set(cacheKey, imported);
   }
   return imported;
 }
 
 async function capabilityMac(
+  version: Version,
   secret: string,
   doClass: string,
   method: string,
   objectName: string,
   bucket: number
 ): Promise<Uint8Array> {
-  const key = await importCapabilityKey(secret);
+  const key = await importCapabilityKey(secret, version);
   const mac = await crypto.subtle.sign(
     'HMAC',
     key,
-    TEXT_ENCODER.encode(`sts-do-v1\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+    TEXT_ENCODER.encode(`sts-do-${version}\n${doClass}\n${method}\n${objectName}\n${bucket}`)
   );
   return new Uint8Array(mac);
 }
@@ -127,7 +133,12 @@ async function capabilityMac(
  * configured on a local/test caller or the caller has only a verify-only key.
  * Missing keys on deployed issuers and malformed keys prevent minting.
  */
-export async function mintDoCapability(
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const mintDoCapability = mint.bind(null, 'v2');
+export const mintDoCapabilityV2 = mint.bind(null, 'v2');
+
+async function mint(
+  version: Version,
   env: DoCapabilityEnv,
   doClass: string,
   method: string,
@@ -141,7 +152,10 @@ export async function mintDoCapability(
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  return bytesToBase64url(await capabilityMac(config.current, doClass, method, objectName, bucket));
+  const tag = bytesToBase64url(
+    await capabilityMac(version, config.current, doClass, method, objectName, bucket)
+  );
+  return version === 'v2' ? `v2.${tag}` : tag;
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -180,11 +194,20 @@ export async function verifyDoCapability(
   }
   const parsed = PresentedCapabilitySchema.safeParse(presented);
   if (parsed.success) {
-    const presentedBytes = new Uint8Array(base64urlToBytes(parsed.data));
+    const version = parsed.data.startsWith('v2.') ? 'v2' : 'v1';
+    const tag = version === 'v2' ? parsed.data.slice(3) : parsed.data;
+    const presentedBytes = new Uint8Array(base64urlToBytes(tag));
     const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
     for (const secret of config.secrets) {
       for (const candidate of [bucket - 1, bucket, bucket + 1]) {
-        const expected = await capabilityMac(secret, doClass, method, objectName, candidate);
+        const expected = await capabilityMac(
+          version,
+          secret,
+          doClass,
+          method,
+          objectName,
+          candidate
+        );
         if (
           expected.byteLength === presentedBytes.byteLength &&
           crypto.subtle.timingSafeEqual(expected, presentedBytes)

@@ -4,6 +4,7 @@ import {
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_BOT_ACCOUNT_PATTERN,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
@@ -50,7 +51,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
       if (
         !Number.isInteger(input.lifetimeSeconds) ||
         input.lifetimeSeconds < 60 ||
-        input.lifetimeSeconds > 3600 ||
+        input.lifetimeSeconds > UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS ||
         !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope) ||
         !UTS_BOT_ACCOUNT_PATTERN.test(input.accountId) ||
         !/^[a-z][a-z0-9-]{0,62}$/.test(input.workload)

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { awsRoleArnAccountId } from './aws-byoc';
 import {
   awsEc2HostObjectKey,
+  awsEc2ImageIdSchema,
   parseAwsEc2HostObjectKey,
   type AwsEc2HostObjectIdentity,
 } from './aws-ec2';
@@ -23,6 +25,22 @@ describe('AWS EC2 host object keys', () => {
     );
   });
 
+  it('accepts only 8 or 17 hex character image IDs', () => {
+    expect(awsEc2ImageIdSchema.safeParse('ami-0123abcd').success).toBe(true);
+    expect(awsEc2ImageIdSchema.safeParse('ami-0123456789abcdef0').success).toBe(true);
+    for (const bad of [
+      'ami-0123456',
+      'ami-012345678',
+      'ami-0123456789abcde',
+      'ami-0123456789abcdef',
+      'ami-0123456789abcdef01',
+      'AMI-01234567',
+      'i-01234567',
+    ]) {
+      expect(awsEc2ImageIdSchema.safeParse(bad).success, bad).toBe(false);
+    }
+  });
+
   it('round-trips its own keys and rejects malformed keys', () => {
     expect(parseAwsEc2HostObjectKey(awsEc2HostObjectKey(identity))).toEqual(identity);
     for (const key of [
@@ -33,6 +51,20 @@ describe('AWS EC2 host object keys', () => {
       awsEc2HostObjectKey(identity).replace('.json', ''),
     ]) {
       expect(parseAwsEc2HostObjectKey(key)).toBeNull();
+    }
+  });
+});
+
+describe('AWS role ARN account IDs', () => {
+  it('extracts the 12-digit account and fails closed for malformed ARNs', () => {
+    expect(awsRoleArnAccountId('arn:aws:iam::123456789012:role/customer')).toBe('123456789012');
+    for (const roleArn of [
+      'arn:aws:iam::12345678901:role/customer',
+      'arn:aws:iam::123456789012:user/customer',
+      'arn:aws:iam::123456789012:role/',
+      '',
+    ]) {
+      expect(awsRoleArnAccountId(roleArn)).toBeNull();
     }
   });
 });

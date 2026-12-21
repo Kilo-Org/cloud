@@ -34,6 +34,7 @@ export {
   type EnvironmentSetupPreviousConfiguration,
 } from './environment-setup-run-data';
 import {
+  customType,
   pgTable,
   pgSchema,
   pgView,
@@ -167,6 +168,7 @@ import type {
   WatchPrStatus,
   EnkryptFailureCategory,
   EnkryptSyncCounts,
+  EnkryptSyncOutcome,
   EnkryptVerifications,
   UserDeletionTaskProgress,
   UserDeletionManualEvidence,
@@ -244,7 +246,7 @@ import type {
 } from './schema-types';
 import type { GatewayApiKind, RoutingCandidate } from '@kilocode/usage-contracts';
 import type { CodeReviewThreadResolutionBinding } from './schema-types';
-import type { AuditDetail } from '@kilocode/app-shared/organizations';
+import type { AuditDetail, SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
 
@@ -3279,6 +3281,103 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   // hours at or above the minimum version it needs.
   build_version: integer().notNull().default(1),
 });
+
+// Persisted codes: append values; never renumber or reuse a retired code.
+export const MANUAL_REQUEST_LABEL_STEP_KIND_CODES = { first_step: 1, tool_follow_up: 2 } as const;
+export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, failed: 3 } as const;
+
+const requestClaim = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+
+// PostgreSQL 15 has no uuid_extract_timestamp. The first 48 bits hold Unix milliseconds.
+// Each id must route to exactly one month, even if a writer supplies the wrong timestamp.
+function matchesUsageIdTime(id: AnyPgColumn, createdAt: AnyPgColumn) {
+  return sql`substr(${id}::text, 15, 1) = '7'
+    AND ${createdAt} = to_timestamp(('x' || replace(left(${id}::text, 13), '-', ''))::bit(48)::bigint / 1000.0)`;
+}
+
+const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
+
+function codeList(codes: Record<string, number>) {
+  return sql.raw(Object.values(codes).join(', '));
+}
+
+// Monthly UTC ranges bootstrapped by the migration and extended by usage-partition-maintenance.
+// The key only prevents duplicate claims at the same instant. Across timestamps the writer must
+// serialize on the claim and look up an existing label before inserting, including failed claims.
+// User, session and model ids are logical references as in enkrypt_usage_v2.
+export const manual_request_labels = pgTable(
+  'manual_request_labels',
+  {
+    // An HMAC over the user, session and request anchor, so it is unique across users.
+    request_claim: requestClaim().notNull(),
+    user_numeric_id: integer().notNull(),
+    // Null when the request's session id is empty after the `usage_session` length cap.
+    session_numeric_id: bigint({ mode: 'number' }),
+    step_kind: smallint().notNull(),
+    first_usage_id: uuid().notNull(),
+    // UUIDv7 mint time of first_usage_id, independent of insertion or classification time.
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    requires_tools: boolean(),
+    confidence: real(),
+    requested_model_id: integer().notNull(),
+    classifier_model_id: integer(),
+    status: smallint().notNull(),
+    labelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.request_claim, table.created_at] }),
+    index('IDX_manual_request_labels_user_numeric_id').on(table.user_numeric_id),
+    check(
+      'manual_request_labels_time_check',
+      matchesUsageIdTime(table.first_usage_id, table.created_at)
+    ),
+    check('manual_request_labels_claim_check', sql`octet_length(${table.request_claim}) = 32`),
+    check(
+      'manual_request_labels_step_kind_check',
+      sql`${table.step_kind} IN (${codeList(MANUAL_REQUEST_LABEL_STEP_KIND_CODES)})`
+    ),
+    // Labelled exactly when the label is set: any other status has no task type or label time.
+    check(
+      'manual_request_labels_status_check',
+      sql`${table.status} IN (${codeList(MANUAL_REQUEST_LABEL_STATUS_CODES)})
+        AND ((${table.status} = ${LABELLED_STATUS} AND ${table.labelled_at} IS NOT NULL AND ${table.task_type} IS NOT NULL)
+          OR (${table.status} <> ${LABELLED_STATUS} AND ${table.labelled_at} IS NULL AND ${table.task_type} IS NULL))`
+    ),
+  ]
+);
+
+// One row per gateway attempt. The time check makes usage_id unique even across partitions.
+export const manual_request_label_attempts = pgTable(
+  'manual_request_label_attempts',
+  {
+    usage_id: uuid().notNull(),
+    // UUIDv7 mint time of usage_id, which can be in a different month from the label.
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    // The writer copies the winning label's key. No FK: a missing label month means unknown,
+    // never a new match to a later label with the same claim.
+    label_created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    user_numeric_id: integer().notNull(),
+    request_claim: requestClaim().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.usage_id, table.created_at] }),
+    index('IDX_manual_request_label_attempts_user_numeric_id').on(table.user_numeric_id),
+    check(
+      'manual_request_label_attempts_time_check',
+      matchesUsageIdTime(table.usage_id, table.created_at)
+    ),
+    check(
+      'manual_request_label_attempts_claim_check',
+      sql`octet_length(${table.request_claim}) = 32`
+    ),
+  ]
+);
 
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
 // `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
@@ -7053,7 +7152,7 @@ export const modelStats = pgTable(
 export type ModelStats = typeof modelStats.$inferSelect;
 export type NewModelStats = typeof modelStats.$inferInsert;
 
-export type EnkryptSyncOutcome = 'running' | 'succeeded' | 'failed';
+export type { EnkryptSyncOutcome };
 
 export const enkrypt_sync_state = pgTable(
   'enkrypt_sync_state',
@@ -8288,6 +8387,15 @@ export const cli_sessions_v2 = pgTable(
       .where(isNotNull(table.cloud_agent_session_id)),
     index('IDX_cli_sessions_v2_organization_id').on(table.organization_id),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports the user deletion leaf-session batch query
+    // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
+    // sessions, and orders by `session_id` with `LIMIT`. The primary key leads
+    // with `session_id`, so without this index PostgreSQL scans, heap-fetches,
+    // and sorts all of a user's remaining sessions on every batch. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_session')
+      .on(table.kilo_user_id, table.session_id)
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_activity')
       .on(table.kilo_user_id, sql`coalesce(${table.last_activity_at}, ${table.created_at})`)
       .concurrently(),
@@ -13218,7 +13326,7 @@ export const spend_alert_rules = pgTable(
     settings_id: uuid()
       .notNull()
       .references(() => spend_alert_settings.id, { onDelete: 'cascade' }),
-    kind: text().$type<'threshold' | 'anomaly'>().notNull(),
+    kind: text().$type<SpendAlertRuleKind>().notNull(),
     enabled: boolean().default(true).notNull(),
     threshold_microdollars: bigint({ mode: 'number' }),
     window_hours: integer(),
@@ -13269,7 +13377,7 @@ export const spend_alert_deliveries = pgTable(
     dedupe_key: text().notNull(),
     scope_key: text().notNull(),
     rule_id: uuid().references(() => spend_alert_rules.id, { onDelete: 'set null' }),
-    kind: text(),
+    kind: text().$type<SpendAlertRuleKind>(),
     channel: text().$type<'email' | 'push'>(),
     fired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     recipients: jsonb(),

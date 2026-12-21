@@ -4,6 +4,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionManualRequestLabelPartitions,
   provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
@@ -579,4 +580,40 @@ describe('daily usage partitions', () => {
     `);
     expect(result.rows).toEqual(expected);
   });
+});
+
+test('provisions both manual label tables across UTC year rollover and retries a failed leaf', async () => {
+  const now = new Date('2027-01-01T00:30:00+01:00');
+  const months = ['2026-12', '2027-01', '2027-02', '2027-03'];
+  const names = months
+    .slice(0, 3)
+    .flatMap(month =>
+      ['manual_request_labels', 'manual_request_label_attempts'].map(
+        parent => parent + '_' + month.replace('-', '_')
+      )
+    );
+  const statements: string[] = [];
+  const dialect = new PgDialect();
+  const error = new Error('failed leaf');
+  const fakeDb = {
+    execute: async (query: SQL) => {
+      statements.push(dialect.sqlToQuery(query).sql);
+      if (statements.length === 2) throw error;
+      return { rows: [] };
+    },
+  };
+  expect(await provisionManualRequestLabelPartitions(fakeDb as never, now)).toEqual({
+    created: names.filter(name => name !== names[1]),
+    errors: [{ name: names[1], error }],
+  });
+  expect(await provisionManualRequestLabelPartitions(fakeDb as never, now)).toEqual({
+    created: names,
+    errors: [],
+  });
+  const expected = names.map((name, index) => {
+    const month = Math.floor(index / 2);
+    const parent = name.slice(0, -8);
+    return `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."${parent}" FOR VALUES FROM ('${months[month]}-01T00:00:00.000Z') TO ('${months[month + 1]}-01T00:00:00.000Z')`;
+  });
+  expect(statements).toEqual([...expected, ...expected]);
 });

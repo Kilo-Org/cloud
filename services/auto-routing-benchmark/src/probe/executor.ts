@@ -13,6 +13,7 @@ import { catalogUsageCostUsd, type CatalogModel } from '../platform-models';
 import { probeFamily, type ProbeEndpoint } from './family';
 import { parseProbeStream, type ProbeReply } from './reply';
 import { probeRequestBody, probeTemplate, type ProbeTemplate } from './request';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
 /** The worker cannot build this model's request at all: retrying cannot change that. */
 export class BenchmarkProbeFamilyError extends Error {
@@ -52,17 +53,9 @@ function probeMachineId(): string {
 
 type HeaderSource = 'authorization' | 'apiKey' | 'organization' | 'session' | 'machine';
 
-// Headers whose value is per run. Everything else a template lists is sent verbatim.
-const DYNAMIC_HEADERS: Readonly<Record<string, HeaderSource>> = {
-  authorization: 'authorization',
-  // The Anthropic SDK authenticates with the bare key in `x-api-key`.
-  'x-api-key': 'apiKey',
-  'x-kilocode-organizationid': 'organization',
-  'x-session-id': 'session',
-  'x-session-affinity': 'session',
-  'x-kilocode-taskid': 'session',
-  'x-kilocode-machineid': 'machine',
-};
+// Headers whose value is per run, shared with scripts/probe-gateway.mjs. Everything else a
+// template lists is sent verbatim.
+const DYNAMIC_HEADERS = dynamicHeaders as Readonly<Record<string, HeaderSource>>;
 
 /**
  * The template's headers with this run's values. A `null` token means the transport

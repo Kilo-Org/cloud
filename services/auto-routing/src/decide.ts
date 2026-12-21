@@ -6,6 +6,7 @@ import {
   MirrorPayloadSchema,
   DEFAULT_AUTO_ROUTER,
   poolAliasTargets,
+  resolveVariantIdentity,
   taxonomyRouteKey,
   type AutoRoutingDecision,
   type AutoRoutingDecisionResponse,
@@ -52,7 +53,8 @@ import {
   putConversationState,
   putStickyDecision,
 } from './decision-cache';
-import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, StickyDecision } from './decision-cache';
+import type { DecisionScope } from './decision-cache-scope';
 import {
   computeDecision,
   computeShadowDecision,
@@ -98,10 +100,14 @@ function classificationFromRouteKey(routeKey: string): ClassifierOutput | null {
   return parsed.success ? parsed.data : null;
 }
 
+// Sticky identity for a decision, including legacy effort-only decisions (whose
+// variant resolves from reasoningEffort). During a rolling deploy an old worker
+// still running the previous release sees those decisions as variant: null, so
+// it misses the sticky_immediate fast path, re-classifies once, and rewrites the
+// sticky entry with variant: null; this transient classifier churn self-heals
+// once the rollout finishes.
 function decisionVariant(decision: AutoRoutingDecision): string | null {
-  if (decision.variant !== undefined && decision.variant !== null) return decision.variant;
-  // Legacy effort-only decisions: sticky stores null variant (model-only).
-  return null;
+  return resolveVariantIdentity(decision);
 }
 
 // Isolate-scoped request counter, used to correlate latency with isolate
@@ -279,7 +285,7 @@ function recordDecision(
   });
 
   const incumbentModel = incumbent?.model ?? null;
-  const decidedVariant = decision?.variant ?? null;
+  const decidedVariant = decision ? resolveVariantIdentity(decision) : null;
   const switched =
     decision !== null &&
     incumbentModel !== null &&

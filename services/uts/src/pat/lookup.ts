@@ -1,4 +1,8 @@
-import { type UtsBotKeyLookupResult, type UtsPatLookupResult } from '@kilocode/uts-contracts';
+import {
+  PAT_HASH_PATTERN,
+  type UtsBotKeyLookupResult,
+  type UtsPatLookupResult,
+} from '@kilocode/uts-contracts';
 import {
   type IdentityStore,
   type WaitUntil,
@@ -7,6 +11,8 @@ import {
 } from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
+import { type SsoAuthority, ssoAuthorityForConnection } from '../sso-authority/ports';
+import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -35,6 +41,7 @@ export type PatRow = {
   scopes?: readonly string[];
   orgId: string | null;
   ssoOrg?: string | null;
+  ssoConnectionId?: string | null;
   expiresAt: Date;
 };
 
@@ -79,8 +86,6 @@ type LookupOutcome<Row> =
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
-/** The lowercase-hex SHA-256 every lookup hash is: the fast check `PatHashSchema` asserts. */
-const PAT_HASH_RE = /^[0-9a-f]{64}$/;
 /** Initial delay before a coalesced lookup re-reads the in-flight slot it waits on. */
 const INFLIGHT_POLL_MIN_MS = 1;
 /** Upper bound on the exponential backoff between in-flight slot re-reads. */
@@ -258,6 +263,7 @@ export function identityStorePatLookup(
           scopes: row.scopes,
           orgId: row.org_id,
           ssoOrg: row.sso_organization_id,
+          ssoConnectionId: row.sso_connection_id,
           expiresAt: row.expires_at,
         };
   });
@@ -281,9 +287,10 @@ async function lookupHash<Row>(
   inFlightCap: number,
   limiter: LookupLimiter,
   now: number,
-  targetKey = ''
+  targetKey = '',
+  checkRow?: (row: Row) => Promise<Row | null>
 ): Promise<LookupOutcome<Row>> {
-  if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
+  if (!PAT_HASH_PATTERN.test(hash)) return { status: 'not_found' };
   // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
   // simulated-time tests and real-time timers stay consistent.
   const clockOffset = now - Date.now();
@@ -305,9 +312,16 @@ async function lookupHash<Row>(
   const arrivalSeq = limiter.nextArrival ?? 0;
   limiter.nextArrival = arrivalSeq + 1;
   const inflightKey = `${event}:${targetKey}:${hash}`;
-  // A timed-out lookup's database work keeps running, so its lease stays taken until that work
+  // A timed-out lookup's remaining work keeps running, so its lease stays taken until that work
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
+  const holdLeaseUntilSettled = (pending: Promise<unknown>): void => {
+    held = true;
+    void pending.then(
+      () => limiter.leases.delete(lease),
+      () => limiter.leases.delete(lease)
+    );
+  };
   let waiterChain: LookupChain | undefined;
   const chains = (limiter.chains ??= new Map<string, LookupChain>());
   const joinChain = (target: LookupInflight): void => {
@@ -431,15 +445,23 @@ async function lookupHash<Row>(
       const pending = store(hashOfHex(hash), remainingMs);
       const answer = await Promise.race([pending, deadline.promise]);
       if (answer === TIMED_OUT) {
-        held = true;
-        void pending.then(
-          () => limiter.leases.delete(lease),
-          () => limiter.leases.delete(lease)
-        );
+        holdLeaseUntilSettled(pending);
         console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
         outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      } else if (answer === null) {
+        outcome = { status: 'not_found' };
+      } else if (checkRow === undefined) {
+        outcome = { status: 'row', row: answer };
       } else {
-        outcome = answer === null ? { status: 'not_found' } : { status: 'row', row: answer };
+        const checkedPending = checkRow(answer);
+        const checked = await Promise.race([checkedPending, deadline.promise]);
+        if (checked === TIMED_OUT) {
+          holdLeaseUntilSettled(checkedPending);
+          console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+          outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+        } else {
+          outcome = checked === null ? { status: 'not_found' } : { status: 'row', row: checked };
+        }
       }
     } catch (error) {
       console.error(
@@ -469,16 +491,42 @@ export function patTargetKey(target: PatLookupTarget): string {
   return `${target.audience}:${target.scope ?? ''}:${[...(target.scopes ?? [])].sort().join(',')}`;
 }
 
-/** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
+/**
+ * The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. When a PAT was minted under
+ * a WorkOS SSO connection, that connection must still be live and its authority port present;
+ * a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
+ * authority read that cannot answer within the lookup budget answers retryable unavailable.
+ */
 export async function lookupPatHash(
   hash: string,
   store: PatLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
-  targetKey?: string
+  targetKey?: string,
+  ssoAuthority?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
-  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
+  const checkRow = async (row: PatRow): Promise<PatRow | null> => {
+    const connection = row.ssoConnectionId ?? null;
+    const organization = row.ssoOrg ?? null;
+    if (connection === null) {
+      if (organization !== null) orgAuthorityUnavailable();
+      return row;
+    }
+    if (ssoAuthority === undefined) orgAuthorityUnavailable();
+    const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+    return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
+  };
+  const answer = await lookupHash(
+    'pat_lookup',
+    hash,
+    store,
+    inFlightCap,
+    limiter,
+    now,
+    targetKey,
+    checkRow
+  );
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];

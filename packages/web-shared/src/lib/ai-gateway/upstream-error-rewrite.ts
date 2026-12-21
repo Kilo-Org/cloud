@@ -9,12 +9,11 @@ import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { RETRY_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-
-const BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
-  '[BYOK] Your API key does not have permission to access this model. Please check your API key permissions.';
-
-const OPENCODE_GO_BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
-  '[BYOK] Your API key does not have permission to access this model. Some OpenCode Go models require opting in to data collection or region-specific inference in OpenCode Go.';
+import {
+  BYOK_INVALID_KEY_MESSAGE,
+  BYOK_OPENCODE_GO_PERMISSION_DENIED_MESSAGE,
+  BYOK_PERMISSION_DENIED_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 
 // Vercel's explanation for a rejected key tells developers to set the
 // AI_GATEWAY_API_KEY environment variable, which does not apply to a key saved
@@ -27,9 +26,9 @@ function isRejectedVercelAiGatewayKey(status: number, userByokProviderIds: UserB
 }
 
 const byokErrorMessages: Record<number, string> = {
-  401: '[BYOK] Your API key is invalid or has been revoked. Please check your API key configuration.',
+  401: BYOK_INVALID_KEY_MESSAGE,
   402: '[BYOK] Your API account has insufficient funds. Please check your billing details with your API provider.',
-  403: BYOK_MODEL_PERMISSION_DENIED_MESSAGE,
+  403: BYOK_PERMISSION_DENIED_MESSAGE,
   429: '[BYOK] Your API key has hit its rate limit. Please try again later or check your rate limit settings with your API provider.',
 };
 
@@ -56,7 +55,7 @@ function specificByokErrorMessage(
   userByokProviderIds: UserByokProviderId[]
 ): string | undefined {
   if (status === 403 && userByokProviderIds.includes('opencode-go')) {
-    return OPENCODE_GO_BYOK_MODEL_PERMISSION_DENIED_MESSAGE;
+    return BYOK_OPENCODE_GO_PERMISSION_DENIED_MESSAGE;
   }
   if (isRejectedVercelAiGatewayKey(status, userByokProviderIds)) {
     return VERCEL_AI_GATEWAY_BYOK_KEY_REJECTED_MESSAGE;
@@ -380,7 +379,6 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
   partner: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
   openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
-  mistral: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   'dev-tools': { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
 };
 

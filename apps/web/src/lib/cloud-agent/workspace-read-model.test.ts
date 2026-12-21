@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -718,15 +719,30 @@ describe('manifest workspace hydration', () => {
       closedChatCount: 1,
       hasOpenRun: true,
     });
-    expect(hydrated?.chatTabsRevision).toMatch(/^[a-f0-9]{32}$/);
+    const revision = createHash('sha384')
+      .update(`["${WORKTREE}",["${SESSION_3}"],["${SESSION_2}","${SESSION_1}"]]`)
+      .digest('hex')
+      .slice(0, 32);
+    expect(hydrated?.chatTabsRevision).toBe(revision);
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+    });
+    expect(page.nextCursor?.tabOrderVersion).toBe(revision);
   });
 
   it('still hydrates the legacy workspace through its rows', async () => {
     const hydrated = await hydrateWorkspaceSummaries(scope, [LEGACY_WORKTREE]);
+    const revision = createHash('sha384')
+      .update(`["${LEGACY_WORKTREE}", [], []]`)
+      .digest('hex')
+      .slice(0, 32);
     expect(hydrated[0]).toMatchObject({
       worktreeId: LEGACY_WORKTREE,
       chatCount: 1,
       closedChatCount: 0,
+      chatTabsRevision: revision,
     });
   });
 

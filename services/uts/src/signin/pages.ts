@@ -1,3 +1,4 @@
+import { KILO_BRAND, escapeHtml } from '@kilocode/app-shared/auth';
 import {
   AUTO_ROUTING_UTS_SCOPES,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -27,9 +28,12 @@ import {
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
+import type { StaffStepUpPurpose } from './passkey/step-up-purpose';
 import { SIGNIN_SCRIPT_URL } from './script';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
+
+export { escapeHtml };
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
@@ -48,14 +52,6 @@ const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 // Explicit rendering: the page's script renders the widgets, so it can follow the card's width
 // (src/signin/script.ts). `onload` names the global it defines, called once the API is ready.
 const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit&onload=utsTurnstileReady`;
-
-// The static mark from apps/web/src/components/KiloLogo.tsx.
-const KILO_BRAND = `<div class="brand">
-<svg aria-hidden="true" focusable="false" width="36" height="36" viewBox="0 0 100 100">
-<path fill="currentColor" d="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044,71.9096084h9.2592593v7.4074074h-11.6402116l-5.026455-5.026455v-11.6402116h7.4074074v9.2592593ZM77.7777711,71.9096084h-7.4074074v-9.2592593h-9.2592593v-7.4074074h11.6402116l5.026455,5.026455v11.6402116ZM46.2962963,61.1114207h-7.4074074v-7.4074074h7.4074074v7.4074074ZM22.2222222,53.7040133h7.4074074v16.6666667h16.6666667v7.4074074h-19.047619l-5.026455-5.026455v-19.047619ZM77.7777711,38.8888889v7.4074074h-24.0740741v-7.4074074h8.2781918v-9.2592593h-8.2781918v-7.4074074h10.6591442l5.026455,5.026455v11.6402116h8.3884749ZM29.6296296,30.5555556h9.2592593l7.4074074,7.4074074v8.3333333h-7.4074074v-8.3333333h-9.2592593v8.3333333h-7.4074074v-24.0740741h7.4074074v8.3333333ZM46.2962963,30.5555556h-7.4074074v-8.3333333h7.4074074v8.3333333Z"/>
-</svg>
-<span>Kilo</span>
-</div>`;
 
 /**
  * `form-action` also governs where a form submission redirects, so a page whose form ends in an
@@ -102,18 +98,6 @@ function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: 
     // its opener: no client opens the issuer in a popup, so nothing relies on `window.opener`.
     'Cross-Origin-Opener-Policy': 'same-origin',
   };
-}
-
-const ESCAPES: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, character => ESCAPES[character] ?? character);
 }
 
 /** The app (Web) origin of an environment, or null where the table names none. */
@@ -273,13 +257,24 @@ export function passkeyStepUpPage(
   returnTo: string,
   rpId: string,
   recoveryHref: string,
-  sessionId: string
+  sessionId: string,
+  stepUpPurpose: StaffStepUpPurpose | null = null
 ): Response {
+  const prompt =
+    stepUpPurpose === 'staff:sts:secret-crud.manage'
+      ? 'Confirm with your passkey to authorize secret changes on the admin secrets page.'
+      : stepUpPurpose === 'staff:internal-read-proxy:staff.manage'
+        ? 'Confirm with your passkey to authorize internal read-proxy management on the admin read-proxy page.'
+        : stepUpPurpose === 'staff:uts:keys.revoke-kid'
+          ? 'Confirm with your passkey to authorize signing-key revocation on the admin signing-keys page.'
+          : 'Confirm with your passkey to continue to the admin page.';
+  const purposeAttribute =
+    stepUpPurpose === null ? '' : ` data-step-up-purpose="${escapeHtml(stepUpPurpose)}"`;
   return render(
     'Verify your identity',
     'passkey-step-up',
-    `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" hidden></div>
+    `<p>${prompt}</p>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"${purposeAttribute} hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,

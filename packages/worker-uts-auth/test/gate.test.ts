@@ -177,8 +177,7 @@ describe('legacy bearer classification work', () => {
 });
 
 describe('authorization length', () => {
-  // Two header-sized segments and a signature: classification would decode the first one.
-  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+  const OVERSIZED = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
 
   it('refuses an oversized bearer before it reads the token header', async () => {
     const { decide } = await setup();
@@ -199,7 +198,6 @@ describe('authorization length', () => {
 
   it('counts the Bearer prefix toward the shared header limit', async () => {
     const { decide } = await setup();
-    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
     const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
     expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
     expect(await decide(atLimit)).toEqual({ kind: 'legacy' });

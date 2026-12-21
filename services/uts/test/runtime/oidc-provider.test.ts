@@ -288,7 +288,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['EdDSA'],
+      id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
@@ -383,12 +383,12 @@ describe('OIDC authorization code flow', () => {
     });
 
     const idToken = body.id_token ?? '';
-    expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'EdDSA', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
     const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'JWT',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
     // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
     const digest = new Uint8Array(
@@ -429,7 +429,7 @@ describe('OIDC authorization code flow', () => {
         issuer: ISSUER,
         audience: CLIENT_ID,
         typ: 'JWT',
-        algorithms: ['EdDSA'],
+        algorithms: ['ML-DSA-87', 'EdDSA'],
       });
       expect(payload.amr, label).toEqual(expected);
       expect(Object.hasOwn(payload, 'amr'), label).toBe(expected !== undefined);
@@ -1142,7 +1142,7 @@ describe('RFC 9470 acr_values at /authorize', () => {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'JWT',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
     expect(payload.acr).toBe(UTS_ACR_AAL2);
     expect(payload.amr).toEqual(['mfa', 'pop', 'user']);

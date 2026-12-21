@@ -1,5 +1,6 @@
 import { CODE_REVIEW_TERMINAL_REASONS } from '@kilocode/db/schema-types';
 import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from './action-required-shared';
+import type * as TerminalReasonCopyModule from './terminal-reason-copy';
 import {
   getCodeReviewTerminalReasonCopy,
   listAuthoredSummaryBodies,
@@ -153,8 +154,9 @@ describe('getCodeReviewTerminalReasonCopy', () => {
       message: 'The review finished, but its summary was not published to the merge request.',
       checkSummary: 'The review finished, but its summary was not published to the merge request.',
     });
+    expect(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER).toBe('<!-- kilo-review-summary-missing -->');
     expect(copy?.summaryBody.startsWith('<!-- kilo-review -->')).toBe(true);
-    expect(copy?.summaryBody).toContain(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER);
+    expect(copy?.summaryBody).toContain('<!-- kilo-review-summary-missing -->');
     expect(copy?.summaryBody).not.toMatch(/earlier review/i);
   });
 
@@ -165,5 +167,24 @@ describe('getCodeReviewTerminalReasonCopy', () => {
       if (copy) expect(bodies.has(copy.summaryBody)).toBe(true);
     }
     expect(bodies.has(MODEL_NOT_FOUND_SUMMARY_BODY)).toBe(true);
+  });
+
+  // The marker must come from the shared publication contract rather than a
+  // local literal, so the web notice and the GitHub publisher sanitizer cannot
+  // drift apart.
+  it('derives the missing-summary marker from the shared review contract', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@cloud-agent-shared/github-review-target', () => ({
+        GITHUB_REVIEW_SUMMARY_MISSING_MARKER: '<!-- drift-sentinel -->',
+      }));
+      const isolated =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./terminal-reason-copy') as typeof TerminalReasonCopyModule;
+      expect(isolated.REVIEW_SUMMARY_NOT_PUBLISHED_MARKER).toBe('<!-- drift-sentinel -->');
+      expect(
+        isolated.getCodeReviewTerminalReasonCopy('review_summary_not_published')?.summaryBody
+      ).toContain('<!-- drift-sentinel -->');
+    });
+    jest.dontMock('@cloud-agent-shared/github-review-target');
   });
 });

@@ -188,7 +188,7 @@ function harness(
     ...repository,
     cloneRepository: async (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
       for (const detail of options.cloneProgress ?? []) cloneInput.onProgress?.(detail);
-      await cloneRepository(cloneInput);
+      return await cloneRepository(cloneInput);
     },
   };
   const run = (input: EnvironmentBuildInput, signal = new AbortController().signal) =>
@@ -942,7 +942,7 @@ describe('build reporter', () => {
     expect(received).toEqual(lines);
   });
 
-  it('sends the step once, batches lines with a sequence and retains them after a failure', async () => {
+  it('replays an unconfirmed step and line batch under its original sequence after a failure', async () => {
     const batches: EnvironmentBuildEvents[] = [];
     let fail = true;
     const reporter = createBuildReporter({
@@ -968,8 +968,8 @@ describe('build reporter', () => {
     await reporter.flush();
 
     expect(batches).toEqual([
-      { sequence: 1, step: 'setup', logs: ['one', 'two'] },
-      { sequence: 2 },
+      { sequence: 0, step: 'setup', logs: ['one'] },
+      { sequence: 1, logs: ['two'] },
     ]);
   });
 

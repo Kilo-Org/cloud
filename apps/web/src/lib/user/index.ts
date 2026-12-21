@@ -1,6 +1,6 @@
-import { callerAddressOrNull } from '@/lib/auth/caller-address';
+import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { createStripeCustomer, deleteStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
 import { randomUUID } from 'crypto';
@@ -24,6 +24,8 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
+import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   backfillSearchableDisplayName,
@@ -58,6 +60,7 @@ import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
@@ -116,6 +119,8 @@ import {
   user_sign_in_contexts,
   auto_top_up_configs,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
   platform_integrations,
   platform_oauth_credentials,
   platform_access_token_credentials,
@@ -256,7 +261,6 @@ import {
   signupDecide,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
-import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import {
   deletionFenceVerdict,
@@ -273,7 +277,11 @@ import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-se
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { hasProvenPrimaryAddress, type MailboxHandoffReceipt } from '@/lib/user/verified-address';
+import {
+  hasProvenPrimaryAddress,
+  type MailboxHandoffReceipt,
+  type MailboxMethod,
+} from '@/lib/user/verified-address';
 import {
   deleteAllOwnedByUserIdPages,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -318,21 +326,6 @@ if (process.env.NEXT_PUBLIC_POSTHOG_DEBUG) {
   posthogClient.debug();
 }
 
-function getSignupIp(requestHeaders?: Headers): string | null {
-  if (!requestHeaders) return null;
-  // Only platform-set headers may name the signup address: a client can set
-  // or prepend `x-forwarded-for` at will, so trusting its leftmost hop let
-  // any signup present a fresh Bouncer identity per request. On Vercel the
-  // platform headers are always present; outside production (local and test
-  // stacks with no platform in front) the forwarded hop is the only address
-  // there is, so it stays as the fallback. Production without a platform
-  // header fails closed to `signup_ip_unavailable`, as when no header exists.
-  const platformAddress = callerAddressOrNull(requestHeaders);
-  if (platformAddress) return platformAddress;
-  if (process.env.NODE_ENV === 'production') return null;
-  return requestHeaders.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
-}
-
 async function checkNormalizedEmailUnique(
   email: string,
   normalizedEmail: string,
@@ -375,8 +368,8 @@ export type CreateOrUpdateUserOptions = {
   /**
    * Skips Bouncer signup admission. Only for machine-initiated provisioning
    * that has no end user behind it, where admission cannot work and does not
-   * apply: it needs a forwarded client IP (`getSignupIp` reads
-   * `x-forwarded-for`) and `signupRequestSchema` requires one, so a request
+   * apply: it needs a forwarded client IP (`getTrustedSignupClientIp` reads
+   * the platform forwarding header) and `signupRequestSchema` requires one, so a request
    * without an end user always fails closed with `SIGNUP-UNAVAILABLE`. Even
    * given an IP, Bouncer counts admissions per canonical IP, so one server
    * source would exhaust the quota for every tenant after a few accounts.
@@ -785,13 +778,13 @@ async function recordSignupImpactTracking(args: {
   }
 }
 
-type MailboxProofQuarantine = {
+export type MailboxProofQuarantine = {
   quarantined: boolean;
   handoffReceipts: MailboxHandoffReceipt[];
 };
 
 /** Reads the UTS mailbox-proof quarantine state the settlement paths enforce. */
-async function readMailboxProofQuarantine(
+export async function readMailboxProofQuarantine(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<MailboxProofQuarantine> {
@@ -892,6 +885,25 @@ export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<
   return (await accountMailboxProofStanding(db, user)).verified;
 }
 
+/** Reads the account's mailbox-proof quarantine state from the primary database. */
+export async function readAccountMailboxProofQuarantine(
+  userId: string
+): Promise<MailboxProofQuarantine> {
+  return readMailboxProofQuarantine(db, userId);
+}
+
+/**
+ * Reads the mailbox-proof standing of a user with an already-loaded provider list. Passes the
+ * primary database and enforces quarantine, handoff receipts, and production proof observations.
+ */
+export async function userMailboxProofStanding(
+  user: Pick<User, 'id' | 'google_user_email'>,
+  providers?: readonly MailboxMethod[]
+): Promise<MailboxStanding> {
+  if (providers !== undefined) return mailboxProofStanding(db, user, providers);
+  return accountMailboxProofStanding(db, user);
+}
+
 /** The settled state of a verified WorkOS identity on an existing account. */
 export type WorkosSettlement = {
   outcome: 'settled';
@@ -932,6 +944,9 @@ export async function settleWorkosMethod(
   args: CreateOrUpdateUserArgs,
   { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // Read the quarantine state before removing provider rows: handoff receipts and
+  // correction rows cascade with the methods they reference.
+  const quarantine = await readMailboxProofQuarantine(tx, user.id);
   // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
@@ -941,14 +956,23 @@ export async function settleWorkosMethod(
       provider_account_id: user_auth_provider.provider_account_id,
       email: user_auth_provider.email,
       hosted_domain: user_auth_provider.hosted_domain,
+      uts_import_proof: user_auth_provider.uts_import_proof,
     });
   const alreadyLinked = removed.some(
     row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
   );
+  const servingProduction = utsBrowserSessionServingEnvironment() === 'production';
   const claimsUnprovenAccount =
     !alreadyLinked &&
     (removed.length === 0 ||
-      removed.some(row => !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row])));
+      quarantine?.quarantined === true ||
+      removed.some(
+        row =>
+          !hasPagesVerifiedPrimaryAddress(user.google_user_email, [row], {
+            servingProduction,
+            handoffReceipts: quarantine?.handoffReceipts ?? [],
+          })
+      ));
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const backfilledName =
     args.hosted_domain !== null
@@ -1240,7 +1264,7 @@ export async function createOrUpdateUser(
     // sign-in keeps the DIFFERENT-OAUTH refusal below.
     //
     // Linking into an existing account also requires that the account holds a
-    // method that verified its primary address (`hasVerifiedPrimaryAddress`).
+    // method that proved its primary address under the mailbox-proof rules.
     // An account with no provider row predates provider rows or follows an
     // admin reset, and the email auto-link is its only way in, so it counts.
     // Sign-in through the account's own provider resolves by provider identity
@@ -1531,7 +1555,7 @@ export async function createOrUpdateUser(
   )
     throw new Error('Abuser warning: turnstile guid reuse detected ' + turnstile_guid);
 
-  const signupIp = getSignupIp(requestHeaders);
+  const signupIp = requestHeaders ? (getTrustedSignupClientIp(requestHeaders) ?? null) : null;
   if (verifyNewAccountAdmission && !(await verifyNewAccountAdmission())) {
     console.info('[auth] Signup creation outcome', {
       operationId,
@@ -1540,7 +1564,7 @@ export async function createOrUpdateUser(
     });
     return failureResult('ADMISSION_REQUIRED');
   }
-  const bouncerIp = bareIpLiteral(signupIp ?? undefined);
+  const bouncerIp = signupIp ?? undefined;
 
   // Start the UTS email-exists check beside Bouncer's verdict; it is awaited only at its
   // existing check point below, so Bouncer's refusal keeps its exact precedence and Stripe
@@ -1851,6 +1875,8 @@ export type LinkAccountOptions = {
   utsImportProof?: UserAuthProvider['uts_import_proof'];
   auditRequest?: { route: string; ip: string | null };
   noticeRequest?: Awaited<ReturnType<typeof currentSecurityNoticeRequest>>;
+  /** The SSO authority resolved while authorizing this link, reused for the audit row. */
+  ssoAuthority?: SsoDomainAuthority | null;
 };
 
 export async function linkAccountToExistingUser(
@@ -1898,7 +1924,7 @@ export async function linkAccountToExistingUser(
   if (!linkResult.success) {
     // ACCOUNT-ALREADY-LINKED and PROVIDER-ALREADY-LINKED are expected user
     // errors; only LINKING-FAILED indicates a system failure worth Sentry.
-    if (linkResult.error === 'LINKING-FAILED') {
+    if (linkResult.error === PENDING_LINK_FAILURES.linkingFailed) {
       captureException(new Error(`Account linking failed: ${linkResult.error}`), {
         tags: {
           operation: 'account_linking',
@@ -1989,6 +2015,7 @@ export async function linkAccountToExistingUser(
       change: 'link',
       provider: authProviderData.provider,
       request: options?.auditRequest ?? (await currentSignInMethodChangeAuditRequest()),
+      ...(options?.ssoAuthority !== undefined ? { ssoAuthority: options.ssoAuthority } : {}),
     });
 
     // Only the call that wrote the link row reports it, and never the test login.
@@ -2203,6 +2230,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - payment_methods (soft-deleted, address/name/IP fields nulled)
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (FK nulled)
+ * - cloud_agent_feedback (deleted, including feedback text and recent messages)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
  * - Stripe early-fraud-warning/dispute retained user links (FK nulled)
@@ -2230,6 +2258,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   slack_bot_requests, bot_requests,
  *   cloud_agent_code_reviews, review memory feedback/proposals,
  *   device_auth_requests, auto_top_up_configs, auto_routing_custom_routers,
+ *   manual_request_labels, manual_request_label_attempts,
  *   user_github_app_tokens, kiloclaw_instances/inbound_email_aliases/access_codes,
  *   kilo_pass_scheduled_changes, coding_plan_availability_intents,
  *   user_notification_preferences)
@@ -2966,6 +2995,12 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(auto_routing_custom_routers)
     .where(eq(auto_routing_custom_routers.owned_by_user_id, userId));
+  await tx
+    .delete(manual_request_label_attempts)
+    .where(eq(manual_request_label_attempts.user_numeric_id, user.user_numeric_id));
+  await tx
+    .delete(manual_request_labels)
+    .where(eq(manual_request_labels.user_numeric_id, user.user_numeric_id));
   await tx.delete(kiloclaw_access_codes).where(eq(kiloclaw_access_codes.kilo_user_id, userId));
   await tx
     .update(kiloclaw_cli_runs)
@@ -3075,10 +3110,41 @@ export async function anonymizeCloudUserData(
   await tx.delete(user_moderation_mutes).where(eq(user_moderation_mutes.blocker_user_id, userId));
   await tx.delete(user_terms_acceptances).where(eq(user_terms_acceptances.kilo_user_id, userId));
 
-  // Code indexing data
+  // Code indexing data. Personal index vectors live in the vector store under
+  // the derived personal index id; purge them before dropping the manifest rows
+  // so a storage failure rolls back the deletion and can be retried. Accounts
+  // without personal-index metadata skip storage entirely.
+  const personalIndexId = getUserUUID(user);
+  const [personalIndexManifest] = await tx
+    .select({ id: code_indexing_manifest.id })
+    .from(code_indexing_manifest)
+    .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+    .limit(1);
+  const [personalIndexSearch] = await tx
+    .select({ id: code_indexing_search.id })
+    .from(code_indexing_search)
+    .where(eq(code_indexing_search.organization_id, personalIndexId))
+    .limit(1);
+  if (personalIndexManifest || personalIndexSearch) {
+    await getIndexStorage().deleteOrganizationIndex(personalIndexId);
+  }
   await tx.delete(source_embeddings).where(eq(source_embeddings.kilo_user_id, userId));
-  await tx.delete(code_indexing_search).where(eq(code_indexing_search.kilo_user_id, userId));
-  await tx.delete(code_indexing_manifest).where(eq(code_indexing_manifest.kilo_user_id, userId));
+  await tx
+    .delete(code_indexing_search)
+    .where(
+      or(
+        eq(code_indexing_search.kilo_user_id, userId),
+        eq(code_indexing_search.organization_id, personalIndexId)
+      )
+    );
+  await tx
+    .delete(code_indexing_manifest)
+    .where(
+      or(
+        eq(code_indexing_manifest.kilo_user_id, userId),
+        eq(code_indexing_manifest.organization_id, personalIndexId)
+      )
+    );
 
   // ── 3. Anonymize PII in retained tables ──────────────────────────────
 
@@ -3359,10 +3425,7 @@ export async function anonymizeCloudUserData(
     .set({ kilo_user_id: null })
     .where(eq(user_feedback.kilo_user_id, userId));
 
-  await tx
-    .update(cloud_agent_feedback)
-    .set({ kilo_user_id: null })
-    .where(eq(cloud_agent_feedback.kilo_user_id, userId));
+  await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
   await tx
     .update(stripe_early_fraud_warning_cases)
     .set({ kilo_user_id: null })
@@ -3450,6 +3513,7 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateOpenAiChatGptConnectorCache(userId);
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
@@ -3460,6 +3524,7 @@ export async function softDeleteUser(userId: string) {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateOpenAiChatGptConnectorCache(userId);
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
 }
 
@@ -3749,9 +3814,9 @@ export async function getWorkOSOrganization(domain: string) {
 }
 
 type LinkAuthErrors =
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
+  | typeof PENDING_LINK_FAILURES.accountAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.providerAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.linkingFailed
   | 'SIGNUP-UNAVAILABLE';
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
@@ -3779,7 +3844,7 @@ export async function linkAuthProviderToUser(
   );
 
   if (existing_kilo_user_id && existing_kilo_user_id !== kiloUserId) {
-    return failureResult('ACCOUNT-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.accountAlreadyLinked);
   }
 
   // Check if user already has this provider linked
@@ -3796,7 +3861,7 @@ export async function linkAuthProviderToUser(
     if (existingProvider.provider_account_id === authProviderData.provider_account_id) {
       return successResult({ linkedAt: null });
     }
-    return failureResult('PROVIDER-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.providerAlreadyLinked);
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
@@ -3838,7 +3903,7 @@ export async function linkAuthProviderToUser(
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
     if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
-      return 'ACCOUNT-ALREADY-LINKED' as const;
+      return PENDING_LINK_FAILURES.accountAlreadyLinked;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
     if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
@@ -3848,12 +3913,12 @@ export async function linkAuthProviderToUser(
     ? await withWebAuthorityWriter(linkLocked)
     : await db.transaction(linkLocked);
   if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
-  if (linkedRows === null) return failureResult('LINKING-FAILED');
-  if (linkedRows === 'ACCOUNT-ALREADY-LINKED') return failureResult(linkedRows);
+  if (linkedRows === null) return failureResult(PENDING_LINK_FAILURES.linkingFailed);
+  if (linkedRows === PENDING_LINK_FAILURES.accountAlreadyLinked) return failureResult(linkedRows);
   const [newAuthProvider] = linkedRows;
 
   if (!newAuthProvider) {
-    return failureResult('LINKING-FAILED');
+    return failureResult(PENDING_LINK_FAILURES.linkingFailed);
   }
 
   return successResult({ linkedAt: newAuthProvider.created_at });

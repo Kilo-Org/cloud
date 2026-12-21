@@ -27,6 +27,7 @@ const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const LOW_BALANCE_SCOPE = 'notifications:low-balance.dispatch';
 const INTERNAL_CALL_SCOPE = 'notifications:internal.call';
 const LEGACY_SECRET = 'legacy-internal-value';
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 const STS_MODE = {
   STS_ENVIRONMENT: 'production',
   STS_RESOURCE_ORIGIN: ORIGIN,
@@ -315,7 +316,9 @@ describe('POST /internal/v1/dispatch with the gateway contract always on', () =>
 
   it('does not select the Gateway contract from an over-limit signed bearer', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, { padding: 'x'.repeat(8_192) });
+    const token = await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
+      padding: 'x'.repeat(MAX_AUTHORIZATION_LENGTH),
+    });
     const result = await send(stsEnv(), {
       body: LOW_BALANCE_BODY,
       credentials: { authorization: `Bearer ${token}` },

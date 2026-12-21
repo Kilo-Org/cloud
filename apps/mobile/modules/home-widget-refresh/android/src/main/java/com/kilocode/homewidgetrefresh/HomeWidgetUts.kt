@@ -71,32 +71,44 @@ internal object HomeWidgetUts {
   private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, BASE64)
 
   private fun jwk(key: ECPublicKey): JSONObject {
+    val isP384 = key.params.order.bitLength() > 256
+    val coordBytes = if (isP384) 48 else 32
+    val crv = if (isP384) "P-384" else "P-256"
     val x = key.w.affineX.toByteArray()
     val y = key.w.affineY.toByteArray()
     return JSONObject()
-      .put("crv", "P-256").put("kty", "EC")
-      .put("x", encoded(unsigned32(x))).put("y", encoded(unsigned32(y)))
+      .put("crv", crv).put("kty", "EC")
+      .put("x", encoded(unsignedFixed(x, coordBytes))).put("y", encoded(unsignedFixed(y, coordBytes)))
   }
 
-  private fun unsigned32(bytes: ByteArray): ByteArray {
-    require(bytes.size <= 32 || (bytes.size == 33 && bytes[0] == 0.toByte()))
-    val size = minOf(bytes.size, 32)
-    return ByteArray(32).also { bytes.copyInto(it, 32 - size, bytes.size - size) }
+  private fun unsignedFixed(bytes: ByteArray, length: Int): ByteArray {
+    require(bytes.size <= length || (bytes.size == length + 1 && bytes[0] == 0.toByte()))
+    val size = minOf(bytes.size, length)
+    return ByteArray(length).also { bytes.copyInto(it, length - size, bytes.size - size) }
   }
+
+  private fun generateAndroidEcKey(alias: String, curve: String, digest: String) =
+    KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+      initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+        .setAlgorithmParameterSpec(ECGenParameterSpec(curve))
+        .setDigests(digest)
+        .build())
+      generateKeyPair()
+    }
 
   fun createKey(environment: String): Map<String, String> {
     val target = target("native:$environment:${UUID.randomUUID()}")
-    val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
-      initialize(KeyGenParameterSpec.Builder(target.key, KeyProperties.PURPOSE_SIGN)
-        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-        .setDigests(KeyProperties.DIGEST_SHA256)
-        .build())
-      generateKeyPair()
+    val pair = try {
+      generateAndroidEcKey(target.key, "secp384r1", KeyProperties.DIGEST_SHA384)
+    } catch (_: Exception) {
+      // Fall back to P-256 on legacy Android Keystore implementations that reject secp384r1
+      // so previously supported devices never lose home-widget capability.
+      generateAndroidEcKey(target.key, "secp256r1", KeyProperties.DIGEST_SHA256)
     }
     try {
       val point = jwk(pair.public as ECPublicKey)
       // RFC 7638 mandates a compact, lexicographically ordered JSON object.
-      val canonical = "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"${point.getString("x")}\",\"y\":\"${point.getString("y")}\"}"
+      val canonical = "{\"crv\":\"${point.getString("crv")}\",\"kty\":\"EC\",\"x\":\"${point.getString("x")}\",\"y\":\"${point.getString("y")}\"}"
       val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
       return mapOf("key" to target.key, "thumbprint" to encoded(digest))
     } catch (error: Exception) {
@@ -109,7 +121,11 @@ internal object HomeWidgetUts {
     val store = keyStore()
     val key = store.getKey(target.key, null) as PrivateKey
     val public = store.getCertificate(target.key).publicKey as ECPublicKey
-    val header = JSONObject().put("typ", "dpop+jwt").put("alg", "ES256").put("jwk", jwk(public))
+    val isP384 = public.params.order.bitLength() > 256
+    val alg = if (isP384) "ES384" else "ES256"
+    val sigAlg = if (isP384) "SHA384withECDSA" else "SHA256withECDSA"
+    val coordBytes = if (isP384) 48 else 32
+    val header = JSONObject().put("typ", "dpop+jwt").put("alg", alg).put("jwk", jwk(public))
     val claims = JSONObject(HomeWidgetUtsPolicy.proofClaims(
       htu = target.issuer + "/token",
       iat = System.currentTimeMillis() / 1000,
@@ -117,15 +133,16 @@ internal object HomeWidgetUts {
       nonce = nonce,
     ))
     val message = encoded(header.toString().toByteArray(Charsets.UTF_8)) + "." + encoded(claims.toString().toByteArray(Charsets.UTF_8))
-    val der = Signature.getInstance("SHA256withECDSA").run {
+    val der = Signature.getInstance(sigAlg).run {
       initSign(key)
       update(message.toByteArray(Charsets.US_ASCII))
       sign()
     }
-    require(der.size >= 8 && der[0] == 0x30.toByte() && der[1].toInt() == der.size - 2 && der[2] == 2.toByte())
-    val rEnd = 4 + der[3].toInt()
-    require(rEnd in 5..der.size - 3 && der[rEnd] == 2.toByte() && rEnd + 2 + der[rEnd + 1].toInt() == der.size)
-    val signature = unsigned32(der.copyOfRange(4, rEnd)) + unsigned32(der.copyOfRange(rEnd + 2, der.size))
+    require(der.size >= 8 && der[0] == 0x30.toByte() && (der[1].toInt() and 0xff) == der.size - 2 && der[2] == 2.toByte())
+    val rLen = der[3].toInt() and 0xff
+    val rEnd = 4 + rLen
+    require(rEnd in 5..der.size - 3 && der[rEnd] == 2.toByte() && rEnd + 2 + (der[rEnd + 1].toInt() and 0xff) == der.size)
+    val signature = unsignedFixed(der.copyOfRange(4, rEnd), coordBytes) + unsignedFixed(der.copyOfRange(rEnd + 2, der.size), coordBytes)
     return message + "." + encoded(signature)
   }
 

@@ -16,8 +16,12 @@ import path from 'node:path';
 import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
+  WorkloadFailure,
+  WorkloadPhase,
 } from '../../../src/shared/control-diagnostics.js';
 import { readMemTotalBytes } from '../tool-cgroup.js';
+
+export type { WorkloadFailure, WorkloadPhase } from '../../../src/shared/control-diagnostics.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
 export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
@@ -62,30 +66,6 @@ export const WORKLOAD_DEFAULT_CPU_WEIGHT = 100;
 export const CGROUP_FS_MAGIC = 0x63677270;
 
 const MAX_EVACUATION_PASSES = 3;
-
-export type WorkloadFailure =
-  | 'flag_off'
-  | 'no_finite_limit'
-  | 'below_minimum'
-  | 'not_delegated'
-  | 'occupied'
-  | 'controller_unavailable'
-  | 'readback_mismatch'
-  | 'write_failed'
-  | 'oom_score_write_failed'
-  | 'unavailable'
-  | 'pid_changed'
-  | 'membership_unconfirmed';
-
-export type WorkloadPhase =
-  | 'probe'
-  | 'applied'
-  | 'protection'
-  | 'migration'
-  | 'oom'
-  | 'stats'
-  | 'rollback'
-  | 'failed';
 
 export type WorkloadLimitSource = 'cgroup' | 'explicit' | 'meminfo';
 

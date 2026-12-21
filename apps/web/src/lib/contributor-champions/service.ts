@@ -191,6 +191,64 @@ async function grantContributorChampionCredit(
   return { grantedMicrodollars, failed: false };
 }
 
+async function enrollContributorMembershipWithCredit(input: {
+  contributorId: string;
+  selectedTier: ContributorTier;
+  enrolledTier: ContributorTier;
+  creditAmountMicrodollars: number;
+  linkedKiloUserId: string | null;
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+
+  return db.transaction(async tx => {
+    // Lock the contributor row to serialize concurrent enrollments; the credit window
+    // is read after the lock.
+    await tx.execute(
+      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${input.contributorId} FOR UPDATE`
+    );
+
+    const existing = await readContributorMembershipCreditState(tx, input.contributorId);
+    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
+
+    await tx
+      .insert(contributor_champion_memberships)
+      .values({
+        contributor_id: input.contributorId,
+        selected_tier: input.selectedTier,
+        enrolled_tier: input.enrolledTier,
+        enrolled_at: now,
+        credit_amount_microdollars: input.creditAmountMicrodollars,
+        linked_kilo_user_id: input.linkedKiloUserId,
+      })
+      .onConflictDoUpdate({
+        target: contributor_champion_memberships.contributor_id,
+        set: {
+          selected_tier: input.selectedTier,
+          enrolled_tier: input.enrolledTier,
+          enrolled_at: now,
+          credit_amount_microdollars: input.creditAmountMicrodollars,
+          linked_kilo_user_id: input.linkedKiloUserId,
+          // Preserve the credit window columns across a re-enrollment; clearing them
+          // would restart the 30-day cycle.
+          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
+          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
+          updated_at: sql`now()`,
+        },
+      });
+
+    // Grants the part of the target amount the current window has not granted yet.
+    const grant = await grantContributorChampionCredit(tx, {
+      contributorId: input.contributorId,
+      linkedKiloUserId: input.linkedKiloUserId,
+      targetMicrodollars: input.creditAmountMicrodollars,
+      window,
+      now,
+    });
+
+    return grant.grantedMicrodollars > 0;
+  });
+}
+
 const SEARCH_PULL_REQUEST_LIST_ITEM_SCHEMA = z.object({
   number: z.number().int().nonnegative(),
   html_url: z.string().url(),
@@ -943,55 +1001,12 @@ export async function enrollContributorChampion(input: {
   // email-derived match so re-enrolling a manually enrolled contributor still grants credits.
   const linkedKiloUserId = row.linkedKiloUserId ?? row.linkedUserId;
 
-  const now = new Date().toISOString();
-
-  // Use a transaction with FOR UPDATE on the contributor row to serialize concurrent
-  // enrollments; the credit window is read after the lock.
-  const creditGranted = await db.transaction(async tx => {
-    // Lock the contributor row for the duration of this transaction so concurrent
-    // enroll requests are serialized rather than racing.
-    await tx.execute(
-      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${input.contributorId} FOR UPDATE`
-    );
-
-    const existing = await readContributorMembershipCreditState(tx, input.contributorId);
-    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
-
-    await tx
-      .insert(contributor_champion_memberships)
-      .values({
-        contributor_id: input.contributorId,
-        selected_tier: row.selectedTier ?? resolvedTier,
-        enrolled_tier: resolvedTier,
-        enrolled_at: now,
-        credit_amount_microdollars: creditAmountMicrodollars,
-        linked_kilo_user_id: linkedKiloUserId,
-      })
-      .onConflictDoUpdate({
-        target: contributor_champion_memberships.contributor_id,
-        set: {
-          selected_tier: row.selectedTier ?? resolvedTier,
-          enrolled_tier: resolvedTier,
-          enrolled_at: now,
-          credit_amount_microdollars: creditAmountMicrodollars,
-          linked_kilo_user_id: linkedKiloUserId,
-          // Preserve the credit window columns across a re-enrollment.
-          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
-          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
-          updated_at: sql`now()`,
-        },
-      });
-
-    // Grants the part of the target amount the current window has not granted yet.
-    const grant = await grantContributorChampionCredit(tx, {
-      contributorId: input.contributorId,
-      linkedKiloUserId,
-      targetMicrodollars: creditAmountMicrodollars,
-      window,
-      now,
-    });
-
-    return grant.grantedMicrodollars > 0;
+  const creditGranted = await enrollContributorMembershipWithCredit({
+    contributorId: input.contributorId,
+    selectedTier: row.selectedTier ?? resolvedTier,
+    enrolledTier: resolvedTier,
+    creditAmountMicrodollars,
+    linkedKiloUserId,
   });
 
   return {
@@ -1137,12 +1152,11 @@ export async function refreshContributorChampionCredits(): Promise<CreditRefresh
         // lock is held until the transaction commits. If another cron run already
         // claimed this row, it will be skipped.
         const rows = await tx.execute<{
-          id: string;
           contributor_id: string;
           credit_amount_microdollars: string;
           linked_kilo_user_id: string | null;
         }>(sql`
-          SELECT id, contributor_id, credit_amount_microdollars, linked_kilo_user_id
+          SELECT contributor_id, credit_amount_microdollars, linked_kilo_user_id
           FROM contributor_champion_memberships
           WHERE id = ${id}
             AND enrolled_tier IS NOT NULL
@@ -1157,45 +1171,22 @@ export async function refreshContributorChampionCredits(): Promise<CreditRefresh
 
         summary.processed += 1;
 
-        if (!row.linked_kilo_user_id) {
-          summary.skippedNoUser += 1;
-          return;
-        }
-
-        const [linkedUser] = await tx
-          .select()
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, row.linked_kilo_user_id))
-          .limit(1);
-
-        if (!linkedUser) {
-          summary.skippedNoUser += 1;
-          return;
-        }
-
-        const amountUsd = fromMicrodollars(Number(row.credit_amount_microdollars));
-        const result = await grantCreditForCategory(linkedUser, {
-          credit_category: 'contributor-champion-credits',
-          amount_usd: amountUsd,
-          expiry_hours: CREDIT_EXPIRY_HOURS,
-          counts_as_selfservice: false,
-          dbOrTx: tx,
+        const grant = await grantContributorChampionCredit(tx, {
+          contributorId: row.contributor_id,
+          linkedKiloUserId: row.linked_kilo_user_id,
+          targetMicrodollars: Number(row.credit_amount_microdollars),
+          // Candidates are outside the 30-day window, so the grant opens a new one
+          // with the full monthly amount.
+          window: { active: false, grantedMicrodollars: 0 },
+          now: new Date().toISOString(),
         });
 
-        if (result.success) {
-          await tx
-            .update(contributor_champion_memberships)
-            .set({
-              credits_last_granted_at: new Date().toISOString(),
-              // The refresh opens a new window with the full monthly amount.
-              credits_window_granted_microdollars: Number(row.credit_amount_microdollars),
-              updated_at: sql`now()`,
-            })
-            .where(eq(contributor_champion_memberships.id, row.id));
-
-          summary.granted += 1;
-        } else {
+        if (grant.failed) {
           summary.errored += 1;
+        } else if (grant.grantedMicrodollars <= 0) {
+          summary.skippedNoUser += 1;
+        } else {
+          summary.granted += 1;
         }
       });
     } catch (error) {
@@ -1411,52 +1402,12 @@ export async function manualEnrollContributor(input: {
     throw new Error('Failed to create contributor record');
   }
 
-  const now = new Date().toISOString();
-
-  // Serialize concurrent manual enrollments on the contributor row, then read the
-  // credit window under that lock.
-  const creditGranted = await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT id FROM contributor_champion_contributors WHERE id = ${contributorId} FOR UPDATE`
-    );
-
-    const existing = await readContributorMembershipCreditState(tx, contributorId);
-    const window = existing?.window ?? { active: false, grantedMicrodollars: 0 };
-
-    await tx
-      .insert(contributor_champion_memberships)
-      .values({
-        contributor_id: contributorId,
-        selected_tier: resolvedTier,
-        enrolled_tier: resolvedTier,
-        enrolled_at: now,
-        credit_amount_microdollars: creditAmountMicrodollars,
-        linked_kilo_user_id: linkedKiloUserId,
-      })
-      .onConflictDoUpdate({
-        target: contributor_champion_memberships.contributor_id,
-        set: {
-          selected_tier: resolvedTier,
-          enrolled_tier: resolvedTier,
-          enrolled_at: now,
-          credit_amount_microdollars: creditAmountMicrodollars,
-          linked_kilo_user_id: linkedKiloUserId,
-          // Preserve the credit window — clearing it would restart the 30-day cycle.
-          credits_last_granted_at: sql`contributor_champion_memberships.credits_last_granted_at`,
-          credits_window_granted_microdollars: sql`contributor_champion_memberships.credits_window_granted_microdollars`,
-          updated_at: sql`now()`,
-        },
-      });
-
-    const grant = await grantContributorChampionCredit(tx, {
-      contributorId,
-      linkedKiloUserId,
-      targetMicrodollars: creditAmountMicrodollars,
-      window,
-      now,
-    });
-
-    return grant.grantedMicrodollars > 0;
+  const creditGranted = await enrollContributorMembershipWithCredit({
+    contributorId,
+    selectedTier: resolvedTier,
+    enrolledTier: resolvedTier,
+    creditAmountMicrodollars,
+    linkedKiloUserId,
   });
 
   return {

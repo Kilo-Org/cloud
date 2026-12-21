@@ -3,10 +3,10 @@ import {
   internalBotUserEmail,
   internalBotUserId,
 } from './bot-identities';
-import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS } from './token';
+import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS } from './token';
 
 /** Design 5.3: the longest lifetime a CI bot token may carry: 1 hour, for the bench jobs. */
-export const UTS_CI_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+export const UTS_CI_TOKEN_MAX_LIFETIME_SECONDS = UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS;
 
 /** The one fixed payer organization of every per-job Gateway CI bot: the Kilo organization. */
 export const KILO_CI_BOT_PAYER_ORGANIZATION_ID = INTERNAL_BOT_PAYER_ORGANIZATION_ID;

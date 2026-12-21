@@ -4,8 +4,13 @@ import {
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  isOrganizationOnlyGithubAppPermissions,
 } from '@kilocode/sts-contracts';
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import {
+  classifyGitHubRateLimitPhrase,
+  fetchWithTimeout,
+  readBoundedBody,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 
@@ -51,8 +56,11 @@ const AccessTokenSchema = z.object({
   expires_at: z.iso.datetime(),
   /** Always present in practice; a token whose answer omits it is unverified. */
   permissions: z.record(z.string(), z.enum(['read', 'write'])),
-  /** Present when the request named repositories; absent means the installation's whole set. */
-  repositories: z.array(z.object({ full_name: z.string().min(1) })),
+  /**
+   * Present for repository-scoped tokens; omitted by GitHub when a token carries only
+   * organization-level permissions (for example `members: read`) and zero repository permissions.
+   */
+  repositories: z.array(z.object({ full_name: z.string().min(1) })).optional(),
   repository_selection: z.enum(['all', 'selected']),
 });
 
@@ -83,13 +91,14 @@ export function classifyGithubFailure(
 ): GithubAppTokenFailureCause {
   if (status !== 403 && status !== 429) return 'other';
   const text = message?.toLowerCase() ?? '';
-  if (text.includes('secondary rate limit') || text.includes('abuse detection')) {
+  const signal = classifyGitHubRateLimitPhrase(text);
+  if (signal === 'secondary_limit' || signal === 'abuse_detection') {
     return 'secondary_rate_limit';
   }
   if (status === 429) return 'rate_limit';
   if (text.includes('installation has been suspended')) return 'installation_suspended';
   if (text.includes('ip allow list')) return 'ip_allow_list';
-  if (text.includes('rate limit exceeded')) return 'rate_limit';
+  if (signal === 'primary_limit') return 'rate_limit';
   return 'forbidden';
 }
 
@@ -497,11 +506,45 @@ export class GithubAppTokens {
     ) {
       return await reject('the expiry is outside one hour from now');
     }
+    const orgOnly = isOrganizationOnlyGithubAppPermissions(permissions);
+    const returnedRepos = answer.repositories;
+    const hasReturnedRepos = returnedRepos !== undefined && returnedRepos.length > 0;
+    const isOrgOnlyUnscoped = orgOnly && !hasReturnedRepos;
+
+    for (const [name, level] of Object.entries(answer.permissions)) {
+      // GitHub adds `metadata: read` only on repository-scoped tokens; on an org-only token whose
+      // `repositories` list is absent or empty, even `metadata: read` is refused fail-closed.
+      if (!isOrgOnlyUnscoped && name === 'metadata' && level === 'read') continue;
+      if (!Object.hasOwn(permissions, name) || permissions[name] !== level) {
+        return await reject('the token carries a permission that was not asked for');
+      }
+    }
+    for (const [name, level] of Object.entries(permissions)) {
+      if (!Object.hasOwn(answer.permissions, name) || answer.permissions[name] !== level) {
+        return await reject('the token is missing a permission that was asked for');
+      }
+    }
+
+    if (isOrgOnlyUnscoped) {
+      return {
+        status: 'created',
+        token: {
+          token: answer.token,
+          expiresAt,
+          repositories: [],
+          permissions: answer.permissions,
+        },
+      };
+    }
+
     if (answer.repository_selection !== 'selected') {
       return await reject('the token reaches more than the repositories asked');
     }
+    if (returnedRepos === undefined) {
+      return await reject('the token answer omitted repositories');
+    }
     const asked = new Set(repositories.map(name => name.toLowerCase()));
-    const returned = answer.repositories.map(repository => repository.full_name.toLowerCase());
+    const returned = returnedRepos.map(repository => repository.full_name.toLowerCase());
     if (
       returned.length !== asked.size ||
       returned.some(name => !asked.has(name)) ||
@@ -509,24 +552,12 @@ export class GithubAppTokens {
     ) {
       return await reject('the token reaches other repositories');
     }
-    for (const [name, level] of Object.entries(answer.permissions)) {
-      // GitHub adds `metadata: read` to every installation token.
-      if (name === 'metadata' && level === 'read') continue;
-      if (permissions[name] !== level) {
-        return await reject('the token carries a permission that was not asked for');
-      }
-    }
-    for (const [name, level] of Object.entries(permissions)) {
-      if (answer.permissions[name] !== level) {
-        return await reject('the token is missing a permission that was asked for');
-      }
-    }
     return {
       status: 'created',
       token: {
         token: answer.token,
         expiresAt,
-        repositories: answer.repositories.map(repository => repository.full_name),
+        repositories: returnedRepos.map(repository => repository.full_name),
         permissions: answer.permissions,
       },
     };

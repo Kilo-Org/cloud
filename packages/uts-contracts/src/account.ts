@@ -215,7 +215,10 @@ export type BotKeyList = z.infer<typeof BotKeyListSchema>;
  */
 export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
 
-export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+/** The lowercase-hex SHA-256 of a PAT or bot key, shared by the request contract and lookup. */
+export const PAT_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+export const PatHashSchema = z.string().regex(PAT_HASH_PATTERN);
 
 /** The hash-only lookup request both credential lookups take. */
 const HashLookupRequestSchema = z.strictObject({ hash: PatHashSchema });

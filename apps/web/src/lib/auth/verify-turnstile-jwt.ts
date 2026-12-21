@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { TURNSTILE_VERIFICATION_COOKIE_NAME } from '@/lib/auth/turnstile-verification';
 
 const turnstileJwtPayloadSchema = z.object({
   /**
@@ -25,11 +26,7 @@ export type TurnstileJwtVerification =
   | { ok: false; reason: 'invalid'; error: unknown }
   | { ok: false; reason: 'ip_mismatch'; tokenIp: string; clientIp: string | undefined };
 
-/**
- * Verifies a `turnstile_jwt` value: an HS256 signature under its purpose key
- * (`purpose-jwt-secret.ts`), the payload shape, and the trusted client address
- * the token binds.
- */
+/** Verifies a Turnstile JWT value: signature, payload shape, and bound trusted client address. */
 export async function verifyTurnstileJwtValue(
   value: string | undefined,
   requestHeaders: Headers
@@ -52,8 +49,6 @@ export async function verifyTurnstileJwtValue(
 
 /**
  * Verify Turnstile JWT cookie and validate IP address.
- * Returns the verified token payload or an error response.
- *
  * @param context - Context string for logging (e.g., 'check-domain', 'sso-organizations')
  * @returns Verified token payload on success, or NextResponse with error on failure
  */
@@ -64,7 +59,7 @@ export async function verifyTurnstileJWT(
 > {
   const warnInSentry = sentryLogger(context, 'warning');
   const verification = await verifyTurnstileJwtValue(
-    (await cookies()).get('turnstile_jwt')?.value,
+    (await cookies()).get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
     await headers()
   );
   if (verification.ok) return { success: true, token: verification.payload };

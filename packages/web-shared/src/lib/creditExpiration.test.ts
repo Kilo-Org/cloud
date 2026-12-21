@@ -603,6 +603,45 @@ describe('processLocalExpirations', () => {
     expect(expirationTxns).toHaveLength(1);
   });
 
+  it('ignores fully exhausted earlier lots when refreshing next_credit_expiration_at', async () => {
+    const user = await insertMigratedTestUser({
+      microdollars_used: 5_000_000,
+      total_microdollars_acquired: 5_000_000,
+      next_credit_expiration_at: '2024-01-10T00:00:00Z',
+    });
+    await db.insert(creditTransactionsTable).values([
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 5_000_000,
+        consumed_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: '2024-02-01T00:00:00Z',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+      },
+      {
+        kilo_user_id: user.id,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: '2024-03-01T00:00:00Z',
+        expiration_baseline_microdollars_used: 5_000_000,
+        original_baseline_microdollars_used: 0,
+      },
+    ]);
+
+    const result = await processLocalExpirations(user.id, new Date('2024-01-15'));
+
+    expect(new Date(result.next_credit_expiration_at ?? '').toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z'
+    );
+    const updatedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(new Date(updatedUser!.next_credit_expiration_at ?? '').toISOString()).toBe(
+      '2024-03-01T00:00:00.000Z'
+    );
+  });
+
   it('returns current state when no expirations are due', async () => {
     const user = await insertMigratedTestUser({
       microdollars_used: 0,

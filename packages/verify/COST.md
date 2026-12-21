@@ -103,7 +103,8 @@ requests that hold a last good set by at most 1 s per attempt (`JWKS_STALE_WAIT_
 retry wait, then the last good set serves; a hanging feed delays requests (only once the head is
 over 30 s old) by at most 2.5 s for a head-only refresh or 5 s for a changed-list refresh
 (`FEED_FETCH_TIMEOUT_MS` per stage; a head hedges to the second object after 0.3 s with 1.4 s per
-object, and a list reads sequentially with 1 s per object plus 0.5 s reserve), once per retry wait;
+object and keeps a healthy primary eligible through the combined 1.7 s window, and a list reads
+sequentially with 1 s per object plus 0.5 s reserve), once per retry wait;
 a PAT request reads the feed on each side of its lookup, so it can wait for two such attempts (at
 most 5 s head-only, or 10 s if both fetches observe changed lists).
 A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 7.5 s key-set or bootstrap timeout,

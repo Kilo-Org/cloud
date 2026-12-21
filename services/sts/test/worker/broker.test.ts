@@ -168,6 +168,48 @@ describe('SecretsBroker', () => {
     });
   });
 
+  it('hints a 5 second retry when an unconditional read loses its bundle object connection', async () => {
+    let hops = 0;
+    standInBundleObject(() => {
+      hops++;
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: 5,
+    });
+    // One hop only: a delivery can already have committed its audit row, so the broker
+    // must not retry inline and audit the same read twice.
+    expect(hops).toBe(1);
+  });
+
+  it('keeps the 30 second hint for a conditional revalidation that loses its connection', async () => {
+    standInBundleObject(() => {
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // A caller sending ifNoneMatch still holds a bundle, so it is not cold and keeps 30 s.
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      { ifNoneMatch: '"0123456789abcdef"' },
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+  });
+
   it('refuses malformed Worker RPC input before the bundle hop', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});

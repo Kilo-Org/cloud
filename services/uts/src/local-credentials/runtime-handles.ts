@@ -8,10 +8,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { base64url } from 'jose';
 import { byteaParameter } from '../bff/session-queries';
-import { withIdentityStore } from '../db/client';
+import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
 import { sandboxSessionBinding } from '../sso-authority/prefetch';
-import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
+import { resolveOrgAuthorityOrNull, type OrgAuthorityAnswer } from '../sso-authority/ports';
 import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused as refused,
@@ -53,22 +53,27 @@ export async function handleRuntimeHandleRequest(
       const hash = await sha256(secret);
       const previousHash = previous === null ? null : await sha256(previous);
       const { binding } = input.data;
-      const row = await withIdentityStore(connectionString, deps.context, async store => {
-        const grant = await store.drizzle(db =>
-          sandboxSessionBinding(db, binding.sandboxSessionKey ?? '')
+      const session = createIdentityStoreSession(connectionString, deps.context);
+      const row = await session.scope(async () => {
+        const grant = await session.access(store =>
+          store.drizzle(db => sandboxSessionBinding(db, binding.sandboxSessionKey ?? ''))
         );
-        const authority =
-          grant === null
-            ? null
-            : await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
-        return store.transaction(tx =>
-          issueRuntimeHandle(
-            tx,
-            deps.config.environment,
-            byteaParameter(hash),
-            previousHash && byteaParameter(previousHash),
-            binding,
-            authority
+        if (grant === null) return null;
+        let authority: OrgAuthorityAnswer | null = null;
+        if (grant.orgId !== null) {
+          session.release();
+          authority = await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
+        }
+        return await session.access(store =>
+          store.transaction(tx =>
+            issueRuntimeHandle(
+              tx,
+              deps.config.environment,
+              byteaParameter(hash),
+              previousHash && byteaParameter(previousHash),
+              binding,
+              authority
+            )
           )
         );
       });

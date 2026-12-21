@@ -191,6 +191,19 @@ it.each([
   expect(mockMintTicket).not.toHaveBeenCalled();
 });
 
+it('refuses an expired browser session before the ticket', async () => {
+  mockCredentialIssuance.mockResolvedValue({
+    ...auth,
+    utsBrowserSession: {
+      ...auth.utsBrowserSession,
+      expiresAt: Math.floor(Date.now() / 1000) - 1,
+    },
+  });
+
+  await expect(issuePreviewOpen(entry)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockMintTicket).not.toHaveBeenCalled();
+});
+
 it('refuses a binding another pepper rotated before the ticket', async () => {
   mockCredentialIssuance.mockResolvedValue({ ...auth, webSessionPepper: 'rotated' });
 

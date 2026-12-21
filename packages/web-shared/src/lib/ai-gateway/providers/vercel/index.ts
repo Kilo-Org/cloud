@@ -6,7 +6,6 @@ import {
   AzureCredentialsSchema,
   BedrockCredentialsSchema,
   getRequestIgnoredVercelProviderIds,
-  getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
   normalizeInferenceProviderId,
   normalizeVercelInferenceProviderIdForRouting,
@@ -714,9 +713,7 @@ export function getAnthropicProviderOptionsForVercel(
 export function getVercelInferenceProviderConfigForUserByok(
   provider: BYOKResult
 ): [VercelUserByokInferenceProviderId, VercelInferenceProviderConfig[]] {
-  const key = VercelUserByokInferenceProviderIdSchema.parse(
-    getVercelProviderIdForUserByok(provider.providerId)
-  );
+  const key = VercelUserByokInferenceProviderIdSchema.parse(provider.providerId);
 
   const list = new Array<VercelInferenceProviderConfig>();
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { captureException } from '@sentry/nextjs';
 import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -108,7 +109,7 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return redirectTo(`${pendingLinkPageUrl}?error=EXPIRED`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_FAILURES.expired}`);
   }
 
   const session = await getUserFromSessionForCredentialIssuance();
@@ -129,7 +130,7 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
     return redirectTo(`${pendingLinkPageUrl}?error=SESSION_REQUIRED`);
   }
   if (sessionUser.id !== row.kilo_user_id) {
-    return redirectTo(`${pendingLinkPageUrl}?error=WRONG_ACCOUNT`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_FAILURES.wrongAccount}`);
   }
   return redirectTo(`${pendingLinkPageUrl}?confirm=1`);
 });
@@ -154,7 +155,7 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
@@ -182,9 +183,9 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   }
 
   if (sessionUser.id !== row.kilo_user_id) {
-    return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.wrongAccount }, { status: 403 });
   }
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user: sessionUser,
     change: 'link',
     provider: row.provider,
@@ -202,14 +203,14 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     if (refusal) return refusal;
   }
 
-  const completed = await completePendingLink(secret, sessionUser.id);
+  const completed = await completePendingLink(secret, sessionUser.id, ssoAuthority);
   if (completed.status === 'failed') {
-    if (completed.reason === 'EXPIRED' && !(await isPendingLinkLive(secret))) {
+    if (completed.reason === PENDING_LINK_FAILURES.expired && !(await isPendingLinkLive(secret))) {
       await clearPendingLinkCookie();
     }
     return NextResponse.json(
       { error: completed.reason },
-      { status: completed.reason === 'EXPIRED' ? 404 : 403 }
+      { status: completed.reason === PENDING_LINK_FAILURES.expired ? 404 : 403 }
     );
   }
 

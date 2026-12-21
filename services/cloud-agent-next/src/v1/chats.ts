@@ -31,6 +31,7 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
+import { internalProviderOf } from '../sandbox-v1-catalog.js';
 import {
   adoptedProvider,
   internalWorktreeProvider,
@@ -55,7 +56,7 @@ import {
   notFound,
   unavailable,
 } from './errors.js';
-import type { ChatInfo } from './schemas.js';
+import type { ChatInfo, SendMessageResponse } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
@@ -165,7 +166,7 @@ export function chatMetadata(input: {
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
-  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const provider = internalProviderOf(spec.provider);
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
   const repository = metadataRepository(spec, row);
@@ -806,7 +807,7 @@ export async function sendMessage(
   chat: ChatHandle,
   input: CreateChatInput,
   executionCtx?: SecretsExecutionContext
-): Promise<{ messageId: string | null; delivery: string }> {
+): Promise<SendMessageResponse> {
   const queued = await preflightAndQueuePromptMessage(
     {
       cloudAgentSessionId: chat.cloudAgentSessionId,

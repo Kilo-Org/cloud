@@ -420,7 +420,6 @@
       "testIncomplete": "De provider heeft de test beëindigd voordat deze was voltooid. Probeer het opnieuw.",
       "testUnsupportedProvider": "Deze provider wordt niet meer ondersteund. Verwijder de sleutel.",
       "testUnreadableKey": "De opgeslagen sleutel kon niet worden gelezen. Probeer het later opnieuw.",
-      "testDeprecatedProvider": "Deze provider is verouderd, dus de sleutel kan niet worden getest.",
       "keyManagedByCodingPlan": "Een codeerabonnement beheert de sleutel van deze provider en de sleutel is alleen-lezen. Zeg je codeerabonnement op om je eigen sleutel toe te voegen.",
       "providerUnavailable": "Deze provider is nog niet beschikbaar, dus je kunt er geen sleutel voor toevoegen.",
       "testFailed": "De sleuteltest is mislukt. Probeer het opnieuw.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Plak het hele sleutelblok, van de BEGIN-regel tot de END-regel.",
       "privateKeyEncrypted": "Dit sleutelblok is met een wachtwoordzin beveiligd. Plak een serviceaccountsleutel zonder wachtwoordzin.",
       "names": {
-        "codestral": "Alleen verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Aanmelden met ChatGPT)",
         "xiaomi": "Xiaomi (betalen naar gebruik)",
@@ -5244,5 +5242,24 @@
       "notifications": "waarschuwingen|pushmeldingen",
       "privacy": "analyse|volgen|gegevens"
     }
+  },
+  "codingPlans": {
+    "title": "Codingplannen",
+    "profileSubtitle": "Bekijk je abonnementen op Codingplannen",
+    "intro": "Providerplannen betaald met Kilo Credits.",
+    "emptyTitle": "Geen Codingplannen",
+    "emptyDescription": "Codingplannen waarop je bent geabonneerd, verschijnen hier.",
+    "sectionLive": "Actieve plannen",
+    "sectionEnded": "Beëindigde plannen",
+    "statusCanceled": "Geannuleerd",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dagen",
+    "billingDateEndedAt": "Beëindigd op",
+    "billingDateGraceExpires": "Respijttermijn verloopt",
+    "billingDateAccessEnds": "Toegang eindigt",
+    "billingDateRenewsAt": "Wordt verlengd op",
+    "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
+    "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
   }
 }

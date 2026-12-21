@@ -424,7 +424,6 @@
       "testIncomplete": "أنهى المزوّد الاختبار قبل اكتماله. حاول مرة أخرى.",
       "testUnsupportedProvider": "لم يعد هذا المزوّد مدعومًا. أزل المفتاح.",
       "testUnreadableKey": "تعذّرت قراءة المفتاح المخزَّن. حاول مرة أخرى لاحقًا.",
-      "testDeprecatedProvider": "هذا المزوّد مهجور، لذا لا يمكن اختبار مفتاحه.",
       "keyManagedByCodingPlan": "تتم إدارة مفتاح هذا المزوّد عبر خطة البرمجة، والمفتاح للقراءة فقط. ألغِ خطة البرمجة لإضافة مفتاحك الخاص.",
       "providerUnavailable": "لم يتوفّر هذا المزوّد بعد، لذا لا يمكنك إضافة مفتاح له.",
       "testFailed": "فشل اختبار المفتاح. حاول مرة أخرى.",
@@ -441,7 +440,6 @@
       "privateKeyBlockRequired": "الصق كتلة المفتاح بأكملها، من سطر BEGIN إلى سطر END.",
       "privateKeyEncrypted": "كتلة المفتاح هذه محمية بعبارة مرور. الصق مفتاح حساب خدمة بدون عبارة مرور.",
       "names": {
-        "codestral": "Codestral القديم فقط",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",
@@ -5620,5 +5618,24 @@
       "notifications": "تنبيهات|إشعارات",
       "privacy": "تحليلات|تتبع"
     }
+  },
+  "codingPlans": {
+    "title": "خطط البرمجة",
+    "profileSubtitle": "عرض اشتراكاتك في خطط البرمجة",
+    "intro": "خطط المزوّدين المدفوعة باستخدام Kilo Credits.",
+    "emptyTitle": "لا توجد خطط برمجة",
+    "emptyDescription": "ستظهر هنا خطط البرمجة التي تشترك فيها.",
+    "sectionLive": "الخطط النشطة",
+    "sectionEnded": "الخطط المنتهية",
+    "statusCanceled": "ملغاة",
+    "priceMonthly": "{{amount}} شهريًا",
+    "priceForDays": "{{amount}} كل {{days}} يومًا",
+    "billingDateEndedAt": "انتهت في",
+    "billingDateGraceExpires": "تنتهي فترة السماح",
+    "billingDateAccessEnds": "ينتهي الوصول",
+    "billingDateRenewsAt": "يتجدد في",
+    "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
+    "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
   }
 }

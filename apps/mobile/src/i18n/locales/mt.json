@@ -423,7 +423,6 @@
       "testIncomplete": "Il-fornitur temm it-test qabel ma tlesta. Erġa' pprova.",
       "testUnsupportedProvider": "Dan il-fornitur m'għadux appoġġjat. Neħħi ċ-ċavetta.",
       "testUnreadableKey": "Iċ-ċavetta maħżuna ma setgħetx tinqara. Erġa' pprova aktar tard.",
-      "testDeprecatedProvider": "Dan il-fornitur huwa skadut, għalhekk iċ-ċavetta tiegħu ma tistax tiġi ttestjata.",
       "keyManagedByCodingPlan": "Pjan tal-ikkowdjar jimmaniġġja ċ-ċavetta ta' dan il-fornitur, u ċ-ċavetta hija biss għall-qari. Ikkanċella l-pjan tal-ikkowdjar biex iżżid ċavetta tiegħek.",
       "providerUnavailable": "Dan il-fornitur għadu mhux disponibbli, għalhekk ma tistax iżżid ċavetta għalih.",
       "testFailed": "It-test taċ-ċavetta falla. Erġa' pprova.",
@@ -440,7 +439,6 @@
       "privateKeyBlockRequired": "Waħħal il-blokka kollha taċ-ċavetta, mil-linja BEGIN sal-linja END.",
       "privateKeyEncrypted": "Dan il-blokk taċ-ċavetta huwa protett b'passphrase. Waħħal ċavetta tal-kont tas-servizz mingħajr passphrase.",
       "names": {
-        "codestral": "Codestral antik biss",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Idħol b'ChatGPT)",
         "xiaomi": "Xiaomi (ħlas skont l-użu)",
@@ -5526,5 +5524,24 @@
       "notifications": "twissijiet|notifiki",
       "privacy": "analiżi|traċċar|privatezza"
     }
+  },
+  "codingPlans": {
+    "title": "Pjanijiet ta' Kodifikazzjoni",
+    "profileSubtitle": "Ara l-abbonamenti tiegħek għall-Pjanijiet ta' Kodifikazzjoni",
+    "intro": "Pjanijiet tal-fornituri mħallsa bil-Krediti Kilo.",
+    "emptyTitle": "L-ebda Pjanijiet ta' Kodifikazzjoni",
+    "emptyDescription": "Il-Pjanijiet ta' Kodifikazzjoni li tabbona għalihom se jidhru hawn.",
+    "sectionLive": "Pjanijiet attivi",
+    "sectionEnded": "Pjanijiet li spiċċaw",
+    "statusCanceled": "Ikkanċellat",
+    "priceMonthly": "{{amount}} fix-xahar",
+    "priceForDays": "{{amount}} kull {{days}} jum",
+    "billingDateEndedAt": "Intemm fi",
+    "billingDateGraceExpires": "Il-grazzja tiskadi",
+    "billingDateAccessEnds": "L-aċċess jintemm",
+    "billingDateRenewsAt": "Jiġġedded fi",
+    "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
+    "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
   }
 }

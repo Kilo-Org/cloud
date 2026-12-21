@@ -1,4 +1,5 @@
 import type {
+  NormalizedProvider,
   OpenRouterModel,
   OpenRouterPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -23,40 +24,7 @@ export type FilterState = {
   sortBySelected: boolean;
 };
 
-export interface OpenRouterProvider {
-  name: string;
-  displayName: string;
-  slug: string;
-  baseUrl: string;
-  dataPolicy: {
-    training: boolean;
-    trainingOpenRouter?: boolean;
-    retainsPrompts: boolean;
-    canPublish: boolean;
-    termsOfServiceURL?: string;
-    privacyPolicyURL?: string;
-    requiresUserIDs?: boolean;
-    retentionDays?: number;
-  };
-  headquarters?: string;
-  datacenters?: string[];
-  hasChatCompletions: boolean;
-  hasCompletions: boolean;
-  isAbortable: boolean;
-  moderationRequired: boolean;
-  editors: string[];
-  owners: string[];
-  adapterName: string;
-  isMultipartSupported?: boolean;
-  statusPageUrl: string | null;
-  byokEnabled: boolean;
-  icon?: {
-    url: string;
-    className?: string;
-  };
-  ignoredProviderModels: string[];
-  models: OpenRouterModel[];
-}
+export type OpenRouterProvider = NormalizedProvider;
 
 export interface ProviderSelection {
   /**
@@ -155,7 +123,6 @@ export const COUNTRY_NAMES: Record<string, string> = {
   US: 'United States',
   CA: 'Canada',
   GB: 'United Kingdom',
-  UK: 'United Kingdom',
   FR: 'France',
   DE: 'Germany',
   JP: 'Japan',
@@ -177,6 +144,10 @@ export const COUNTRY_NAMES: Record<string, string> = {
   IE: 'Ireland',
   IL: 'Israel',
   SG: 'Singapore',
+  ID: 'Indonesia',
+  MY: 'Malaysia',
+  TH: 'Thailand',
+  SV: 'El Salvador',
   HK: 'Hong Kong',
   TW: 'Taiwan',
   BR: 'Brazil',

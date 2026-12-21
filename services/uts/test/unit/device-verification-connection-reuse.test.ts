@@ -2,6 +2,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
   utsScopeEntry,
+  type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -81,6 +82,7 @@ const FRESH_THIRD_PARTY_CLIENT_ROW = [
   '2026-01-01 00:00:00+00',
   true,
   true,
+  3600,
   true,
 ];
 
@@ -116,6 +118,16 @@ function waitUntilCollector(): { context: WaitUntil; promises: Promise<unknown>[
   const promises: Promise<unknown>[] = [];
   return { context: { waitUntil: promise => void promises.push(promise) }, promises };
 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function drain(promises: Promise<unknown>[]): Promise<void> {
   while (promises.length > 0) {
@@ -627,37 +639,56 @@ describe('thirdPartyAccess request scope reuse', () => {
     await drain(promises);
   });
 
-  it('releases the held connection before the organizations directory lookup', async () => {
+  it('overlaps the organization picker query with the directory and releases on query settlement', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
-    let endedDuringDirectory: boolean | undefined;
-    const orgs: OrgsDirectory = async () => {
-      endedDuringDirectory = clients[0]?.ended;
-      return { outcome: 'ok', organizations: [] };
+    const queryGate = deferred<void>();
+    const orgsGate = deferred<UtsOrgsListResponse>();
+    let directoryStarted = false;
+    rowsForQuery = async query => {
+      if (query.text.includes('third_party_consents')) await queryGate.promise;
+      return defaultRowsForQuery(query);
+    };
+    const orgs: OrgsDirectory = () => {
+      directoryStarted = true;
+      return orgsGate.promise;
     };
     const access = thirdPartyAccess('unused', context, orgs, null, session);
     await session.scope(async () => {
       await access(store => store.readClient(THIRD_PARTY_CLIENT));
-      await access(store => store.consentOrganizations(ACCOUNT_ID, THIRD_PARTY_CLIENT));
+      const pending = access(store => store.consentOrganizations(ACCOUNT_ID, THIRD_PARTY_CLIENT));
+      await flush();
+      expect(directoryStarted).toBe(true);
+      expect(clients[0]?.ended).toBe(false);
+      queryGate.resolve();
+      await flush();
+      expect(clients[0]?.ended).toBe(true);
+      orgsGate.resolve({ outcome: 'ok', organizations: [] });
+      await expect(pending).resolves.toEqual([]);
     });
-    expect(endedDuringDirectory).toBe(true);
     expect(clients).toHaveLength(1);
     await drain(promises);
     expect(clients).toEqual([{ id: 1, ended: true }]);
   });
 
-  it('releases the held connection before the consent view organizations lookup', async () => {
+  it('overlaps the consent view query with the directory and releases on query settlement', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
-    let endedDuringDirectory: boolean | undefined;
-    const orgs: OrgsDirectory = async () => {
-      endedDuringDirectory = clients[0]?.ended;
-      return { outcome: 'ok', organizations: [] };
+    const queryGate = deferred<void>();
+    const orgsGate = deferred<UtsOrgsListResponse>();
+    let directoryStarted = false;
+    rowsForQuery = async query => {
+      if (query.text.includes('WITH gate AS')) await queryGate.promise;
+      return defaultRowsForQuery(query);
+    };
+    const orgs: OrgsDirectory = () => {
+      directoryStarted = true;
+      return orgsGate.promise;
     };
     const access = thirdPartyAccess('unused', context, orgs, null, session);
-    const view = await session.scope(async () => {
+    await session.scope(async () => {
       await access(store => store.readClient(THIRD_PARTY_CLIENT));
-      return await access(store =>
+      const pending = access(store =>
         store.readConsentView({
           accountId: ACCOUNT_ID,
           clientId: THIRD_PARTY_CLIENT,
@@ -670,9 +701,16 @@ describe('thirdPartyAccess request scope reuse', () => {
           exactConsentedOrganizations: false,
         })
       );
+      await flush();
+      expect(directoryStarted).toBe(true);
+      expect(clients[0]?.ended).toBe(false);
+      queryGate.resolve();
+      await flush();
+      expect(clients[0]?.ended).toBe(true);
+      orgsGate.resolve({ outcome: 'ok', organizations: [] });
+      const view = await pending;
+      expect(view.organizations).toEqual([]);
     });
-    expect(view.organizations).toEqual([]);
-    expect(endedDuringDirectory).toBe(true);
     expect(queries.filter(query => /WITH gate AS/i.test(query.text))).toHaveLength(1);
     expect(clients).toHaveLength(1);
     await drain(promises);
@@ -789,6 +827,7 @@ describe('third-party client resolution connection release', () => {
     status: 'active',
     record: activeRecord,
     etag: '"v1"',
+    cacheSeconds: 3600,
     fetchedAt: '2026-01-01 00:00:00+00',
     fresh,
   });
@@ -885,6 +924,7 @@ describe('third-party client resolution connection release', () => {
             '2026-01-01 00:00:00+00',
             true,
             true,
+            600,
             false,
           ],
         ];

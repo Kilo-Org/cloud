@@ -102,6 +102,7 @@ describe('fetchMetadata', () => {
       method: 'GET',
       headers: { accept: 'application/json', authorization: 'Bearer test-key' },
       cache: 'no-store',
+      redirect: 'error',
       signal: expect.any(AbortSignal),
     });
   });

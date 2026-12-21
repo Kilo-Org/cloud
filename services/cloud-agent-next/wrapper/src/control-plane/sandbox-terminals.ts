@@ -13,6 +13,7 @@ import {
   sandboxTerminalUrl,
   type SandboxTerminalExitMessage,
 } from '../../../src/shared/sandbox-terminal-protocol.js';
+import { closeWebSocketQuietly as closeQuietly } from '../../../src/shared/websocket-close.js';
 import { workloadEnvironment } from './sandbox-exec.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
@@ -65,6 +66,10 @@ type TerminalState = {
   lifetimeTimer: ReturnType<typeof setTimeout>;
   killTimer: ReturnType<typeof setTimeout> | null;
   signalRetryTimer: ReturnType<typeof setTimeout> | null;
+  /** Session-discovery attempts spent within the current signal budget. */
+  signalAttempts: number;
+  /** Wall-clock deadline for session discovery when signalling a setsid terminal. */
+  signalDeadline: number;
   /** Whether the shell runs under `setsid -c -w` and owns a separate terminal session. */
   usesSetsid: boolean;
   /** The shell's session id once discovered from /proc. */
@@ -74,6 +79,9 @@ type TerminalState = {
 type ProcStat = { pid: number; ppid: number; pgrp: number; session: number };
 
 const SHELL_EXIT_DRAIN_MS = 250;
+const SESSION_DISCOVERY_POLL_MS = 10;
+const SESSION_DISCOVERY_MAX_ATTEMPTS = 20;
+const SESSION_DISCOVERY_TIMEOUT_MS = 200;
 const HAS_PROC = fs.existsSync('/proc');
 
 function readProcStat(pid: number): ProcStat | null {
@@ -121,14 +129,6 @@ function isSetsidWrapper(pid: number): boolean {
 
 function refusal(code: string, message: string, retryable = false): SandboxTerminalResult {
   return { ok: false, code, message, retryable };
-}
-
-function closeQuietly(socket: WebSocket, code: number, reason: string): void {
-  try {
-    socket.close(code, reason);
-  } catch {
-    // Already closed.
-  }
 }
 
 function waitForOpen(socket: WebSocket, timeoutMs: number): Promise<boolean> {
@@ -265,6 +265,8 @@ export class SandboxTerminals {
       lifetimeTimer: setTimeout(() => this.kill(created), this.limits.maxLifetimeMs),
       killTimer: null,
       signalRetryTimer: null,
+      signalAttempts: 0,
+      signalDeadline: 0,
       usesSetsid: shell.usesSetsid,
       shellSession: null,
     };
@@ -490,6 +492,8 @@ export class SandboxTerminals {
     if (state.detachedTimer !== null) clearTimeout(state.detachedTimer);
     state.detachedTimer = null;
     clearTimeout(state.lifetimeTimer);
+    if (state.killTimer !== null) clearTimeout(state.killTimer);
+    state.killTimer = null;
     if (state.signalRetryTimer !== null) clearTimeout(state.signalRetryTimer);
     state.signalRetryTimer = null;
     if (state.connecting !== null) {
@@ -521,29 +525,57 @@ export class SandboxTerminals {
     const session = state.shellSession ?? this.terminalSession(state);
     if (session !== null) {
       state.shellSession = session;
+      state.signalAttempts = 0;
+      state.signalDeadline = 0;
       this.signalSession(session, signal);
       return;
     }
-    if (state.usesSetsid && HAS_PROC) {
-      // `setsid` has not created the shell session yet; signalling its group would kill only
-      // the wrapper, so retry briefly instead.
-      if (state.closing && state.exit === null) {
+    if (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL') {
+      // `setsid` may not have created the shell session yet; signalling its group would kill
+      // only the wrapper. Retry within a bounded budget, then fall back to the direct child.
+      const now = Date.now();
+      if (state.signalDeadline === 0) {
+        state.signalDeadline = now + SESSION_DISCOVERY_TIMEOUT_MS;
+      }
+      if (
+        state.closing &&
+        state.exit === null &&
+        state.signalAttempts < SESSION_DISCOVERY_MAX_ATTEMPTS &&
+        now < state.signalDeadline
+      ) {
+        state.signalAttempts += 1;
+        const delay = Math.min(SESSION_DISCOVERY_POLL_MS, state.signalDeadline - now);
         state.signalRetryTimer = setTimeout(() => {
           state.signalRetryTimer = null;
           if (state.closing && state.exit === null) this.signal(state, signal);
-        }, 10);
+        }, delay);
         state.signalRetryTimer.unref?.();
+        return;
       }
-      return;
+    }
+    this.signalChild(state, signal);
+  }
+
+  /**
+   * Last-resort signal for a child whose session cannot be discovered. The process group is
+   * only signalled when its id cannot match the wrapper's own pid, pgrp, or session.
+   */
+  private signalChild(state: TerminalState, signal: NodeJS.Signals): void {
+    const pid = state.child.pid;
+    if (pid > 1 && pid !== process.pid) {
+      const own = HAS_PROC ? readProcStat(process.pid) : null;
+      if (own !== null && pid !== own.pid && pid !== own.pgrp && pid !== own.session) {
+        try {
+          process.kill(-pid, signal);
+        } catch {
+          // The process group may already be gone; signal the direct child below.
+        }
+      }
     }
     try {
-      process.kill(-state.child.pid, signal);
+      state.child.kill(signal);
     } catch {
-      try {
-        state.child.kill(signal);
-      } catch {
-        // Already exited.
-      }
+      // Already exited.
     }
   }
 

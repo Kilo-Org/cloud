@@ -27,7 +27,8 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
-import type { PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
 export const PENDING_LINK_COOKIE = useSecureCookies
@@ -306,16 +307,18 @@ export async function releaseEmailCodeSend(secret: string): Promise<void> {
 
 export async function completePendingLink(
   secret: unknown,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
   const parsed = parseSecret(secret);
-  if (!parsed) return { status: 'failed', reason: 'EXPIRED' };
-  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId);
+  if (!parsed) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
+  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId, ssoAuthority);
 }
 
 async function completePendingLinkByHash(
   secretHash: string,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
   const [row] = await db
     .update(pending_auth_links)
@@ -337,11 +340,11 @@ async function completePendingLinkByHash(
     });
   if (!row) {
     const live = await getLivePendingLinkByHash(secretHash);
-    if (!live) return { status: 'failed', reason: 'EXPIRED' };
+    if (!live) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
     if (live.kilo_user_id !== resolvedUserId) {
-      return { status: 'failed', reason: 'WRONG_ACCOUNT' };
+      return { status: 'failed', reason: PENDING_LINK_FAILURES.wrongAccount };
     }
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
   }
 
   const restoreClaim = async () => {
@@ -361,45 +364,50 @@ async function completePendingLinkByHash(
   // provider with every other method.
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
-    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row), {
-      assertAuthorized: async tx => {
-        const [owner] = await tx
-          .select({
-            id: kilocode_users.id,
-            google_user_email: kilocode_users.google_user_email,
-            webSessionPepper: kilocode_users.web_session_pepper,
-            apiTokenPepper: kilocode_users.api_token_pepper,
-          })
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, row.kilo_user_id))
-          .limit(1);
-        if (
-          !owner ||
-          owner.webSessionPepper !== row.webSessionPepper ||
-          owner.apiTokenPepper !== row.apiTokenPepper
-        ) {
-          return false;
-        }
-        // Re-evaluate mailbox-proof standing under the account-row lock: a quarantine or a
-        // withdrawn proof committed after the caller's pre-check must refuse the attach.
-        const standing = await accountMailboxProofStanding(tx, owner);
-        if (standing.quarantined) return false;
-        if (row.email_code_allowed && !standing.verified) return false;
-        const [pending] = await tx
-          .select({ id: pending_auth_links.id })
-          .from(pending_auth_links)
-          .where(
-            and(
-              eq(pending_auth_links.id, row.id),
-              eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
-              sql`${pending_auth_links.consumed_at} IS NOT NULL`,
-              sql`${pending_auth_links.expires_at} > NOW()`
+    linkResult = await linkAccountToExistingUser(
+      row.kilo_user_id,
+      pendingLinkIdentity(row),
+      {
+        assertAuthorized: async tx => {
+          const [owner] = await tx
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+              webSessionPepper: kilocode_users.web_session_pepper,
+              apiTokenPepper: kilocode_users.api_token_pepper,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, row.kilo_user_id))
+            .limit(1);
+          if (
+            !owner ||
+            owner.webSessionPepper !== row.webSessionPepper ||
+            owner.apiTokenPepper !== row.apiTokenPepper
+          ) {
+            return false;
+          }
+          // Re-evaluate mailbox-proof standing under the account-row lock: a quarantine or a
+          // withdrawn proof committed after the caller's pre-check must refuse the attach.
+          const standing = await accountMailboxProofStanding(tx, owner);
+          if (standing.quarantined) return false;
+          if (row.email_code_allowed && !standing.verified) return false;
+          const [pending] = await tx
+            .select({ id: pending_auth_links.id })
+            .from(pending_auth_links)
+            .where(
+              and(
+                eq(pending_auth_links.id, row.id),
+                eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
+                sql`${pending_auth_links.consumed_at} IS NOT NULL`,
+                sql`${pending_auth_links.expires_at} > NOW()`
+              )
             )
-          )
-          .limit(1);
-        return pending !== undefined;
+            .limit(1);
+          return pending !== undefined;
+        },
       },
-    });
+      ssoAuthority === undefined ? undefined : { ssoAuthority }
+    );
   } catch (error) {
     await restoreClaim();
     throw error;
@@ -407,10 +415,10 @@ async function completePendingLinkByHash(
   if (!linkResult.success) {
     await restoreClaim();
     const reason: PendingLinkFailureReason =
-      linkResult.error === 'ACCOUNT-ALREADY-LINKED' ||
-      linkResult.error === 'PROVIDER-ALREADY-LINKED'
+      linkResult.error === PENDING_LINK_FAILURES.accountAlreadyLinked ||
+      linkResult.error === PENDING_LINK_FAILURES.providerAlreadyLinked
         ? linkResult.error
-        : 'LINKING-FAILED';
+        : PENDING_LINK_FAILURES.linkingFailed;
     return { status: 'failed', reason };
   }
   await recordAcceptedUtsAccountImport(
@@ -431,7 +439,7 @@ async function completeFailClosed(
   try {
     return await complete();
   } catch {
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
   }
 }
 

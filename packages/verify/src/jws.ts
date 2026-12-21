@@ -100,10 +100,14 @@ export function hasJwsExtension(header: Record<string, unknown>): boolean {
   return Object.hasOwn(header, 'crit') || Object.hasOwn(header, 'b64');
 }
 
-/** Ed25519 verification of `jws` under `key`; false for a bad signature of any length. */
-export async function verifyEd25519(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
+/** Bind the protected algorithm to the imported key before verifying the signed bytes. */
+export async function verifySignature(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
   try {
-    return await crypto.subtle.verify('Ed25519', key, jws.signature, jws.signingInput);
+    const { alg } = jws.header;
+    if (alg !== 'EdDSA' && alg !== 'ML-DSA-87') return false;
+    const algorithm = alg === 'EdDSA' ? 'Ed25519' : alg;
+    if (key.algorithm.name !== algorithm) return false;
+    return await crypto.subtle.verify(algorithm, key, jws.signature, jws.signingInput);
   } catch {
     return false;
   }

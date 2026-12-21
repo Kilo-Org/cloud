@@ -6,6 +6,7 @@ import { signIn } from 'next-auth/react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
@@ -58,7 +59,8 @@ const completeResponseSchema = z.object({
   redirectTo: z.string(),
 });
 
-const TERMINAL_ERRORS = ['ACCOUNT-ALREADY-LINKED', 'PROVIDER-ALREADY-LINKED'] as const;
+const { accountAlreadyLinked, providerAlreadyLinked } = PENDING_LINK_FAILURES;
+const TERMINAL_ERRORS = [accountAlreadyLinked, providerAlreadyLinked] as const;
 type TerminalError = (typeof TERMINAL_ERRORS)[number];
 
 function isTerminalError(error: string | undefined): error is TerminalError {
@@ -72,15 +74,15 @@ export function pendingLinkErrorMessage(error: string): string {
       return 'Sign in first, then come back to finish adding this method.';
     case SESSION_UNAVAILABLE:
       return 'Your sign-in could not be checked. Nothing changed and this request is kept. Try again.';
-    case 'WRONG_ACCOUNT':
+    case PENDING_LINK_FAILURES.wrongAccount:
       return 'You signed in with a different account.';
-    case 'LINKING-FAILED':
+    case PENDING_LINK_FAILURES.linkingFailed:
       return 'The sign-in method could not be added. Try again.';
-    case 'ACCOUNT-ALREADY-LINKED':
+    case accountAlreadyLinked:
       return 'This account is already linked to another user.';
-    case 'PROVIDER-ALREADY-LINKED':
+    case providerAlreadyLinked:
       return 'This account already has this type of sign-in method linked.';
-    case 'EXPIRED':
+    case PENDING_LINK_FAILURES.expired:
       return 'This request has expired. Start again from sign-in.';
     case 'CODE_NOT_REQUESTED':
       return 'Request a code first, then enter it here.';
@@ -193,7 +195,7 @@ export function PendingLinkForm({
       }
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
       const error = parsed.success ? parsed.data.error : 'UNKNOWN';
-      if (error === 'EXPIRED') {
+      if (error === PENDING_LINK_FAILURES.expired) {
         setView({ kind: 'expired' });
       } else if (error === 'TOO_MANY_CODES') {
         setCodeCapReached(true);
@@ -234,7 +236,7 @@ export function PendingLinkForm({
       }
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
       const error = parsed.success ? parsed.data.error : 'UNKNOWN';
-      if (error === 'EXPIRED') {
+      if (error === PENDING_LINK_FAILURES.expired) {
         setView({ kind: 'expired' });
       } else if (error === 'CODE_NOT_REQUESTED') {
         setCodeSent(false);
@@ -251,7 +253,7 @@ export function PendingLinkForm({
         setCodeSent(false);
       } else if (isTerminalError(error)) {
         setTerminalError(error);
-      } else if (error === 'WRONG_ACCOUNT') {
+      } else if (error === PENDING_LINK_FAILURES.wrongAccount) {
         setBannerError(error);
       } else {
         setRetryableError(pendingLinkErrorMessage(error));
@@ -265,11 +267,11 @@ export function PendingLinkForm({
 
   /** Shows a refused completion that the code dialog does not explain. */
   const showCompleteError = useCallback((error: string) => {
-    if (error === 'EXPIRED') {
+    if (error === PENDING_LINK_FAILURES.expired) {
       setView({ kind: 'expired' });
     } else if (isTerminalError(error)) {
       setTerminalError(error);
-    } else if (error === 'WRONG_ACCOUNT' || error === 'SESSION_REQUIRED') {
+    } else if (error === PENDING_LINK_FAILURES.wrongAccount || error === 'SESSION_REQUIRED') {
       setBannerError(error);
     } else {
       setRetryableError(pendingLinkErrorMessage(error));
@@ -294,7 +296,7 @@ export function PendingLinkForm({
       );
       if (response.ok) {
         const parsed = completeResponseSchema.safeParse(await response.json().catch(() => null));
-        if (!parsed.success) return 'LINKING-FAILED';
+        if (!parsed.success) return PENDING_LINK_FAILURES.linkingFailed;
         window.location.assign(parsed.data.redirectTo);
         return null;
       }
@@ -313,7 +315,7 @@ export function PendingLinkForm({
       const error = await postComplete();
       if (error) showCompleteError(error);
     } catch {
-      setRetryableError(pendingLinkErrorMessage('LINKING-FAILED'));
+      setRetryableError(pendingLinkErrorMessage(PENDING_LINK_FAILURES.linkingFailed));
     } finally {
       setBusy(false);
     }
@@ -498,7 +500,7 @@ export function PendingLinkForm({
     (summary.methods.includes('fake-login') ||
       (summary.methods.includes('email') && !summary.emailCode));
 
-  const wrongAccountBanner = bannerError === 'WRONG_ACCOUNT' && (
+  const wrongAccountBanner = bannerError === PENDING_LINK_FAILURES.wrongAccount && (
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">
         {summary.proven
@@ -614,9 +616,9 @@ export function PendingLinkForm({
       {wrongAccountBanner}
       {sessionRequiredBanner}
       {bannerError &&
-        bannerError !== 'WRONG_ACCOUNT' &&
+        bannerError !== PENDING_LINK_FAILURES.wrongAccount &&
         bannerError !== 'SESSION_REQUIRED' &&
-        bannerError !== 'EXPIRED' &&
+        bannerError !== PENDING_LINK_FAILURES.expired &&
         !isTerminalError(bannerError) && (
           <p role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
             {pendingLinkErrorMessage(bannerError)}

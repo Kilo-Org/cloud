@@ -126,8 +126,9 @@ import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import {
-  isUtsRuntimeHandle,
+  resolveRuntimeHandleIssuer,
   RuntimeHandleVerificationUnavailable,
+  runtimeHandleVerificationMethod,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
   verifyRuntimeCredentialProxyHandle,
@@ -624,8 +625,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       timers: () => this.sandboxTimers(),
       waitUntil: work => this.ctx.waitUntil(work),
       enqueue: task => this.enqueue(task),
-      dispatch: event =>
-        applyAllocationEvent(this.platform, this.ctx.storage, this.db, this.allOwners, event),
+      dispatch: (event, commit) =>
+        commit === undefined
+          ? applyAllocationEvent(this.platform, this.ctx.storage, this.db, this.allOwners, event)
+          : applyAllocationEvent(
+              this.platform,
+              this.ctx.storage,
+              this.db,
+              this.allOwners,
+              event,
+              commit
+            ),
       reschedule: async state =>
         armSandboxAlarm(
           this.platform,
@@ -2264,20 +2274,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const utsHandle = isUtsRuntimeHandle(input.handle);
+    const issuer = resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    const method = runtimeHandleVerificationMethod(issuer, input.handle);
+    if (method === null) return { type: 'denied' };
     // An absent or empty Worker key is a serving fault, not a client denial: the facade must
     // answer a retryable 503 instead of 403 while another member may still serve the handle.
-    const workerSecret = utsHandle
-      ? null
-      : await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(() => null);
-    if (!utsHandle && !workerSecret) {
+    const workerSecret =
+      method === 'uts'
+        ? null
+        : await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(() => null);
+    if (method === 'legacy' && !workerSecret) {
       throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
     }
-    const claims = utsHandle
-      ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
-      : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
+    const claims =
+      method === 'uts'
+        ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
+        : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
     if (!claims) return { type: 'denied' };
-    const admittedIssuer = utsHandle ? 'uts' : 'legacy';
+    const admittedIssuer = method;
     const owner = await this.owners.sessions.owner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.owners.credentials.fence(await this.owners.allocation.read());

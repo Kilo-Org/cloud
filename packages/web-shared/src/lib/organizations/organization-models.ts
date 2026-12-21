@@ -27,8 +27,8 @@ import {
   hasInferenceProviderUserByokForModel,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { appendLocalFakeDeterministicCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
-import { tagOpenAiChatGptByokModels } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
-import { tagClaudeBillingByokModels } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { prepareOpenAiChatGptByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { prepareClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
 import {
   openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
@@ -98,6 +98,7 @@ export async function getAvailableModelsForOrganization(
   const context = await getOrganizationGroupPolicyContext({ organizationId, subject, fromDb });
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
+  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
 
   // `getEnabledByokProviders` reads the replica on purpose even when the caller
   // injects `fromDb`, so the returned catalog mixes connections: in the web app,
@@ -106,7 +107,18 @@ export async function getAvailableModelsForOrganization(
   // inference re-resolves the policy and the keys per request, so the lag cannot
   // change what a request may use. Threading `fromDb` would instead put the read on
   // the primary for list data alone.
-  const [responseData, { byokKeys, directByokCatalogServing }] = await Promise.all([
+  // The policy context above is the authorization gate, so no private
+  // eligibility read starts before it succeeds. Once authorized, both
+  // connection eligibility reads run in this same group as the catalog and
+  // BYOK loads: they overlap that work, and the group observes every
+  // rejection immediately instead of leaving one unhandled behind a slower
+  // branch. Tagging still applies to the composed list below, ChatGPT first.
+  const [
+    responseData,
+    { byokKeys, directByokCatalogServing },
+    chatGptEligibility,
+    claudeEligibility,
+  ] = await Promise.all([
     getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
     getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
       async byokKeys => ({
@@ -118,6 +130,8 @@ export async function getAvailableModelsForOrganization(
         ),
       })
     ),
+    chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
+    prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
   ]);
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
@@ -152,14 +166,12 @@ export async function getAvailableModelsForOrganization(
     ))
   );
 
-  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
-  if (chatGptOwner) {
-    availableModels = await tagOpenAiChatGptByokModels(chatGptOwner, availableModels);
+  if (chatGptEligibility?.kind === 'active') {
+    availableModels = await chatGptEligibility.tagModels(availableModels);
   }
-  availableModels = await tagClaudeBillingByokModels(
-    { kind: 'organization', organizationId },
-    availableModels
-  );
+  if (claudeEligibility.kind === 'active') {
+    availableModels = await claudeEligibility.tagModels(availableModels);
+  }
   let enterprise: Promise<boolean> | undefined;
   const isNonTrialEnterprise = () =>
     (enterprise ??=

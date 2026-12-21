@@ -3,7 +3,7 @@ import 'server-only';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { organizationWorkflowGitHubConnectionEligibility } from '@kilocode/db';
 import {
   github_app_installations,
   organization_memberships,
@@ -32,18 +32,21 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { hasScopedBrowserAuthorityCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hasBrowserBinding } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { activeCanonicalGitHubInstallation } from '@/lib/integrations/db/predicates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { deploymentId } from './factory-workflows/approval-state';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
+  factoryAccessRequest as accessRequest,
+  factoryAccessResponse,
+  factoryCloudPort,
+  factoryDevCallbackUri,
   factoryDevOrigin,
-  factoryDevPort,
+  factoryIdentityNonce as nonce,
+  factoryIdentitySecret,
   factorySubject,
 } from '@kilocode/worker-utils/factory-dev-inventory';
 
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
-const nonce = z.string().regex(/^[\w-]{43}$/);
 const audience = { environment: z.literal('development'), redirectUri: z.string() };
 const authorization = z.strictObject({
   environment: audience.environment,
@@ -53,7 +56,6 @@ const authorization = z.strictObject({
   code_challenge_method: z.literal('S256'),
 });
 const handoff = z.strictObject({ ...audience, code: nonce, state: nonce, verifier: nonce });
-const accessRequest = z.strictObject({ ...audience, kiloUserId: factorySubject, loginId: nonce });
 const proof = z.strictObject({
   cookie: z.string(),
   userId: z.string(),
@@ -73,7 +75,7 @@ function setup(request: Request, internal: boolean) {
   if (process.env.NODE_ENV !== 'development' || process.env.VERCEL !== undefined) return null;
   const secret = process.env.FACTORY_IDENTITY_DEV_SECRET;
   const deployment = deploymentId.safeParse(process.env.FACTORY_WORKFLOW_DEV_DEPLOYMENT).data;
-  const port = process.env.FACTORY_CLOUD_PORT ?? '8788';
+  const port = factoryCloudPort.safeParse(process.env.FACTORY_CLOUD_PORT);
   const ids = z
     .array(z.uuid())
     .min(1)
@@ -82,12 +84,10 @@ function setup(request: Request, internal: boolean) {
   if (
     !deployment ||
     !secret ||
-    !nonce.safeParse(secret).success ||
-    Buffer.from(secret, 'base64url').toString('base64url') !== secret ||
+    !factoryIdentitySecret.safeParse(secret).success ||
     secret === process.env.FACTORY_WORKFLOW_DEV_HANDOFF_SECRET ||
     !ids.success ||
-    !factoryDevPort.safeParse(port).success ||
-    port === '8787'
+    !port.success
   )
     return null;
   const browser = browserSessionSetup();
@@ -104,7 +104,7 @@ function setup(request: Request, internal: boolean) {
     !isAppOriginRequest(browser, request, new URL(request.url))
   )
     return null;
-  const redirectUri = `http://localhost:${port}/auth/callback`;
+  const redirectUri = factoryDevCallbackUri(port.data);
   if (new URL(redirectUri).origin === browser.appOrigin) return null;
   if (
     internal &&
@@ -331,7 +331,7 @@ export const access = route(true, async (request, config) => {
   if (!input || input.redirectUri !== config.redirectUri) return error(400);
   const { kiloUserId, loginId } = input;
   const live = await current(record(config, 'login', loginId, kiloUserId), false);
-  if (!live) return Response.json({ status: 'revoked' }, { headers });
+  if (!live) return Response.json(factoryAccessResponse.parse({ status: 'revoked' }), { headers });
   const members = await db
     .select({ id: organizations.id, name: organizations.name, role: organization_memberships.role })
     .from(organization_memberships)
@@ -355,13 +355,7 @@ export const access = route(true, async (request, config) => {
     .where(
       and(
         inArray(platform_integrations.owned_by_organization_id, ids),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(github_app_installations.account_type, 'Organization'),
-        organizationWorkflowGitHubConnectionSql(),
-        activeCanonicalGitHubInstallation(),
-        inArray(github_app_installations.repository_access, ['all', 'selected'])
+        organizationWorkflowGitHubConnectionEligibility()
       )
     );
   const results = members.map(({ id, name, role }) => {
@@ -372,5 +366,8 @@ export const access = route(true, async (request, config) => {
     const integrationId = eligible && ssoMet && matches.length === 1 ? matches[0]?.id : null;
     return { id, name: name.trim().slice(0, 120), eligible, ssoMet, integrationId };
   });
-  return Response.json({ status: 'active', kiloUserId, organizations: results }, { headers });
+  return Response.json(
+    factoryAccessResponse.parse({ status: 'active', kiloUserId, organizations: results }),
+    { headers }
+  );
 });

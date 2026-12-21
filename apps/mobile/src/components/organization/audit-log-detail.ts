@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- the audit log's event vocabulary: one catalog sentence per event id, which the union's own tags key, so the table cannot hide an event behind a runtime lookup */
 import {
+  type AuditBrowserPolicyTag,
   type AuditDetail,
   type AuditModeField,
+  type AuditPlatformTag,
   type AuditRoleTag,
   parseAuditDetail,
 } from '@kilocode/app-shared/organizations';
@@ -81,10 +83,10 @@ type AuditTemplates = {
   ) => Render | undefined;
 };
 
-type AuditPlatform = 'github' | 'gitlab' | 'bitbucket';
+type AuditPlatform = AuditPlatformTag;
 type AuditRegion = 'us' | 'eu' | 'au' | 'jp';
 type AuditDataCollection = 'allowed' | 'denied' | 'followSetting';
-type AuditBrowserPolicy = 'allow' | 'playwright_only' | 'off';
+type AuditBrowserPolicy = AuditBrowserPolicyTag;
 type AuditIntegration = 'byok' | 'discord' | 'linear' | 'slack' | 'github';
 type AuditDefaultBehavior = 'global' | 'specific' | 'auto';
 type AuditGuardrailTarget = 'mcp' | 'skill';

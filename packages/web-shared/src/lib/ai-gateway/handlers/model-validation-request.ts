@@ -1,10 +1,12 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import {
+  ModelValidationRequestSchema,
+  type ModelValidationRequest,
+} from './model-validation-contract';
 
-const ModelValidationRequestSchema = z.object({ modelId: z.string().trim().min(1) });
-
-export type ModelValidationRequest = z.infer<typeof ModelValidationRequestSchema>;
+export { ModelValidationRequestSchema, type ModelValidationRequest };
 
 type ModelValidationRequestErrorBody = {
   error: string;

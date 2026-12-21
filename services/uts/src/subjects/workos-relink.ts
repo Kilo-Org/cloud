@@ -2,38 +2,29 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  notices,
-  passkeyCredentials,
-  signInMethods,
-  subjectTombstones,
-} from '../db/schema';
+import { notices, passkeyCredentials, signInMethods, subjectTombstones } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSsoDomain, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
-  lockMailboxes,
+  lockSubjectMailbox,
   mailboxConflicts,
   mailboxDomain,
   remainingAuthorityUnavailable,
   type WorkosAnswer,
 } from './credential-authority';
+import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
+import { recordOperation } from './operation-receipts';
 import {
-  beginAuthorityEffect,
-  rejectAuthorityEffect,
-  restoreHeldAccount,
-  settleAuthorityEffect,
-} from './held-effects';
-import { recordOperation, replayCredentialOperation } from './operation-receipts';
+  beginCredentialOperation,
+  settleCredentialResult,
+  settleSyncResult,
+} from './sync-operation';
 import { revokeEverything } from './revoke-store';
 import type { SyncRow, WorkosRelinkInput } from './store';
 
 const operation = 'workos_relink_sync';
 const effectKind = 'workos-relink';
-const recoveryError = 'credential_recovery_required';
-const a = accounts;
 const m = signInMethods;
 const k = passkeyCredentials;
 
@@ -79,12 +70,15 @@ export async function syncWorkosRelink(
   const requestDigest = createHash('sha256')
     .update(JSON.stringify([providerSubject, email, connectionId, deletePasskeys]))
     .digest();
-  await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, {
+  const { effect, replay } = await beginCredentialOperation(tx, {
     subject,
     operationId,
     workload,
     kind: effectKind,
+    operation,
+    sourceVersion: version,
+    ref,
+    digest: requestDigest,
     body: {
       operation_id: operationId,
       subject,
@@ -96,31 +90,9 @@ export async function syncWorkosRelink(
       delete_passkeys: deletePasskeys,
     },
   });
-  const replay = await replayCredentialOperation(tx, operationId, operation, subject, version, {
-    effect,
-    effectKind,
-    ref,
-    digest: requestDigest,
-  });
   if (replay !== null) return replay;
 
-  const [seen] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
-  const addresses = seen === undefined ? [email] : [email, seen.email];
-  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
-    await lockSsoDomain(tx, domain, 'shared');
-  await lockMailboxes(tx, ...addresses);
-  const [account] = await tx
-    .select({
-      primaryEmail: a.primaryEmail,
-      importVersion: a.credentialImportVersion,
-      importedAt: a.importedAt,
-      recovery: a.credentialRecoveryRequired,
-    })
-    .from(a)
-    .where(eq(a.id, subject))
-    .for('update');
-  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
-  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  const account = await lockSubjectMailbox(tx, subject, email);
 
   const attributes: RelinkAttributes = {
     removedMethods: 0,
@@ -152,10 +124,11 @@ export async function syncWorkosRelink(
       recoveryRequired: false,
       requestDigest,
     });
-    const result = { outcome: 'no_subject' as const, feedEntries: [] };
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
+    return settleSyncResult(
+      tx,
+      { subject, operationId, effectKind, effect },
+      { outcome: 'no_subject', feedEntries: [] }
+    );
   }
 
   // Only a newer copy of the account's methods supersedes the relink. A block, unblock or mailbox
@@ -231,12 +204,15 @@ export async function syncWorkosRelink(
     recoveryRequired: attributes.recoveryRequired,
     requestDigest,
   });
-  const result = attributes.recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({ outcome: stale ? 'already_applied' : 'applied', feedEntries } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  return settleCredentialResult(
+    tx,
+    { subject, operationId, effectKind, effect },
+    {
+      recoveryRequired: attributes.recoveryRequired,
+      outcome: stale ? 'already_applied' : 'applied',
+      feedEntries,
+    }
+  );
 }
 
 function auditRelink(

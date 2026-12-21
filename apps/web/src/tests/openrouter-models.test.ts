@@ -77,23 +77,35 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   requireEnv: () => 'http://localhost',
 }));
 
-function snapshotRows(client: 'primary' | 'replica') {
+function snapshotRows(client: 'primary' | 'replica', selection: { stat?: unknown }) {
   const countLoad = client === 'primary' ? mockPrimaryLoads : mockReplicaLoads;
+  const narrow = !('stat' in selection);
   const orderBy = async () => {
     countLoad();
-    return [...(await mockRows())].map(([id, benchmark]) => ({
-      stat: {
-        id,
-        openrouterId: id,
-        slug: id,
-        name: id,
-        isActive: true,
-        isStealth: benchmark.isStealth ?? false,
-        benchmarks: { enkrypt: benchmark },
-        openrouterData: {},
-      } as ModelStats,
-      verification: benchmark.verification,
-    }));
+    return [...(await mockRows())].map(([id, benchmark]) =>
+      narrow
+        ? {
+            openrouterId: id,
+            isActive: true,
+            isStealth: benchmark.isStealth ?? false,
+            enkrypt: benchmark,
+            terminalBench: undefined,
+            verification: benchmark.verification,
+          }
+        : {
+            stat: {
+              id,
+              openrouterId: id,
+              slug: id,
+              name: id,
+              isActive: true,
+              isStealth: benchmark.isStealth ?? false,
+              benchmarks: { enkrypt: benchmark },
+              openrouterData: {},
+            } as ModelStats,
+            verification: benchmark.verification,
+          }
+    );
   };
   return { orderBy, leftJoin: () => ({ orderBy }) };
 }
@@ -102,9 +114,13 @@ const mockPrimaryLoads = jest.fn();
 const mockReplicaLoads = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { select: jest.fn(() => ({ from: () => snapshotRows('primary') })) },
+  db: {
+    select: jest.fn((selection: { stat?: unknown }) => ({
+      from: () => snapshotRows('primary', selection),
+    })),
+  },
   readDb: {
-    select: jest.fn(() => ({
+    select: jest.fn((selection: { stat?: unknown }) => ({
       from: (table: unknown) => {
         if (table === ai_gateway_metadata_cache) {
           return { where: () => ({ limit: async () => [] }) };
@@ -112,7 +128,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         // Other gateway readers also use the replica; only the model-stats
         // snapshot supplies fixture rows here.
         if (table !== modelStats) throw new Error('Unexpected replica query');
-        return snapshotRows('replica');
+        return snapshotRows('replica', selection);
       },
     })),
   },

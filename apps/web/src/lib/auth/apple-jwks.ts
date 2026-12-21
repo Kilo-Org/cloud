@@ -1,9 +1,10 @@
 import jwt from 'jsonwebtoken';
 import { createPublicKey } from 'node:crypto';
 import { captureException } from '@sentry/nextjs';
+import { UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 
-const APPLE_JWKS_URL = 'https://appleid.apple.com/auth/keys';
+const APPLE_JWKS_URL = `${UTS_APPLE_ISSUER}/auth/keys`;
 // Local verification runs can serve a fixture key set through this override.
 // The override applies only outside production deployments.
 function appleJwksUrl(): string {
@@ -288,7 +289,7 @@ export async function verifyAppleJwtWithJwks(
   try {
     payload = jwt.verify(token, matchingKey.pem, {
       algorithms: ['RS256'],
-      issuer: 'https://appleid.apple.com',
+      issuer: UTS_APPLE_ISSUER,
       audience: audience as jwt.VerifyOptions['audience'],
     });
   } catch (error) {

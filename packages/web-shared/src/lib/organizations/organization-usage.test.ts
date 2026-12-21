@@ -27,6 +27,7 @@ import {
 } from './organizations';
 import {
   getBalanceForOrganizationUser,
+  getProfileBalance,
   ingestOrganizationTokenUsage,
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
@@ -1838,6 +1839,41 @@ describe('microdollars_used tracking', () => {
       await expect(
         insertOrganizationUserLimitIfAbsent(organization.id, user.id, 2001)
       ).rejects.toThrow('Daily usage limit must be between $0 and $2000');
+    });
+  });
+
+  describe('getProfileBalance', () => {
+    test('forwards now and expiryJitterHours on the personal balance path', async () => {
+      const expiresAt = '2026-06-01T12:00:00.000Z';
+      const user = await insertTestUser({
+        total_microdollars_acquired: 5_000_000,
+        microdollars_used: 0,
+        next_credit_expiration_at: expiresAt,
+      });
+      await db.insert(credit_transactions).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        amount_microdollars: 5_000_000,
+        is_free: true,
+        expiry_date: expiresAt,
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'expiring personal promo',
+        created_at: '2026-05-01T00:00:00.000Z',
+      });
+
+      const now = new Date('2026-06-01T13:00:00.000Z');
+      const withJitter = await getProfileBalance(undefined, user, {
+        now,
+        expiryJitterHours: 2,
+      });
+      expect(withJitter).toBe(5);
+
+      const withoutJitter = await getProfileBalance(undefined, user, {
+        now,
+        expiryJitterHours: 0,
+      });
+      expect(withoutJitter).toBe(0);
     });
   });
 });

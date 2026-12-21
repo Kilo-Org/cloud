@@ -355,7 +355,8 @@ describe('handleGitHubWebhook — reviews at different commits', () => {
       'review-conflict',
       'sha-newer',
       expect.anything(),
-      'standard'
+      'standard',
+      expect.anything()
     );
   });
 

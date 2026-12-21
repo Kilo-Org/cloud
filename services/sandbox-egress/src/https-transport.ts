@@ -6,6 +6,15 @@ import { EgressTransportError, isPublicAddress } from './destination.js';
 
 export type HttpsRequestFactory = (options: HttpsRequestOptions) => ClientRequest;
 
+// Public sandbox egress reaches arbitrary third-party hosts that may still speak TLS 1.2.
+// Prefer TLS 1.3 + CNSA 2.0/1.0 hybrid curves first, and restrict any TLS 1.2 fallback to ECDHE+AEAD only (NSA CSA REQ-2.8).
+export const publicEgressTls = {
+  minVersion: 'TLSv1.2',
+  ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+  ciphers:
+    'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256',
+} as const;
+
 export type PublicResolver = (hostname: string, signal: AbortSignal) => Promise<readonly string[]>;
 
 /** Connect to a checked address while verifying TLS against the original hostname. Never follows redirects. */
@@ -57,7 +66,7 @@ function requestAtAddress(
         agent: false,
         signal: request.signal,
         maxHeaderSize: 32_768,
-        ...(protocol === 'https:' && { servername: url.hostname, minVersion: 'TLSv1.2' }),
+        ...(protocol === 'https:' && { servername: url.hostname, ...publicEgressTls }),
       });
     } catch {
       reject(new EgressTransportError('connection_failed'));

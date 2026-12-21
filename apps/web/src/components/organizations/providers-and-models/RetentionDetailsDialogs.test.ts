@@ -35,9 +35,9 @@ afterAll(() => {
 });
 
 const policies = [
-  { retainsPrompts: false, safetyRetention: true },
-  { retainsPrompts: true, safetyRetention: true },
-  { retainsPrompts: false, safetyRetention: false },
+  { trains: false, retainsPrompts: false, safetyRetention: true },
+  { trains: true, retainsPrompts: true, safetyRetention: true },
+  { trains: false, retainsPrompts: false, safetyRetention: false },
 ];
 
 const pricing = { promptPrice: '1', completionPrice: '2' };
@@ -55,14 +55,17 @@ function renderDialog(node: ReactNode) {
   return parseHTML(`<html><body>${renderToStaticMarkup(node)}</body></html>`).document;
 }
 
-function expectRetentionStates(document: Document) {
-  const retentionCells = [...document.querySelectorAll('tbody tr td:nth-child(6)')];
-  expect(retentionCells.map(cell => cell.textContent)).toEqual(['Safety only', 'Yes', 'No']);
-  expect(document.body.textContent).toContain('Prompt retention: “Yes”');
-  expect(document.body.textContent).toContain('“Safety only”: abuse monitoring.');
-  expect(document.body.textContent).toContain(
-    '“No”: reported zero retention, with legal exceptions.'
-  );
+function expectPrivacyStates(document: Document) {
+  const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
+  expect(headers.slice(4, 6)).toEqual(['No training', 'ZDR']);
+  const statuses = (column: number) =>
+    [...document.querySelectorAll(`tbody tr td:nth-child(${column})`)].map(
+      cell => cell.querySelector('span')?.textContent
+    );
+  expect(statuses(5)).toEqual(['Reported', 'Not guaranteed', 'Reported']);
+  expect(statuses(6)).toEqual(['Safety only', 'Not guaranteed', 'Reported']);
+  expect(document.body.textContent).toContain('zero data retention (ZDR)');
+  expect(document.body.textContent).toContain('unknown or not guaranteed');
   expect(document.body.textContent).toContain('Based on public sources. Not verified by Anaconda.');
 }
 
@@ -92,24 +95,29 @@ it('shows retention and OpenRouter requirements per provider in model details', 
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
         openRouterRequired: index === 1,
-        trains: false,
         inferenceRegions: [],
       })),
     })
   );
 
-  expectRetentionStates(document);
+  expectPrivacyStates(document);
   expect(openRouterLabels(document)).toEqual([false, true, false]);
 });
 
-it.each([true, false])(
-  'shows retention and gates OpenRouter requirements and regions per model (available: %s)',
-  showGatewayAvailability => {
+it.each([
+  { showGatewayAvailability: true, datacenters: ['DE', 'FR', 'DE'] },
+  { showGatewayAvailability: false, datacenters: [] },
+  { showGatewayAvailability: true, datacenters: undefined },
+])(
+  'shows provider locations and retention, and gates regions (available: $showGatewayAvailability, datacenters: $datacenters)',
+  ({ showGatewayAvailability, datacenters }) => {
     const document = renderDialog(
       createElement(ProviderDetailsDialog, {
         ...dialogProps,
         showGatewayAvailability,
         infoProvider: {
+          headquarters: 'US',
+          datacenters,
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
           providerIconUrl: null,
@@ -126,20 +134,23 @@ it.each([true, false])(
           inferenceRegions: index === 0 ? ['us', 'eu'] : [],
           preferredIndex: undefined,
           sourceIndex: index,
-          trains: false,
         })),
         isKiloByokOnlyOffering: () => false,
         onSetModelsAllowed: jest.fn(),
       })
     );
 
-    expectRetentionStates(document);
+    expectPrivacyStates(document);
+    expect(document.body.textContent).toContain('Headquarters: 🇺🇸 United States');
+    if (datacenters?.length) {
+      expect(document.body.textContent).toContain('Datacenters: 🇫🇷 France, 🇩🇪 Germany');
+    } else {
+      expect(document.body.textContent).not.toContain('Datacenters:');
+    }
     expect(openRouterLabels(document)).toEqual([false, showGatewayAvailability, false]);
-    expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(
-      'Retains'
-    );
+    expect(document.body.textContent).toContain('Provider default:No training');
+    expect(document.body.textContent).not.toContain('Provider default:No trainingZDR');
     const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
-    expect(headers).toContain('Retains');
     expect(headers.includes('Regions')).toBe(showGatewayAvailability);
     const regions = [...document.querySelectorAll('tbody tr td:nth-child(7)')];
     expect(regions).toHaveLength(showGatewayAvailability ? policies.length : 0);

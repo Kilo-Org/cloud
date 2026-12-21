@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { TranscriptionRequestSchema } from './transcription-request';
+import { buildUpstreamBody, TranscriptionRequestSchema } from './transcription-request';
 
 describe('TranscriptionRequestSchema', () => {
   it('accepts an OpenRouter transcription request', () => {
@@ -25,5 +25,43 @@ describe('TranscriptionRequestSchema', () => {
         input_audio: { format: 'wav' },
       })
     ).toThrow();
+  });
+});
+
+describe('buildUpstreamBody', () => {
+  it.each([
+    ['array models', { models: ['openai/gpt-4o'] }],
+    ['null models', { models: null }],
+    ['string models', { models: 'openai/gpt-4o' }],
+    ['object models', { models: { model: 'openai/gpt-4o' } }],
+    ['empty array models', { models: [] }],
+    ['array fallbacks', { fallbacks: [{ model: 'openai/gpt-4o' }] }],
+    ['null fallbacks', { fallbacks: null }],
+    ['string fallbacks', { fallbacks: 'openai/gpt-4o' }],
+    ['object fallbacks', { fallbacks: { model: 'openai/gpt-4o' } }],
+    ['empty array fallbacks', { fallbacks: [] }],
+  ])('strips fallback model fields (%s)', (_, fallbackFields) => {
+    const body = TranscriptionRequestSchema.parse({
+      model: 'openai/gpt-4o-mini-transcribe',
+      input_audio: { data: 'UklGRiQA', format: 'wav' },
+      language: 'en',
+      temperature: 0,
+      provider: { order: ['openai'] },
+      safety_identifier: 'safety-id',
+      user: 'user-id',
+      custom_field: 'kept',
+      ...fallbackFields,
+    });
+
+    expect(buildUpstreamBody(body)).toEqual({
+      model: 'openai/gpt-4o-mini-transcribe',
+      input_audio: { data: 'UklGRiQA', format: 'wav' },
+      language: 'en',
+      temperature: 0,
+      provider: { order: ['openai'] },
+      safety_identifier: 'safety-id',
+      user: 'user-id',
+      custom_field: 'kept',
+    });
   });
 });

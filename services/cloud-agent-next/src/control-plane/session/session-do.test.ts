@@ -511,3 +511,18 @@ it('checkBotRuntime rethrows unexpected token failures', async () => {
 it('does not mark checkBotRuntime retryable', () => {
   expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
 });
+
+it('denies runtime credential proxy grant issuance before reading delegation on an invalid issuer', async () => {
+  const get = vi.fn(async () => {
+    throw new Error('unexpected storage read');
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    env: { RUNTIME_HANDLE_ISSUER: 'invalid' } as never,
+    ctx: { storage: { get } },
+  }) as {
+    issueRuntimeCredentialProxyGrant(fence: unknown): Promise<unknown>;
+  };
+
+  await expect(instance.issueRuntimeCredentialProxyGrant({})).resolves.toBeNull();
+  expect(get).not.toHaveBeenCalled();
+});

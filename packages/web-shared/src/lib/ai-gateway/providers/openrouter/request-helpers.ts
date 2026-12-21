@@ -10,6 +10,8 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
+export { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
+
 export function getMaxTokens(request: GatewayRequest) {
   switch (request.kind) {
     case 'responses':
@@ -22,21 +24,6 @@ export function getMaxTokens(request: GatewayRequest) {
     }
     case 'chat_completions':
       return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
-  }
-}
-
-export function getReasoningEffort(request: GatewayRequest) {
-  switch (request.kind) {
-    case 'messages':
-      return request.body.output_config?.effort ?? null;
-    case 'responses':
-      return request.body.reasoning?.effort ?? null;
-    case 'generate_content': {
-      const level: unknown = request.body.generationConfig?.thinkingConfig?.thinkingLevel;
-      return typeof level === 'string' ? level.toLowerCase() : null;
-    }
-    case 'chat_completions':
-      return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
   }
 }
 

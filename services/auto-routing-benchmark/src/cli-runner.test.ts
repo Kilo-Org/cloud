@@ -13,6 +13,7 @@ import {
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerRunBody,
   containerScopeKey,
   debugRunCli,
   decodeContainerScopeHeader,
@@ -235,6 +236,43 @@ describe('runDeciderCaseViaCli', () => {
       benchCase,
       kiloToken: 'kilo-user-token',
       kiloApiUrl: 'http://host.docker.internal:3000',
+      reasoningEffort: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
+  it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
+    expect(
+      containerRunBody({
+        model: 'vendor/model',
+        benchCase,
+        kiloToken: 'kilo-user-token',
+        kiloApiUrl: 'https://example.test',
+        reasoningEffort: 'high',
+      }).variant
+    ).toBe('high');
+  });
+
+  it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://example.test',
+      variant: null,
       reasoningEffort: 'high',
     });
 

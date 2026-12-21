@@ -43,10 +43,14 @@ describe('getReasoningEffort', () => {
     { options: { reasoning_effort: 'xhigh' }, expected: 'xhigh' },
     {
       options: { reasoning: { effort: 'high' }, reasoning_effort: 'xhigh' },
-      expected: 'high',
+      expected: 'xhigh',
     },
     {
       options: { reasoning: { effort: 'none' }, reasoning_effort: 'xhigh' },
+      expected: 'xhigh',
+    },
+    {
+      options: { reasoning: { effort: 'xhigh' }, reasoning_effort: 'none' },
       expected: 'none',
     },
     { options: { reasoning: { effort: null }, reasoning_effort: 'xhigh' }, expected: 'xhigh' },

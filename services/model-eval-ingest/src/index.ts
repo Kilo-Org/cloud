@@ -5,15 +5,16 @@ import {
   createScheduledJobRunContext,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  ModelEvalSyncRequestSchema,
+  ModelEvalSyncResultSchema,
+  STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
-import * as z from 'zod';
 import { createPromotionStore, syncPromotionsFromBench } from './sync.js';
-
-const SyncRequestSchema = z.object({ promotionName: z.string().min(1).optional() }).optional();
 
 async function runSync(env: CloudflareEnv, promotionName?: string) {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
@@ -75,7 +76,7 @@ async function handleFetch(
     return Response.json({ error: 'Invalid sync request body' }, { status: 400 });
   }
 
-  const parsedBody = SyncRequestSchema.safeParse(requestBody);
+  const parsedBody = ModelEvalSyncRequestSchema.optional().safeParse(requestBody);
   if (!parsedBody.success) {
     return Response.json(
       { error: 'Invalid sync request', issues: parsedBody.error.issues },
@@ -84,7 +85,7 @@ async function handleFetch(
   }
 
   const result = await runSync(env, parsedBody.data?.promotionName);
-  return Response.json({ success: true, ...result });
+  return Response.json(ModelEvalSyncResultSchema.parse({ success: true, ...result }));
 }
 
 export default {

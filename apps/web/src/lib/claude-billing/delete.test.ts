@@ -5,7 +5,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
 }));
 
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { claude_billing_connection_grants, claude_billing_connections } from '@kilocode/db/schema';
@@ -24,6 +24,7 @@ import {
   cleanupRemovedClaudeProfilesForUser,
   deleteUserClaudeProfiles,
   retireUnreferencedClaudeBillingPayer,
+  unlinkAndRemoveClaudeBillingGrant,
 } from './delete';
 
 afterEach(() => {
@@ -331,6 +332,166 @@ describe('Personal Claude profile erasure', () => {
         .from(claude_billing_connections)
         .where(eq(claude_billing_connections.id, removed.id))
     ).toEqual([]);
+  });
+
+  it('releases the payer advisory lock before unlinking at Anthropic', async () => {
+    const user = await connectedUser();
+    const owner = { kind: 'personal' as const, kiloUserId: user.id };
+    const connection = await getClaudeBillingConnection(owner);
+    if (!connection) throw new Error('Expected connected payer');
+
+    let lockHeldDuringUnlink = false;
+    jest.mocked(unlinkClaudeUserProfile).mockImplementation(async () => {
+      const { rows } = await db.execute<{ acquired: boolean }>(sql`
+        select pg_try_advisory_xact_lock(
+          hashtext(${`claude_billing_grant:${connection.id}`})
+        ) as acquired
+      `);
+      lockHeldDuringUnlink = rows[0]?.acquired === false;
+      return { kind: 'unlinked', revokedConnectionIds: [] };
+    });
+
+    const removal = await unlinkAndRemoveClaudeBillingGrant(owner);
+
+    expect(lockHeldDuringUnlink).toBe(false);
+    expect(removal).toEqual({
+      unlink: { kind: 'unlinked', revokedConnectionIds: [] },
+      unreferencedPayer: { id: connection.id, userProfileId: connection.user_profile_id },
+    });
+    expect(await getClaudeBillingConnection(owner)).toMatchObject({
+      id: connection.id,
+      status: 'removed',
+    });
+  });
+
+  it('unlinks only when the last live grant is removed from a shared payer', async () => {
+    const user = await connectedUser();
+    const organization = await createTestOrganization('Claude concurrent removal', user.id, 0);
+    const personal = { kind: 'personal' as const, kiloUserId: user.id };
+    const shared = { kind: 'organization' as const, organizationId: organization.id };
+    await shareClaudeBillingConnection(personal, shared, user.id);
+    const connection = await getClaudeBillingConnection(personal);
+    if (!connection) throw new Error('Expected connected payer');
+
+    let markUnlinkStarted!: () => void;
+    const unlinkStarted = new Promise<void>(resolve => {
+      markUnlinkStarted = resolve;
+    });
+    let releaseUnlink!: () => void;
+    const unlinkReleased = new Promise<void>(resolve => {
+      releaseUnlink = resolve;
+    });
+    jest.mocked(unlinkClaudeUserProfile).mockImplementation(async () => {
+      markUnlinkStarted();
+      await unlinkReleased;
+      return { kind: 'unlinked', revokedConnectionIds: [] };
+    });
+
+    const removals = Promise.all([
+      unlinkAndRemoveClaudeBillingGrant(personal),
+      unlinkAndRemoveClaudeBillingGrant(shared),
+    ]);
+    await unlinkStarted;
+    const { rows } = await db.execute<{ live: number }>(sql`
+      select count(*)::int as live
+      from claude_billing_connection_grants
+      where payer_connection_id = ${connection.id}
+        and removed_at is null
+    `);
+    expect(rows[0]?.live).toBe(1);
+    releaseUnlink();
+
+    const results = await removals;
+    expect(unlinkClaudeUserProfile).toHaveBeenCalledTimes(1);
+    expect(results.filter(removal => removal.unreferencedPayer !== null)).toHaveLength(1);
+    expect(results.every(removal => removal.unlink.kind === 'unlinked')).toBe(true);
+    const [payer] = await db
+      .select()
+      .from(claude_billing_connections)
+      .where(eq(claude_billing_connections.id, connection.id));
+    expect(payer).toMatchObject({ id: connection.id, status: 'removed' });
+  });
+
+  it('marks a payer billing_unavailable when another scope shares it while the unlink is in flight', async () => {
+    const user = await connectedUser();
+    const organization = await createTestOrganization('Claude concurrent share', user.id, 0);
+    const personal = { kind: 'personal' as const, kiloUserId: user.id };
+    const shared = { kind: 'organization' as const, organizationId: organization.id };
+    const connection = await getClaudeBillingConnection(personal);
+    if (!connection) throw new Error('Expected connected payer');
+
+    let markUnlinkStarted!: () => void;
+    const unlinkStarted = new Promise<void>(resolve => {
+      markUnlinkStarted = resolve;
+    });
+    let releaseUnlink!: () => void;
+    const unlinkReleased = new Promise<void>(resolve => {
+      releaseUnlink = resolve;
+    });
+    jest.mocked(unlinkClaudeUserProfile).mockImplementation(async () => {
+      markUnlinkStarted();
+      await unlinkReleased;
+      return { kind: 'unlinked', revokedConnectionIds: ['ocon_ended'] };
+    });
+
+    const removal = unlinkAndRemoveClaudeBillingGrant(personal);
+    await unlinkStarted;
+    await shareClaudeBillingConnection(personal, shared, user.id);
+    releaseUnlink();
+
+    await expect(removal).resolves.toEqual({
+      unlink: { kind: 'unlinked', revokedConnectionIds: ['ocon_ended'] },
+      unreferencedPayer: null,
+    });
+    expect(await getClaudeBillingConnection(personal)).toBeNull();
+    expect(await getClaudeBillingConnection(shared)).toMatchObject({
+      id: connection.id,
+      status: 'billing_unavailable',
+      user_profile_id: connection.user_profile_id,
+    });
+
+    const secondRemoval = await unlinkAndRemoveClaudeBillingGrant(shared);
+    expect(secondRemoval).toEqual({
+      unlink: { kind: 'unlinked', revokedConnectionIds: ['ocon_ended'] },
+      unreferencedPayer: { id: connection.id, userProfileId: connection.user_profile_id },
+    });
+    expect(await getClaudeBillingConnection(shared)).toMatchObject({
+      id: connection.id,
+      status: 'removed',
+    });
+  });
+
+  it('stops retrying when the retiring profile changes on every in-flight unlink', async () => {
+    const user = await connectedUser();
+    const owner = { kind: 'personal' as const, kiloUserId: user.id };
+    const connection = await getClaudeBillingConnection(owner);
+    if (!connection) throw new Error('Expected connected payer');
+
+    const unlinkedProfiles: string[] = [];
+    jest.mocked(unlinkClaudeUserProfile).mockImplementation(async userProfileId => {
+      unlinkedProfiles.push(userProfileId);
+      await db
+        .update(claude_billing_connections)
+        .set({ user_profile_id: `${userProfileId}_moved` })
+        .where(eq(claude_billing_connections.id, connection.id));
+      return { kind: 'unlinked', revokedConnectionIds: [] };
+    });
+
+    await expect(unlinkAndRemoveClaudeBillingGrant(owner)).resolves.toEqual({
+      unlink: { kind: 'retry' },
+      unreferencedPayer: null,
+    });
+    expect(unlinkClaudeUserProfile).toHaveBeenCalledTimes(3);
+    expect(unlinkedProfiles).toEqual([
+      connection.user_profile_id,
+      `${connection.user_profile_id}_moved`,
+      `${connection.user_profile_id}_moved_moved`,
+    ]);
+    expect(await getClaudeBillingConnection(owner)).toMatchObject({
+      id: connection.id,
+      status: 'connected',
+      user_profile_id: `${connection.user_profile_id}_moved_moved_moved`,
+    });
   });
 
   it('continues retiring remaining removed rows when one remote delete fails', async () => {

@@ -11,8 +11,15 @@
 
 /** The ledger rejected a same-key request while the first one is still in flight. */
 export const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-/** The key was reused for a different intent, so the ledger refused to replay it. */
-export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/**
+ * The creation ledger refused a same-key request still in flight, or the key
+ * was reused for a different intent. Re-exported from the shared wire contract
+ * so app modules keep one import site for raw ledger markers.
+ */
+export {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 
 /** True when the failure is the in-flight duplicate marker. */
 export function isOperationInProgress(error: unknown): boolean {

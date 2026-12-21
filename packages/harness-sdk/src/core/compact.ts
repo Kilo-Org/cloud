@@ -142,13 +142,28 @@ const compactSession = (wiring: Wiring): Effect.Effect<void, ModelError | StoreE
       role: 'user',
       parts: [{ kind: 'summary', body: `${heading}\n\n${said}` }],
     });
-    yield* Ref.update(wiring.state, session => appendTurn(session, turn));
     /* The next request starts from the summary, so what the last one cost says
-       nothing about what the next one will, in memory and in the store alike. */
-    yield* onStore(wiring.store, plugin =>
-      plugin.append({ sessionId: wiring.id, turns: [turn], prompted: 0 })
+       nothing about what the next one will, in memory and in the store alike.
+       Persist first: a failed append must not leave a summary in memory that
+       the store rejected. The append and the memory update share one
+       uninterruptible region: store writes are asynchronous and commit even
+       after the fiber is interrupted, so interruption must not land between
+       the store committing the summary and memory applying it. */
+    yield* Effect.uninterruptible(
+      Effect.flatMap(
+        onStore(wiring.store, plugin =>
+          plugin.append({ sessionId: wiring.id, turns: [turn], prompted: 0 })
+        ),
+        () =>
+          Effect.all(
+            [
+              Ref.update(wiring.state, session => appendTurn(session, turn)),
+              Ref.set(wiring.prompted, 0),
+            ],
+            { discard: true }
+          )
+      )
     );
-    yield* Ref.set(wiring.prompted, 0);
   });
 
 /** Compacts when the last call filled the window, and does nothing otherwise. */

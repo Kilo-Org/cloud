@@ -1,13 +1,14 @@
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import {
   clearAccountLinkingSession,
   isLinkingWebSession,
   peekAccountLinkingSession,
 } from '@/lib/account-linking-session';
 import { authAuditCode, authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import {
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
@@ -132,6 +133,9 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
   const queryState = request.nextUrl.searchParams.get('state');
   const fallbackReturnPath = '/byok';
+  const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
+  const linkingFailedResponse = (path: string) =>
+    redirectWithClearedCookie(request, path, secure, LINKING_FAILED);
 
   if (
     cookieState === null ||
@@ -145,7 +149,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const selected = await readBrowserAuthority(cookieHeader, secure);
   if (selected.kind !== 'initial' && selected.kind !== 'current') {
     await auditConnectFailure(request, 'browser_authority_unavailable');
-    return redirectWithClearedCookie(request, fallbackReturnPath, secure, 'LINKING-FAILED');
+    return linkingFailedResponse(fallbackReturnPath);
   }
   const { authority } = selected;
 
@@ -164,6 +168,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
 
   const { codeVerifier, nonce, redirectUri, returnPath, openAiLink } = parsedFacts.data;
   setReturnPath(returnPath);
+  const linkingFailure = async (userId?: string | null, email?: string | null) => {
+    await auditConnectFailure(request, LINKING_FAILED, userId, email);
+    return linkingFailedResponse(returnPath);
+  };
+  const blockedFailure = async (userId: string, email: string) => {
+    await auditConnectFailure(request, 'BLOCKED', userId, email);
+    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+  };
 
   const providerError = request.nextUrl.searchParams.get('error');
   if (providerError !== null) {
@@ -186,17 +198,20 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     pending.session.openAiIntentId !== openAiLink.intentId ||
     continuation.user_id !== pending.session.existingUserId
   ) {
-    await auditConnectFailure(request, 'LINKING-FAILED', continuation.user_id);
-    return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+    return linkingFailure(continuation.user_id);
   }
 
   const { session } = pending;
   const linkTarget = await findUserById(session.existingUserId);
   if (!linkTarget) {
-    await auditConnectFailure(request, 'LINKING-FAILED', session.existingUserId);
-    return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+    return linkingFailure(session.existingUserId);
   }
-  if (!(await isSignInMethodLinkAllowed(linkTarget, 'openai'))) {
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
+    user: linkTarget,
+    change: 'link',
+    provider: 'openai',
+  });
+  if (policyRefusal) {
     await auditConnectFailure(
       request,
       'SIGN-IN-METHOD-SSO-REQUIRED',
@@ -216,22 +231,10 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     principal.id !== session.existingUserId ||
     !isLinkingWebSession(session, sessionRead.webSessionId)
   ) {
-    await auditConnectFailure(
-      request,
-      'LINKING-FAILED',
-      session.existingUserId,
-      linkTarget.google_user_email
-    );
-    return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+    return linkingFailure(session.existingUserId, linkTarget.google_user_email);
   }
   if (isBlockedAccount(principal)) {
-    await auditConnectFailure(
-      request,
-      'BLOCKED',
-      session.existingUserId,
-      linkTarget.google_user_email
-    );
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+    return blockedFailure(session.existingUserId, linkTarget.google_user_email);
   }
 
   if (session.organizationId) {
@@ -241,13 +244,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       session.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
     ).catch(() => null);
     if (allowed === null) {
-      await auditConnectFailure(
-        request,
-        'LINKING-FAILED',
-        session.existingUserId,
-        linkTarget.google_user_email
-      );
-      return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+      return linkingFailure(session.existingUserId, linkTarget.google_user_email);
     }
   }
 
@@ -273,26 +270,14 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const accountInfo = buildOpenAiAccountInfo(profile);
 
   if (await isEmailBlacklisted(accountInfo.google_user_email)) {
-    await auditConnectFailure(
-      request,
-      'BLOCKED',
-      session.existingUserId,
-      linkTarget.google_user_email
-    );
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+    return blockedFailure(session.existingUserId, linkTarget.google_user_email);
   }
   const existingProviderOwnerId = await findUserIdByAuthProvider(
     'openai',
     accountInfo.provider_account_id
   );
   if (!existingProviderOwnerId && (await isBlockedTLD(accountInfo.google_user_email))) {
-    await auditConnectFailure(
-      request,
-      'BLOCKED',
-      session.existingUserId,
-      linkTarget.google_user_email
-    );
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+    return blockedFailure(session.existingUserId, linkTarget.google_user_email);
   }
 
   const claimed = await consumeOpenAiConnectIntent(
@@ -308,13 +293,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     }
   );
   if (!claimed) {
-    await auditConnectFailure(
-      request,
-      'LINKING-FAILED',
-      session.existingUserId,
-      linkTarget.google_user_email
-    );
-    return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+    return linkingFailure(session.existingUserId, linkTarget.google_user_email);
   }
 
   await clearAccountLinkingSession();
@@ -383,20 +362,18 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   let result;
   try {
     result = linkTxHooks
-      ? await linkAccountToExistingUser(session.existingUserId, accountInfo, linkTxHooks)
-      : await linkAccountToExistingUser(session.existingUserId, accountInfo);
+      ? await linkAccountToExistingUser(session.existingUserId, accountInfo, linkTxHooks, {
+          ssoAuthority,
+        })
+      : await linkAccountToExistingUser(session.existingUserId, accountInfo, undefined, {
+          ssoAuthority,
+        });
   } catch (error) {
     if (orgOwner) {
       if (!(error instanceof OpenAiChatGptAuthorizationError)) {
         warnInSentry('Scoped ChatGPT connection could not be persisted');
       }
-      await auditConnectFailure(
-        request,
-        'LINKING-FAILED',
-        session.existingUserId,
-        linkTarget.google_user_email
-      );
-      return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+      return linkingFailure(session.existingUserId, linkTarget.google_user_email);
     }
     throw error;
   }
@@ -413,8 +390,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   }
 
   if (isBlockedAccount(result.user)) {
-    await auditConnectFailure(request, 'BLOCKED', result.user.id, result.user.google_user_email);
-    return redirectWithClearedCookie(request, returnPath, secure, 'BLOCKED');
+    return blockedFailure(result.user.id, result.user.google_user_email);
   }
 
   if (savedOrganizationConnection !== null) {
@@ -438,13 +414,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       );
     } catch (error) {
       if (error instanceof OpenAiChatGptAuthorizationError) {
-        await auditConnectFailure(
-          request,
-          'LINKING-FAILED',
-          result.user.id,
-          result.user.google_user_email
-        );
-        return redirectWithClearedCookie(request, returnPath, secure, 'LINKING-FAILED');
+        return linkingFailure(result.user.id, result.user.google_user_email);
       }
       throw error;
     }

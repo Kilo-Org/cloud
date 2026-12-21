@@ -11,6 +11,7 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
+  clampSupportDuration,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
@@ -61,9 +62,9 @@ export const adminSupportAccessRouter = createTRPCRouter({
         actionClass: ActionClassSchema,
         reason: ReasonSchema,
         ticketReference: TicketReferenceSchema,
-        // Both classes share this bound. clampDuration in
-        // support-access-service.ts limits a support_write grant to
-        // SUPPORT_WRITE_MAX_DURATION_SECONDS before it is stored.
+        // Both classes share this bound. clampSupportDuration limits a
+        // support_write grant to SUPPORT_WRITE_MAX_DURATION_SECONDS before it
+        // is stored.
         durationSeconds: z
           .number()
           .int()
@@ -194,9 +195,9 @@ export const adminSupportAccessRouter = createTRPCRouter({
       // The proof names this grant and the window this approval issues, and the approval
       // issues exactly that window, so a proof confirmed for one grant or duration approves
       // no other.
-      durationSeconds = Math.min(
-        input.durationSeconds ?? grant.requested_duration_seconds,
-        SUPPORT_WRITE_MAX_DURATION_SECONDS
+      durationSeconds = clampSupportDuration(
+        'support_write',
+        input.durationSeconds ?? grant.requested_duration_seconds
       );
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
@@ -302,10 +303,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
       }
       // The effective duration after the writer's default and cap: the proof
       // binds this exact value and the grant writes it.
-      const effectiveDurationSeconds =
-        input.durationSeconds === undefined
-          ? SUPPORT_WRITE_MAX_DURATION_SECONDS
-          : Math.min(input.durationSeconds, SUPPORT_WRITE_MAX_DURATION_SECONDS);
+      const effectiveDurationSeconds = clampSupportDuration('support_write', input.durationSeconds);
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
         action: 'support_emergency_issue',

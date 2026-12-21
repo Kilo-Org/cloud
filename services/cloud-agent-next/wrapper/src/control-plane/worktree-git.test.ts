@@ -8,10 +8,15 @@ import type {
   WorktreeBranchOperationResult,
 } from '../../../src/shared/worktree-git-operations.js';
 import { createControlPlaneWorktreeGit } from './worktree-git.js';
+import {
+  fenceDirectoryOperations,
+  resetDirectoryOperationState,
+} from '../control/worktree-operations.js';
 
 const roots: string[] = [];
 
 afterEach(async () => {
+  resetDirectoryOperationState();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 
@@ -120,6 +125,39 @@ describe('control-plane worktree.git adapter', () => {
     expect(resumed).toBe(1);
     expect(frames).toHaveLength(2);
     expect(frames.every(emitted => emitted.type === 'worktree.result' && emitted.ok)).toBe(true);
+  });
+
+  it('fences a branch operation against worktree deletion with a non-retryable not_ready result', async () => {
+    const dir = await directory();
+    await fenceDirectoryOperations(dir);
+    const frames: ControlPlaneWrapperFrame[] = [];
+    let syncs = 0;
+    const adapter = createControlPlaneWorktreeGit({
+      emit: emitted => frames.push(emitted),
+      isPrepared: () => true,
+      gitContext: () => ({ directory: dir, env: { PATH: process.env.PATH } }),
+      hasActiveTurnInDirectory: () => false,
+      runSync: async () => {
+        syncs += 1;
+        return result();
+      },
+    });
+
+    await adapter.handle(frame(dir));
+
+    expect(syncs).toBe(0);
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-1',
+        ok: false,
+        error: {
+          code: 'not_ready',
+          message: 'Session directory is not attached',
+          retryable: false,
+        },
+      },
+    ]);
   });
 
   it('rejects a request for an unprepared route', async () => {

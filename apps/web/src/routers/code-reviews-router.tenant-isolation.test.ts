@@ -17,7 +17,6 @@ const mockEnrollSelectedGitLabProjects = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockRepairGitLabForgeGrantEnrollment = jest.fn();
-const mockClearCodeReviewActionRequiredState = jest.fn();
 const mockSetCodeReviewEnabled = jest.fn();
 const mockReviewWorkGrantConsent = jest.fn();
 
@@ -77,8 +76,6 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/action-required', () => ({
-  clearCodeReviewActionRequiredState: (...args: unknown[]) =>
-    mockClearCodeReviewActionRequiredState(...args),
   getCodeReviewActionRequiredState: jest.fn(() => null),
 }));
 
@@ -159,7 +156,6 @@ const sideEffectMocks = [
   mockGetValidGitLabToken,
   mockIsGitLabCredentialConnected,
   mockRepairGitLabForgeGrantEnrollment,
-  mockClearCodeReviewActionRequiredState,
   mockSetCodeReviewEnabled,
   mockReviewWorkGrantConsent,
 ];
@@ -189,7 +185,6 @@ beforeEach(() => {
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
   mockIsGitLabCredentialConnected.mockResolvedValue(true);
   mockRepairGitLabForgeGrantEnrollment.mockResolvedValue(undefined);
-  mockClearCodeReviewActionRequiredState.mockResolvedValue(undefined);
   mockSetCodeReviewEnabled.mockResolvedValue({ skippedRepositories: [] });
   mockReviewWorkGrantConsent.mockReturnValue(undefined);
 });

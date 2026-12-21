@@ -226,6 +226,34 @@ describe('revokeUserSessions', () => {
       { ticket_hash: bystanderTicket, kilo_user_id: bystander.id, expires_at: future },
     ]);
 
+    const openChallenge = randomUUID();
+    const consumedChallenge = randomUUID();
+    const bystanderChallenge = randomUUID();
+    await db.insert(passkey_challenges).values([
+      {
+        id: openChallenge,
+        challenge: 'open',
+        kind: 'authentication',
+        kilo_user_id: user.id,
+        expires_at: future,
+      },
+      {
+        id: consumedChallenge,
+        challenge: 'consumed',
+        kind: 'authentication',
+        kilo_user_id: user.id,
+        expires_at: future,
+        consumed_at: new Date().toISOString(),
+      },
+      {
+        id: bystanderChallenge,
+        challenge: 'bystander',
+        kind: 'authentication',
+        kilo_user_id: bystander.id,
+        expires_at: future,
+      },
+    ]);
+
     await db.insert(passkey_management_authorizations).values([
       {
         token_hash: `authz-pending-${randomUUID()}`,
@@ -383,6 +411,17 @@ describe('revokeUserSessions', () => {
       expect.arrayContaining([consumedTicket, bystanderTicket])
     );
     expect(tickets).toHaveLength(2);
+
+    const challenges = await db
+      .select({ id: passkey_challenges.id })
+      .from(passkey_challenges)
+      .where(
+        inArray(passkey_challenges.id, [openChallenge, consumedChallenge, bystanderChallenge])
+      );
+    expect(challenges.map(row => row.id)).toEqual(
+      expect.arrayContaining([consumedChallenge, bystanderChallenge])
+    );
+    expect(challenges).toHaveLength(2);
 
     const userAuthorizations = await db
       .select({ consumedAt: passkey_management_authorizations.consumed_at })

@@ -1,5 +1,6 @@
 import 'server-only';
 import { UTS_OPENAI_ISSUER, UTS_OPENAI_TOKEN_ENDPOINT } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
@@ -34,6 +35,24 @@ export const OPENAI_REDIRECT_PATH = '/auth/openai/callback';
  * the application origin so the same registration works per environment.
  */
 export const OPENAI_REDIRECT_URI = `${APP_URL}${OPENAI_REDIRECT_PATH}`;
+
+/**
+ * Fingerprint of the linking session that authorizes an OpenAI link or
+ * connect intent. Account-linking sessions mint this as a lowercase SHA-256
+ * hex digest, so any other shape is malformed continuation state.
+ */
+export const openAiLinkFingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/**
+ * The stored link facts for a standalone OpenAI BYOK connect intent. Shared by
+ * the standalone connect flow and the legacy browser attempt schema so both
+ * validate the same contract.
+ */
+export const openAiConnectIntentSchema = z.strictObject({
+  kind: z.literal('connect'),
+  fingerprint: openAiLinkFingerprintSchema,
+  intentId: z.uuid(),
+});
 
 // The scope sets and the API resource live in a client-safe module so the BYOK
 // card can add the token-sharing scope without importing this server-only file.

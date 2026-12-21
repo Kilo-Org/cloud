@@ -196,8 +196,8 @@ describe('account API authentication', () => {
     ).toBe(401);
   });
 
-  it('refuses a token under a kid the key set lacks, and a token of another issuer', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  it.each(['EdDSA', 'ML-DSA-87'] as const)('checks %s account bearer signatures', async alg => {
+    const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
     const jwk = await exportJWK(publicKey);
     const kid = `uts-token-03-${await calculateJwkThumbprint(jwk, 'sha256')}`;
     const now = Math.floor(Date.now() / 1000);
@@ -211,7 +211,7 @@ describe('account API authentication', () => {
         sid: GRANT,
         env: 'development',
       })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+        .setProtectedHeader({ alg, typ: 'at+jwt', kid })
         .setIssuer(issuer)
         .setIssuedAt(now)
         .setExpirationTime(now + 600)
@@ -226,7 +226,7 @@ describe('account API authentication', () => {
     expect(unknownKid.status).toBe(401);
 
     // With the key known, the right issuer passes and another issuer is refused.
-    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg: 'EdDSA', use: 'sig' });
+    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg, use: 'sig' });
     const keys: AccessTokenKeys = async wanted =>
       wanted === kid ? { status: 'found', key } : { status: 'unknown' };
     const listing = fakeAccount({ listPats: async () => ({ outcome: 'listed', pats: [] }) });
@@ -235,6 +235,30 @@ describe('account API authentication', () => {
       deps(listing.access, { keys })
     );
     expect(known.status).toBe(200);
+    const token = await sign(config.endpoints.issuer);
+    const tampered = token.replace(/\.([^.]+)\./, (_, payload: string) => {
+      const json = Buffer.from(payload, 'base64url').toString();
+      return `.${Buffer.from(`${json} `).toString('base64url')}.`;
+    });
+    const denied = await call(
+      request('/account/pats', { token: tampered }),
+      deps(unused.access, { keys })
+    );
+    expect(denied.status).toBe(401);
+    for (const otherAlg of ['EdDSA', 'ML-DSA-87']) {
+      const other = await generateKeyPair(otherAlg, { extractable: true });
+      const wrong = UtsPublicJwkSchema.parse({
+        ...(await exportJWK(other.publicKey)),
+        kid,
+        alg: otherAlg,
+        use: 'sig',
+      });
+      const response = await call(
+        request('/account/pats', { token }),
+        deps(unused.access, { keys: async () => ({ status: 'found', key: wrong }) })
+      );
+      expect(response.status).toBe(401);
+    }
     const otherIssuer = await call(
       request('/account/pats', { token: await sign('https://uts.kiloapps.io') }),
       deps(unused.access, { keys })

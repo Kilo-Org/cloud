@@ -95,8 +95,10 @@ import {
   KILO_PASS_TERMINAL_SCHEDULE_STATUSES,
   maybeMapStripeScheduleStatusToDb,
 } from '@/lib/kilo-pass/scheduled-change-release';
-import { invoiceLooksLikeKiloPassByPriceId } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
-import { invoiceLooksLikeOrganizationKiloPass } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
+import {
+  classifyKiloPassInvoice,
+  invoiceLooksLikeOrganizationKiloPass,
+} from '@/lib/kilo-pass/stripe-invoice-classifier.server';
 import {
   attachPreparedOrganizationKiloPassServiceFee,
   discardStagedOrganizationKiloPassServiceFeeItem,
@@ -115,7 +117,6 @@ import {
   releaseCancellationSchedule,
   scheduleToReleaseBeforeSeatUpdate,
 } from '@/lib/kilo-pass-org/cancellation-schedule';
-import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import {
   handleKiloClawSubscriptionCreated,
   handleKiloClawSubscriptionUpdated,
@@ -190,10 +191,7 @@ function getAffiliateDisputeSaleKind(invoice: Stripe.Invoice): AffiliateDisputeS
     return 'kiloclaw';
   }
 
-  const kiloPassMetadata = getKiloPassMetadataFromStripeMetadata(
-    invoice.parent?.subscription_details?.metadata
-  );
-  if (invoiceLooksLikeKiloPassByPriceId(invoice) || kiloPassMetadata !== null) {
+  if (classifyKiloPassInvoice(invoice) !== null) {
     return 'kilo-pass';
   }
 
@@ -1492,19 +1490,15 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       // Kilo Pass invoice.paid events should be routed to the Kilo Pass handler first.
       // If it is a Kilo Pass invoice, no other invoice.paid handler should run.
-      const isOrganizationKiloPass = invoiceLooksLikeOrganizationKiloPass(invoice);
-      const isKiloPassByPriceId = invoiceLooksLikeKiloPassByPriceId(invoice);
-      const isKiloPassByInvoiceMetadata =
-        getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) !==
-        null;
+      const kiloPassInvoiceKind = classifyKiloPassInvoice(invoice);
 
-      if (isOrganizationKiloPass) {
+      if (kiloPassInvoiceKind === 'organization') {
         await handleOrganizationKiloPassInvoicePaid({ invoice });
         await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
         break;
       }
 
-      if (isKiloPassByPriceId || isKiloPassByInvoiceMetadata) {
+      if (kiloPassInvoiceKind === 'personal') {
         await handleKiloPassInvoicePaid({ eventId: event.id, invoice, stripe: client });
         break;
       }
@@ -3020,6 +3014,7 @@ export async function handleUpdateSeatCount(
   if (isIncreasingSeats && organizationPassItem && invoiceObj?.status === 'paid') {
     const reconciled = await handleOrganizationKiloPassInvoicePaid({
       invoice: invoiceObj,
+      subscription: updatedSubscription,
       paidSeatCount: paidSeatQuantity,
       serviceFee: {
         store: feeDeps.store,

@@ -6,6 +6,7 @@ import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/cred
 import type {
   manageAccountCredential as ManageAccountCredential,
   manageDeviceGrants as ManageDeviceGrants,
+  manageOrgOidcPolicies as ManageOrgOidcPolicies,
   getSandboxCredentialAccess as GetSandboxCredentialAccess,
 } from './credential-management';
 
@@ -87,6 +88,7 @@ const create = { action: 'create' } as const;
 
 let manage: typeof ManageAccountCredential;
 let manageDevices: typeof ManageDeviceGrants;
+let manageOidc: typeof ManageOrgOidcPolicies;
 let getSandboxAccess: typeof GetSandboxCredentialAccess;
 const fixtureGeneration = {
   kind: 'current',
@@ -153,6 +155,7 @@ beforeAll(async () => {
   ({
     manageAccountCredential: manage,
     manageDeviceGrants: manageDevices,
+    manageOrgOidcPolicies: manageOidc,
     getSandboxCredentialAccess: getSandboxAccess,
   } = await import('./credential-management'));
 });
@@ -191,6 +194,22 @@ it('requires UTS browser authority, without crossing into a legacy session', asy
     value: await accountBearer(PAT_SCOPE, undefined, 'other-user'),
   });
   expect((await manage(request(), pat, list)).status).toBe(503);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('rejects every action from an expired browser session before reading authority', async () => {
+  mockAuth.mockResolvedValue({
+    ...fixtureAuth,
+    utsBrowserSession: {
+      ...fixtureAuth.utsBrowserSession,
+      expiresAt: Math.floor(Date.now() / 1000) - 1,
+    },
+  });
+  const response = await manage(request(), pat, list);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(mockBrowserAuthority).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -837,6 +856,80 @@ it('keeps an organization bot key on inference whatever the body names', async (
   expect(refused.status).toBe(403);
   expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+describe('manageOrgOidcPolicies', () => {
+  it('cancels an unused OIDC issuer error body and decodes shared and endpoint-specific failures', async () => {
+    mockMembershipRole.mockReturnValue('owner');
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+    const cancel = jest.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(new Response(body, { status: 429, headers: { 'Retry-After': '20' } }));
+
+    const rateLimited = await manageOidc(request(), ORG, list);
+    expect(rateLimited.status).toBe(429);
+    expect(rateLimited.headers.get('retry-after')).toBe('20');
+    expect(await rateLimited.json()).toEqual({ error: 'credential_rate_limited' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: 'access_denied', error_description: 'organization requires sso' },
+          { status: 403 }
+        )
+      );
+    const ssoRequired = await manageOidc(request(), ORG, list);
+    expect(ssoRequired.status).toBe(403);
+    expect(await ssoRequired.json()).toEqual({ error: 'org_sso_required' });
+
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ error: 'bad_request' }, { status: 400 }));
+    const invalid = await manageOidc(
+      request('POST', {
+        name: 'Synthetic policy',
+        bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+        issuer: 'https://issuer.example',
+        subject_pattern: 'repo:example',
+      }),
+      ORG,
+      create
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: 'invalid_credential' });
+    expect(jest.mocked(fetch)).toHaveBeenCalledTimes(3);
+  });
+
+  it('maps an org-denied OIDC mint to org_sso_required only when the organization requires SSO', async () => {
+    mockMembershipRole.mockReturnValue('owner');
+    mockFindOrgSsoStatus.mockResolvedValueOnce('not_required');
+    mockMint.mockResolvedValueOnce({
+      kind: 'failed',
+      reason: 'refused',
+      error: 'org_denied',
+      httpStatus: 403,
+    });
+    const denied = await manageOidc(request(), ORG, list);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'credential_access_denied' });
+    expect(mockFindOrgSsoStatus).toHaveBeenCalledWith(expect.anything(), ORG);
+
+    mockFindOrgSsoStatus.mockResolvedValueOnce('required');
+    mockMint.mockResolvedValueOnce({
+      kind: 'failed',
+      reason: 'refused',
+      error: 'access_denied',
+      httpStatus: 403,
+    });
+    const ssoRequired = await manageOidc(request(), ORG, list);
+    expect(ssoRequired.status).toBe(403);
+    expect(await ssoRequired.json()).toEqual({ error: 'org_sso_required' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('manageDeviceGrants', () => {

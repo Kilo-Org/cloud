@@ -1,4 +1,4 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { canManageOrganization, isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -35,7 +35,7 @@ export function OrganizationGuardrailsScreen() {
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const membership = useOrgWithMembers(organizationId);
   const allowed = canManageOrganization(role);
-  const guardrailsAvailable = membership.data?.settings.kilo_encrypt === true;
+  const guardrailsAvailable = isKiloEncryptEnabled(membership.data?.settings);
   const query = useOrgGuardrails(organizationId, allowed && guardrailsAvailable);
 
   if (isResolving || organizationId == null || org == null) {

@@ -3,6 +3,7 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -1169,6 +1170,9 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // Internal Read Proxy Pylon support-issue read (`internal-read-proxy:pylon.read`); granted
   // ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_PYLON_READ,
+  // Internal Read Proxy performance-profile pprof/trace read (`internal-read-proxy:perf-profile.read`);
+  // granted ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

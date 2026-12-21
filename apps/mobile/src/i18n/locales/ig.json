@@ -419,7 +419,6 @@
       "testIncomplete": "Onye na-enye ọrụ kwụsịrị nnwale ahụ tupu ya agwụcha. Nwaa ọzọ.",
       "testUnsupportedProvider": "A naghị akwado onye na-enye ọrụ a ọzọ. Wepụ igodo ahụ.",
       "testUnreadableKey": "Enweghị ike ịgụ igodo echekwara. Nwaa ọzọ ma emechara.",
-      "testDeprecatedProvider": "Onye na-enye ọrụ a adịlarị ochie, ya mere a pụghị ịnwale igodo ya.",
       "keyManagedByCodingPlan": "Atụmatụ koodu na-ahazi igodo onye na-enye ọrụ a, igodo ahụ bụkwa naanị ịgụ. Kagbuo atụmatụ koodu ahụ iji tinye nke gị.",
       "providerUnavailable": "Onye na-enye ọrụ a adịbeghị, yabụ ị pụghị ịtinye igodo maka ya.",
       "testFailed": "Nnwale igodo ahụ daara. Nwaa ọzọ.",
@@ -436,7 +435,6 @@
       "privateKeyBlockRequired": "Mado ngalaba igodo ahụ dum, site n'ahịrị BEGIN ruo n'ahịrị END.",
       "privateKeyEncrypted": "Pasfres na-echebe ngalaba igodo a. Mado igodo nke service account na-enweghị pasfres.",
       "names": {
-        "codestral": "Codestral naanị nke oge gara aga",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Jiri ChatGPT banye)",
         "xiaomi": "Xiaomi (kwụọ ụgwọ ka ị na-eji)",
@@ -5162,5 +5160,24 @@
       "notifications": "ọkwa|ịma ọkwa|ịdọ aka ná ntị",
       "privacy": "nyocha|nsuso|nzuzo"
     }
+  },
+  "codingPlans": {
+    "title": "Atụmatụ Koodu",
+    "profileSubtitle": "Lelee ndebanye aha gị na Atụmatụ Koodu",
+    "intro": "Atụmatụ ndị na-enye ọrụ a na-akwụ site na Kilo Credits.",
+    "emptyTitle": "Enweghị Atụmatụ Koodu",
+    "emptyDescription": "Atụmatụ Koodu ị debanyere aha ga-apụta ebe a.",
+    "sectionLive": "Atụmatụ na-arụ ọrụ",
+    "sectionEnded": "Atụmatụ kwụsịrị",
+    "statusCanceled": "A kagburu",
+    "priceMonthly": "{{amount}} kwa ọnwa",
+    "priceForDays": "{{amount}} kwa ụbọchị {{days}}",
+    "billingDateEndedAt": "Kwụsịrị na",
+    "billingDateGraceExpires": "Oge amara gwụrụ",
+    "billingDateAccessEnds": "Ohere ịnweta na-akwụsị",
+    "billingDateRenewsAt": "A na-emelite na",
+    "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
+    "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
   }
 }

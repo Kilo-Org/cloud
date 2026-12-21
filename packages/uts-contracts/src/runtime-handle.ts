@@ -1,4 +1,5 @@
 import {
+  RUNTIME_CREDENTIAL_PROXY_AUDIENCE,
   STS_UTS_RUNTIME_HANDLE_ISSUE,
   STS_UTS_RUNTIME_HANDLE_VERIFY,
 } from '@kilocode/sts-contracts/service-names';
@@ -9,24 +10,26 @@ export const UTS_RUNTIME_HANDLE_PATH = '/internal/runtime-handles';
 export const UTS_RUNTIME_HANDLE_VERIFY_PATH = '/internal/runtime-handles/verify';
 export const UTS_RUNTIME_HANDLE_ISSUE_SCOPE = STS_UTS_RUNTIME_HANDLE_ISSUE.scope;
 export const UTS_RUNTIME_HANDLE_VERIFY_SCOPE = STS_UTS_RUNTIME_HANDLE_VERIFY.scope;
-export const UTS_RUNTIME_HANDLE_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
+export const UTS_RUNTIME_HANDLE_AUDIENCE = RUNTIME_CREDENTIAL_PROXY_AUDIENCE;
 
 const Id = z.string().min(1).max(256);
 const Epoch = z.number().int().positive();
 const Value = z.string().min(1).max(4096);
+
+export const RuntimeHandleControlFenceSchema = z.strictObject({
+  plane: z.literal('control'),
+  providerInstanceId: Id,
+  wrapperInstanceId: Id,
+  connectionId: Id,
+  connectionOrdinal: z.number().int().nonnegative(),
+});
 
 export const RuntimeHandleFenceSchema = z.discriminatedUnion('plane', [
   z.strictObject({
     plane: z.literal('legacy'),
     instanceGeneration: z.number().int().nonnegative(),
   }),
-  z.strictObject({
-    plane: z.literal('control'),
-    providerInstanceId: Id,
-    wrapperInstanceId: Id,
-    connectionId: Id,
-    connectionOrdinal: z.number().int().nonnegative(),
-  }),
+  RuntimeHandleControlFenceSchema,
 ]);
 
 export const RuntimeHandleBindingSchema = z.strictObject({
@@ -86,3 +89,29 @@ export const RuntimeHandleVerifySchema = z.strictObject({
   expiryOnly: z.literal(true).optional(),
 });
 export type RuntimeHandleClaims = z.infer<typeof RuntimeHandleClaimsSchema>;
+
+/**
+ * Whether a verified runtime-handle claim matches an expected control-plane fence.
+ * The expected fence may omit `connectionOrdinal` for legacy local fences, in which
+ * case matching keeps the previous identity-only behavior; when present it must match.
+ */
+export function runtimeHandleClaimsMatchControlFence(
+  claims: Pick<RuntimeHandleClaims, 'allocationId' | 'fence'>,
+  fence: {
+    allocationId: string;
+    providerInstanceId: string;
+    wrapperInstanceId: string;
+    connectionId: string;
+    connectionOrdinal?: number;
+  }
+): boolean {
+  if (claims.allocationId !== fence.allocationId) return false;
+  const issued = claims.fence;
+  return (
+    issued.plane === 'control' &&
+    issued.connectionId === fence.connectionId &&
+    issued.providerInstanceId === fence.providerInstanceId &&
+    issued.wrapperInstanceId === fence.wrapperInstanceId &&
+    (fence.connectionOrdinal === undefined || issued.connectionOrdinal === fence.connectionOrdinal)
+  );
+}

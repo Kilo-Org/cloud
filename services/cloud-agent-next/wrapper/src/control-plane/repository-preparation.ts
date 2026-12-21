@@ -69,6 +69,30 @@ const MANAGED_GITHUB_PREPARATION_GIT_CONFIG = [
  * the route's git source, never the password parsed back out of the
  * authenticated URL.
  */
+export function isSingleBranchCloneEligible(
+  spec: Pick<ControlPlaneRouteSpec, 'createdOnPlatform' | 'git' | 'branch' | 'branchMode'>
+): boolean {
+  if (!spec.git) return false;
+  const useBlobless = isBloblessReviewCloneEligible(
+    spec.createdOnPlatform,
+    spec.git.platform,
+    spec.git.token
+  );
+  if (!useBlobless) return false;
+  const noCheckout =
+    spec.createdOnPlatform === 'code-review' &&
+    spec.branch !== undefined &&
+    isSyntheticReviewRef(spec.branch) &&
+    spec.branchMode !== 'working';
+  return (
+    noCheckout ||
+    spec.branch === undefined ||
+    spec.branchMode === 'default' ||
+    spec.branchMode === 'working' ||
+    spec.branchMode === 'observed'
+  );
+}
+
 export function managedGitHubPreparationGitArgs(
   spec: Pick<ControlPlaneRouteSpec, 'git' | 'createdOnPlatform'>,
   command: string
@@ -76,7 +100,10 @@ export function managedGitHubPreparationGitArgs(
   if (
     command !== 'clone' &&
     command !== 'fetch' &&
-    !(command === 'checkout' && spec.createdOnPlatform === 'code-review')
+    !(
+      command === 'checkout' &&
+      isBloblessReviewCloneEligible(spec.createdOnPlatform, spec.git?.platform, spec.git?.token)
+    )
   )
     return [];
   const git = spec.git;
@@ -149,6 +176,7 @@ export type CloneInput = {
   createdOnPlatform?: string;
   branch?: string;
   branchMode?: ControlPlaneRouteSpec['branchMode'];
+  baseSha?: string;
   git: RepositoryGit | undefined;
   directory: string;
   cloneCwd?: string;
@@ -186,7 +214,7 @@ export type RepositoryPreparation = {
     redact: (text: string) => string,
     signal: AbortSignal
   ) => Promise<ExecResult>;
-  cloneRepository: (input: CloneInput) => Promise<void>;
+  cloneRepository: (input: CloneInput) => Promise<{ singleBranch: boolean }>;
   runSetupCommands: (
     input: SetupCommandsInput,
     execute?: RunSetupCommand
@@ -247,12 +275,12 @@ export function createRepositoryPreparation(
     return last as ExecResult;
   }
 
-  async function cloneRepository(input: CloneInput): Promise<void> {
+  async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
     const spec = input;
     onProgress();
     await mkdir(directory);
-    if (!spec.git || (await hasGit(directory))) return;
+    if (!spec.git || (await hasGit(directory))) return { singleBranch: false };
     const gitRoute: GitRouteClass = spec.git.token ? 'managed' : 'direct';
     const cloneUrl = credentialFreeGitUrl(spec.git.url);
     const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
@@ -266,6 +294,21 @@ export function createRepositoryPreparation(
       spec.branch !== undefined &&
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
+    const useSingleBranch = isSingleBranchCloneEligible(spec);
+    // Two-step bitmap-backed blobless clone: cloning HEAD with --depth=1 lets
+    // GitHub/GitLab serve all working-tree blobs from a precomputed reachability
+    // bitmap in one packfile instead of forcing checkout to issue a 20k+ individual
+    // blob promisor fetch. Step 2 then deepens recent commit/tree metadata bloblessly
+    // (--deepen=200, ~0.5s) while remote.origin.fetch is still single-branch, avoiding
+    // full --unshallow tree walks across 18k+ commits that time out under concurrent load.
+    const BITMAP_CLONE_HISTORY_DEEPEN = 200;
+    const useBitmapBlobless = useBlobless && useSingleBranch && spec.baseSha === undefined;
+    const isFilterRejectedOutput = (res: ExecResult): boolean =>
+      res.exitCode !== 0 &&
+      !res.terminationReason &&
+      /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
+        `${res.stderr}\n${res.stdout}`
+      );
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
@@ -277,7 +320,12 @@ export function createRepositoryPreparation(
           ...gitConfigArgs,
           'clone',
           '--progress',
-          ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+          ...(useBitmapBlobless
+            ? ['--depth=1', '--single-branch', '--no-tags']
+            : [
+                ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+                ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
+              ]),
           ...(noCheckout ? ['--no-checkout'] : []),
           cloneUrl,
           directory,
@@ -302,15 +350,7 @@ export function createRepositoryPreparation(
         onProgress(`Retrying clone (attempt ${attempt} of ${CLONE_RETRY_ATTEMPTS})`);
       }
       let cloned = await runClone();
-      if (
-        useBlobless &&
-        !filterRejected &&
-        cloned.exitCode !== 0 &&
-        !cloned.terminationReason &&
-        /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
-          `${cloned.stderr}\n${cloned.stdout}`
-        )
-      ) {
+      if (useBlobless && !useBitmapBlobless && !filterRejected && isFilterRejectedOutput(cloned)) {
         filterRejected = true;
         log(`control-plane blobless clone rejected; retrying full clone session=${spec.sessionId}`);
         cloned = await runClone();
@@ -326,6 +366,63 @@ export function createRepositoryPreparation(
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     if (lastError) throw lastError;
+    if (useBitmapBlobless) {
+      const shallowCheck = await runGit(['rev-parse', '--is-shallow-repository'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (shallowCheck.exitCode === 0 && shallowCheck.stdout.trim() === 'true') {
+        const fetchConfigArgs = managedGitHubPreparationGitArgs(spec, 'fetch');
+        const deepenArg = `--deepen=${BITMAP_CLONE_HISTORY_DEEPEN}`;
+        let deepened = await runNetworkGit(
+          [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', deepenArg, 'origin'],
+          { cwd: directory, env, inheritEnv: false, signal },
+          redact,
+          signal
+        );
+        signal.throwIfAborted();
+        if (isFilterRejectedOutput(deepened)) {
+          filterRejected = true;
+          log(
+            `control-plane blobless deepen rejected; retrying full deepen session=${spec.sessionId}`
+          );
+          deepened = await runNetworkGit(
+            [...fetchConfigArgs, 'fetch', '--no-tags', deepenArg, 'origin'],
+            { cwd: directory, env, inheritEnv: false, signal },
+            redact,
+            signal
+          );
+          signal.throwIfAborted();
+        }
+        if (deepened.exitCode !== 0) {
+          throw gitOperationError(deepened, 'clone', redact, gitRoute);
+        }
+      }
+    }
+    if (useSingleBranch) {
+      // Restore normal fetch refspec and tag behavior after the narrowed clone and
+      // single-branch deepen so in-session fetches, Sync/Restack, and tag lookups
+      // work identically to a full-ref clone without downloading unrelated branches.
+      const refspec = await runGit(
+        ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+        { cwd: directory, env, inheritEnv: false, signal }
+      );
+      if (refspec.exitCode !== 0) {
+        throw gitOperationError(refspec, 'clone', redact, gitRoute);
+      }
+      const tagOpt = await runGit(['config', '--unset', 'remote.origin.tagOpt'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      if (tagOpt.exitCode !== 0 && tagOpt.exitCode !== 5) {
+        throw gitOperationError(tagOpt, 'clone', redact, gitRoute);
+      }
+    }
     let filterHonored = false;
     if (useBlobless && !filterRejected) {
       const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
@@ -340,6 +437,7 @@ export function createRepositoryPreparation(
     log(
       `control-plane clone complete session=${spec.sessionId} mode=${mode} attempts=${cloneAttempts} durationMs=${Date.now() - startedAt}`
     );
+    return { singleBranch: useSingleBranch };
   }
 
   async function runSetupCommands(

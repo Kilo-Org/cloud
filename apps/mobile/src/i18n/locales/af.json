@@ -420,7 +420,6 @@
       "testIncomplete": "Die verskaffer het die toets beëindig voordat dit klaar was. Probeer weer.",
       "testUnsupportedProvider": "Hierdie verskaffer word nie meer ondersteun nie. Verwyder die sleutel.",
       "testUnreadableKey": "Die gestoorde sleutel kon nie gelees word nie. Probeer later weer.",
-      "testDeprecatedProvider": "Hierdie verskaffer is verouderd, dus kan die sleutel daarvan nie getoets word nie.",
       "keyManagedByCodingPlan": "'n Koderingsplan bestuur hierdie verskaffer se sleutel, en die sleutel is alleenlees. Kanselleer die koderingsplan om jou eie sleutel by te voeg.",
       "providerUnavailable": "Hierdie verskaffer is nog nie beskikbaar nie, so jy kan nie 'n sleutel daarvoor byvoeg nie.",
       "testFailed": "Die sleuteltoets het misluk. Probeer weer.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Plak die hele sleutelblok, vanaf die BEGIN-lyn tot die END-lyn.",
       "privateKeyEncrypted": "Hierdie sleutelblok is met 'n wagfrase beskerm. Plak 'n diensrekening-sleutel wat geen wagfrase het nie.",
       "names": {
-        "codestral": "Slegs verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Meld aan met ChatGPT)",
         "xiaomi": "Xiaomi (betaal soos jy gebruik)",
@@ -5244,5 +5242,24 @@
       "notifications": "waarskuwings|stootkennisgewings",
       "privacy": "ontleding|nasporing"
     }
+  },
+  "codingPlans": {
+    "title": "Koderingsplanne",
+    "profileSubtitle": "Bekyk jou Koderingsplan-intekeninge",
+    "intro": "Verskafferplanne wat met Kilo-krediete betaal word.",
+    "emptyTitle": "Geen Koderingsplanne nie",
+    "emptyDescription": "Koderingsplanne waarop jy inteken, sal hier verskyn.",
+    "sectionLive": "Aktiewe planne",
+    "sectionEnded": "Beëindigde planne",
+    "statusCanceled": "Gekanselleer",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dae",
+    "billingDateEndedAt": "Beëindig op",
+    "billingDateGraceExpires": "Grasieperiode verstryk",
+    "billingDateAccessEnds": "Toegang eindig",
+    "billingDateRenewsAt": "Hernu op",
+    "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
+    "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
   }
 }

@@ -2,7 +2,8 @@ import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { disconnectGitHubInstallation } from '@/lib/integrations/db/github-installations';
 import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/github/multiple-installations';
 
@@ -20,34 +21,8 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
   if (canOrganizationCreateSharedGitHubConnection(input.organizationId)) return;
 
   const rootOrganizationId = input.previousRootOrganizationId ?? input.organizationId;
-  const children = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.parent_organization_id, rootOrganizationId),
-        isNull(organizations.deleted_at)
-      )
-    );
-  const familyOrganizationIds = [rootOrganizationId, ...children.map(child => child.id)];
-  const heldInstallations = await db
-    .select({ installationId: platform_integrations.github_installation_id })
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.platform, 'github'),
-        eq(platform_integrations.github_connection_role, 'workflow'),
-        inArray(platform_integrations.owned_by_organization_id, familyOrganizationIds),
-        isNotNull(platform_integrations.github_installation_id)
-      )
-    );
-  const installationIds = [
-    ...new Set(
-      heldInstallations.flatMap(({ installationId }) => (installationId ? [installationId] : []))
-    ),
-  ];
-  if (installationIds.length === 0) return;
-
+  const workflowHolder = alias(platform_integrations, 'family_workflow_holder');
+  const familyChild = alias(organizations, 'family_child');
   const links = await db
     .select({ id: platform_integrations.id })
     .from(platform_integrations)
@@ -56,8 +31,38 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
         eq(platform_integrations.platform, 'github'),
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
         eq(platform_integrations.github_connection_role, 'agent_only'),
-        inArray(platform_integrations.github_installation_id, installationIds),
-        isNull(platform_integrations.github_disconnected_at)
+        isNull(platform_integrations.github_disconnected_at),
+        exists(
+          db
+            .select({ id: workflowHolder.id })
+            .from(workflowHolder)
+            .where(
+              and(
+                eq(workflowHolder.platform, 'github'),
+                eq(workflowHolder.github_connection_role, 'workflow'),
+                isNotNull(workflowHolder.github_installation_id),
+                eq(
+                  workflowHolder.github_installation_id,
+                  platform_integrations.github_installation_id
+                ),
+                or(
+                  eq(workflowHolder.owned_by_organization_id, rootOrganizationId),
+                  exists(
+                    db
+                      .select({ id: familyChild.id })
+                      .from(familyChild)
+                      .where(
+                        and(
+                          eq(familyChild.id, workflowHolder.owned_by_organization_id),
+                          eq(familyChild.parent_organization_id, rootOrganizationId),
+                          isNull(familyChild.deleted_at)
+                        )
+                      )
+                  )
+                )
+              )
+            )
+        )
       )
     );
   for (const link of links) {

@@ -13,6 +13,7 @@ const vercelModelPrefixMapping: Record<string, string | undefined> = {
   'bytedance-seed': 'bytedance',
   mistralai: 'mistral',
   qwen: 'alibaba',
+  typesafe: 'typesafe-ai',
   'x-ai': 'spacexai',
   'z-ai': 'zai',
 };
@@ -22,6 +23,28 @@ const openRouterModelPrefixMapping: Record<string, string | undefined> = Object.
     .filter((entry): entry is [string, string] => entry[1] !== undefined)
     .map(([openRouterPrefix, vercelPrefix]): [string, string] => [vercelPrefix, openRouterPrefix])
 );
+
+type VersionTemplate = `${string}{version}${string}`;
+
+function versionedMapping(openRouter: VersionTemplate, vercel: VersionTemplate, version: RegExp) {
+  function mapper(from: VersionTemplate, to: VersionTemplate) {
+    const [prefix, suffix] = from.split('{version}');
+    return (id: string) => {
+      if (!id.startsWith(prefix) || !id.endsWith(suffix)) return undefined;
+      const value = id.slice(prefix.length, id.length - suffix.length);
+      return version.test(value) ? to.replace('{version}', value) : undefined;
+    };
+  }
+  return { toVercel: mapper(openRouter, vercel), toOpenRouter: mapper(vercel, openRouter) };
+}
+
+// Match the entire version so variants and nonzero patch releases stay distinct.
+const versionedModelMappings = [
+  versionedMapping('typesafe/jev-{version}', 'typesafe-ai/jev-{version}.0', /^\d+\.\d+$/),
+  versionedMapping('cohere/embed-v{version}', 'cohere/embed-v{version}.0', /^\d+$/),
+  versionedMapping('cohere/embed-{version}-fast', 'cohere/embed-v{version}.0-fast', /^\d+$/),
+  versionedMapping('cohere/embed-{version}-pro', 'cohere/embed-v{version}.0-pro', /^\d+$/),
+];
 
 /** Throws on an invalid stored config, so the cached getter keeps its last valid value. */
 export async function readVercelModelIdOverrides(): Promise<VercelModelIdOverrides> {
@@ -38,10 +61,13 @@ export const getVercelModelIdOverrides = createCachedFetch<VercelModelIdOverride
   { name: 'vercelModelIdOverrides' }
 );
 
-function replaceModelPrefix(
-  modelId: string,
-  prefixMapping: Record<string, string | undefined>
-): string {
+function mapBuiltInModelId(modelId: string, direction: 'toVercel' | 'toOpenRouter'): string {
+  for (const mapping of versionedModelMappings) {
+    const mapped = mapping[direction](modelId);
+    if (mapped) return mapped;
+  }
+  const prefixMapping =
+    direction === 'toVercel' ? vercelModelPrefixMapping : openRouterModelPrefixMapping;
   const slashIndex = modelId.indexOf('/');
   if (slashIndex < 0) {
     return modelId;
@@ -53,7 +79,7 @@ function replaceModelPrefix(
 /** The Vercel model ID derived from the built-in rules, ignoring admin overrides. */
 export function mapResolvedModelIdToVercelWithoutOverrides(modelId: string): string {
   const internalId = isAutoSmallFreeModel(modelId) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : modelId;
-  return replaceModelPrefix(internalId, vercelModelPrefixMapping);
+  return mapBuiltInModelId(internalId, 'toVercel');
 }
 
 export function mapResolvedModelIdToVercel(
@@ -74,7 +100,8 @@ export function mapVercelModelIdToOpenRouter(
   const overriddenIds = [...overrides]
     .filter(([, overrideVercelModelId]) => overrideVercelModelId === vercelModelId)
     .map(([openRouterModelId]) => openRouterModelId);
-  return [...overriddenIds, replaceModelPrefix(vercelModelId, openRouterModelPrefixMapping)].find(
+  const builtInId = mapBuiltInModelId(vercelModelId, 'toOpenRouter');
+  return [...overriddenIds, builtInId].find(
     openRouterModelId => mapResolvedModelIdToVercel(openRouterModelId, overrides) === vercelModelId
   );
 }

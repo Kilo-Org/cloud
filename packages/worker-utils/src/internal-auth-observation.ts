@@ -24,6 +24,8 @@
  * the same variable there, because `nodejs_compat` fills `process.env` from vars and secrets for
  * compatibility dates from 2025-04-01.
  */
+import { INTERNAL_AUTH_ANALYTICS_DATASET } from '@kilocode/sts-contracts';
+
 export const INTERNAL_AUTH_OBSERVATION_EVENT = 'kilo_internal_auth';
 /** The one way to stop the lines: exactly `false`. Everything else, including unset, keeps them. */
 export const INTERNAL_AUTH_OBSERVATION_FLAG = 'INTERNAL_AUTH_OBSERVATION_ENABLED';
@@ -56,7 +58,7 @@ export type InternalAuthSink = (line: InternalAuthLine) => void;
  * The AE dataset `notifications` and `usage-ingest` write and `o11y` relays to Axiom. Their
  * per-receiver totals come only from that relay (`services/o11y/src/internal-auth-counter.ts`).
  */
-export const INTERNAL_AUTH_COUNTER_DATASET = 'kilo_internal_auth';
+export const INTERNAL_AUTH_COUNTER_DATASET = INTERNAL_AUTH_ANALYTICS_DATASET;
 
 /** The part of a Workers Analytics Engine binding this module uses. */
 export type InternalAuthAnalyticsBinding = {

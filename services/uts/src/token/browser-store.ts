@@ -19,6 +19,7 @@ import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
+import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityAnswerVersion,
@@ -197,10 +198,18 @@ export async function mintBrowserToken(
     };
     authTime = confirmation.verifiedAt;
     amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else if (input.stepUp && !(fresh_passkey && live.handleStepUpPurpose === 'staff')) {
-    // Only the staff step-up ceremony's own proof opens a step-up-gated staff scope: a generic
-    // step-up (device or consent page) or a secret-CRUD confirmation never does.
-    return { outcome: 'step_up_required' };
+  } else if (input.stepUp) {
+    // Only the staff step-up ceremony's own proof for this exact scope opens a step-up-gated
+    // staff scope: a generic step-up, a legacy unbound `staff` proof, or a proof for another
+    // scope never does.
+    const expectedPurpose = staffStepUpPurposeForScope(scope);
+    if (
+      !fresh_passkey ||
+      expectedPurpose === null ||
+      live.handleStepUpPurpose !== expectedPurpose
+    ) {
+      return { outcome: 'step_up_required' };
+    }
   }
   if (touch) {
     const [touched] = await tx

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  UTS_ANACONDA_ISSUER,
+  UTS_ANTHROPIC_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  UTS_OAUTH_PROVIDER_ISSUERS,
+  UTS_OPENAI_ISSUER,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
   UTS_SIGNUP_PATH,
@@ -28,6 +38,34 @@ const oauth = {
   clientId: 'google-client-id',
   clientIp: '203.0.113.9',
 };
+
+describe('the OAuth provider issuer identifiers', () => {
+  it('maps every UTS sign-in provider to its canonical issuer constant', () => {
+    expect(UTS_OAUTH_PROVIDER_ISSUERS).toEqual({
+      google: UTS_GOOGLE_ISSUER,
+      openai: UTS_OPENAI_ISSUER,
+      anthropic: UTS_ANTHROPIC_ISSUER,
+      anaconda: UTS_ANACONDA_ISSUER,
+      apple: UTS_APPLE_ISSUER,
+      github: UTS_GITHUB_ISSUER,
+      gitlab: UTS_GITLAB_ISSUER,
+      discord: UTS_DISCORD_ISSUER,
+      linkedin: UTS_LINKEDIN_ISSUER,
+    });
+  });
+
+  it('pins the provider issuer values Web registration and UTS validation share', () => {
+    expect(UTS_OAUTH_PROVIDER_ISSUERS).toMatchObject({
+      google: 'https://accounts.google.com',
+      github: 'https://github.com/login/oauth',
+      gitlab: 'https://gitlab.com',
+      discord: 'https://discord.com',
+      apple: 'https://appleid.apple.com',
+      anaconda: 'https://auth.anaconda.com/api/auth',
+      linkedin: 'https://www.linkedin.com/oauth',
+    });
+  });
+});
 
 describe('the sign-up contract', () => {
   it('names the create scope and path UTS calls', () => {

@@ -8,11 +8,69 @@ import {
   isAgentBoardStartupDiagnostic,
   isProjectableControlDiagnostic,
   isQuietDrainInventoryDiagnostic,
+  isTerminalControlDiagnostic,
   nativeConnectionPhases,
   quietDrainInventoryStatuses,
+  terminalExecutionPhases,
+  workloadFailures,
+  workloadPhases,
 } from './control-diagnostics.js';
 
 describe('control diagnostic schema compatibility', () => {
+  it('accepts every canonical workload phase and failure and rejects unknown values', () => {
+    for (const workloadPhase of workloadPhases) {
+      expect(
+        createControlDiagnosticRecord('control.workload', { phase: 'started', workloadPhase }, 1)
+      ).toBeDefined();
+    }
+    for (const workloadFailure of workloadFailures) {
+      expect(
+        createControlDiagnosticRecord(
+          'control.workload',
+          { phase: 'failed', workloadPhase: 'failed', workloadFailure },
+          1
+        )
+      ).toBeDefined();
+    }
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'started', workloadPhase: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'failed', workloadPhase: 'failed', workloadFailure: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+  });
+
+  it('classifies and projects every terminal execution phase, including deadline_expired', () => {
+    const lines: string[] = [];
+    const projector = createControlDiagnosticProjector({
+      enabled: true,
+      write: line => lines.push(line),
+    });
+    for (const phase of terminalExecutionPhases) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(true);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(true);
+      projector('session.execution', { phase });
+    }
+    expect(lines).toHaveLength(terminalExecutionPhases.length);
+    expect(lines.some(line => line.includes('"phase":"deadline_expired"'))).toBe(true);
+    for (const phase of ['abort_started', 'prompt_started']) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(false);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(false);
+    }
+  });
+
   it('accepts only the closed board outcomes and does not change native stderr projection', () => {
     const outcomes = [
       ['initial_discriminator_aborted', 'failed'],

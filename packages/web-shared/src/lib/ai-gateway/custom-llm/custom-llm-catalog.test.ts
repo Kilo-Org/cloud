@@ -71,6 +71,28 @@ describe('custom LLM catalog', () => {
     }
   });
 
+  test('does not let an in-flight read from before a reset populate the cache', async () => {
+    const rows = await readDb.select().from(custom_llm2);
+    let resolveSelect!: (value: typeof rows) => void;
+    const pending = new Promise<typeof rows>(resolve => {
+      resolveSelect = resolve;
+    });
+    const select = jest
+      .spyOn(readDb, 'select')
+      .mockImplementationOnce(
+        () => ({ from: () => pending }) as unknown as ReturnType<typeof readDb.select>
+      );
+
+    const staleRead = getCustomLlmsById();
+    expect(select).toHaveBeenCalledTimes(1);
+    resetCustomLlmCacheForTest();
+    resolveSelect(rows);
+    await expect(staleRead).resolves.toBeInstanceOf(Map);
+
+    await expect(isCustomLlm('acme/public-model')).resolves.toBe(true);
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
   test('waits before retrying after a failed read', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const now = Date.now();

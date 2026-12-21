@@ -123,7 +123,7 @@ import {
   isNativeTokenAddressRateLimited,
   checkNativeTokenUserRateLimit,
 } from '@/lib/auth/native-token-rate-limit';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import {
   createPendingLinkForDifferentOAuth,
   getPendingLinkMethods,
@@ -201,6 +201,7 @@ const mockIsNativeTokenAddressRateLimited = jest.mocked(isNativeTokenAddressRate
 const mockIsNativeTokenUserRateLimited = jest.mocked(checkNativeTokenUserRateLimit);
 const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockCaptureException = jest.mocked(captureException);
 const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
 const mockResolvePendingLink = jest.mocked(resolvePendingLinkForUser);
 const mockGetPendingLinkMethods = jest.mocked(getPendingLinkMethods);
@@ -2205,6 +2206,237 @@ describe('POST /api/auth/native/token', () => {
       });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
       expect(mockPersistAttestedKey).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('unexpected attested-key persistence failures', () => {
+    const tokenFixture = [
+      Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64url'),
+      Buffer.from('fixture-signature-value').toString('base64url'),
+    ].join('.');
+    const publicKey = 'public-key-material-fixture';
+    const accountEmail = 'appleuser@example.com';
+
+    function persistenceFailure() {
+      const rootCause = Object.assign(
+        new Error(
+          `duplicate key value violates unique constraint "native_attested_keys_pkey"; ` +
+            `invalid input syntax: "quoted-input-fixture"\n` +
+            `Key (public_key, email)=(${publicKey}, ${accountEmail}) already exists.\n` +
+            `token=${tokenFixture}`
+        ),
+        { code: '23505' }
+      );
+      return new Error(
+        `Failed query: insert into "native_attested_keys" values ($1, $2)\n` +
+          `params: ${accountEmail}, ${publicKey}`,
+        { cause: rootCause }
+      );
+    }
+
+    function persistenceFailureLog() {
+      return mockWarnExceptInTest.mock.calls
+        .map(([message]: unknown[]) => {
+          try {
+            return JSON.parse(String(message)) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .find(line => line?.event === 'native_attested_key_persist_failed_after_settlement');
+    }
+
+    function expectSanitizedTelemetry(supportsRefresh: boolean) {
+      const captured = mockCaptureException.mock.calls[0]?.[0];
+      const options = mockCaptureException.mock.calls[0]?.[1];
+      expect(captured).toBeInstanceOf(Error);
+      const error = captured as Error;
+      const audio = JSON.stringify({ message: error.message, stack: error.stack, options });
+      for (const leaked of [
+        tokenFixture,
+        publicKey,
+        accountEmail,
+        'quoted-input-fixture',
+        'Key (public_key',
+        'params:',
+      ]) {
+        expect(audio).not.toContain(leaked);
+      }
+      expect(error.message).toContain('duplicate key value violates unique constraint');
+      expect(options).toEqual({
+        tags: {
+          operation: 'native_attested_key_persist',
+          platform: 'ios',
+          supportsRefresh: supportsRefresh ? 'true' : 'false',
+          errorCode: '23505',
+        },
+      });
+
+      const log = persistenceFailureLog();
+      expect(log).toMatchObject({
+        event: 'native_attested_key_persist_failed_after_settlement',
+        platform: 'ios',
+        supportsRefresh,
+        errorName: 'Error',
+        errorCode: '23505',
+      });
+      expect(log?.errorMessage).toContain('duplicate key value violates unique constraint');
+      const logText = JSON.stringify(log);
+      for (const leaked of [
+        tokenFixture,
+        publicKey,
+        accountEmail,
+        'quoted-input-fixture',
+        'Key (public_key',
+        'params:',
+      ]) {
+        expect(logText).not.toContain(leaked);
+      }
+      expect(mockCaptureMessage).toHaveBeenCalledWith(
+        'native_attested_key_persist_failed_after_settlement'
+      );
+    }
+
+    it('falls back to an unbound refresh session and captures sanitized exception details', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      mockCreateDeviceSessionWithAttestedKey.mockRejectedValue(persistenceFailure());
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: true,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        token: 'session-jwt',
+        refreshToken: 'session-refresh',
+        expiresIn: 3600,
+        created: false,
+      });
+      expect(mockCreateDeviceSessionWithCredentials).toHaveBeenCalled();
+      expectSanitizedTelemetry(true);
+    });
+
+    it('falls back to an unbound bare session and captures sanitized exception details', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      mockPersistAttestedKey.mockRejectedValue(persistenceFailure());
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: false,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockCreateDeviceSession).toHaveBeenCalled();
+      expectSanitizedTelemetry(false);
+    });
+
+    it('normalizes malformed thrown values without aborting the fallback', async () => {
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: accountEmail,
+      });
+      mockRequireAdmissionPayload.mockReturnValue({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'ch123',
+        payload: 'data',
+        keyId: 'key1',
+      });
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        publicKey,
+      });
+      const malformed: Record<string, unknown> = {};
+      Object.defineProperty(malformed, 'message', {
+        get() {
+          throw new Error('throwing message getter');
+        },
+      });
+      Object.defineProperty(malformed, 'code', {
+        get() {
+          throw new Error('throwing code getter');
+        },
+      });
+      mockPersistAttestedKey.mockRejectedValue(malformed);
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: false,
+          admission: {},
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const capturedMalformed = mockCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedMalformed.name).toBe('Error');
+      expect(capturedMalformed.message).toBe('Unknown error');
+      expect(mockCaptureException.mock.calls[0]?.[1]).toEqual({
+        tags: {
+          operation: 'native_attested_key_persist',
+          platform: 'ios',
+          supportsRefresh: 'false',
+        },
+      });
+      expect(persistenceFailureLog()).toMatchObject({
+        event: 'native_attested_key_persist_failed_after_settlement',
+        platform: 'ios',
+        supportsRefresh: false,
+        errorName: 'Error',
+        errorMessage: 'Unknown error',
+      });
+      expect(persistenceFailureLog()).not.toHaveProperty('errorCode');
     });
   });
 

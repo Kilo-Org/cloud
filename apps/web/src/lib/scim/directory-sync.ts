@@ -50,9 +50,17 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
-import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
 import { getWorkOsClient } from '@/lib/workos';
+import { lookupLiveSso } from '@/lib/organizations/workos-authority';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import {
+  deletionFenceVerdict,
+  precomputeDeletionEmailHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
+import { readMailboxProofQuarantine } from '@/lib/user';
 import { isValidUUID } from '@/lib/utils';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
@@ -1080,7 +1088,8 @@ export async function upsertDirectoryUser(
   // It runs first among the address rules, before the rebind refusal below, as
   // it already did: the domain assertion is the requirement every address must
   // meet, so it answers before any rule that is scoped to one address.
-  await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+  const proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
 
   if (existing) {
     // One account, one directory user. Overwriting would silently drop the
@@ -1096,7 +1105,113 @@ export async function upsertDirectoryUser(
     if (await requiresWebAuthorityHold(existing.id)) throw new WebAuthorityHoldUnavailable();
   }
 
-  const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
+  // Only resolve the live WorkOS SSO connection when UTS account copy is active on an existing
+  // account: with copy off, no `workos-relink` is emitted to UTS and avoiding a network call
+  // prevents a WorkOS outage from stalling the shared SCIM cursor.
+  const copyEnabled = webAccountCopyEnabled();
+  const connectionId =
+    existing && copyEnabled
+      ? await resolveDirectoryWorkosConnectionId(proof.ownerId, proof.emailDomain)
+      : undefined;
+  if (existing && copyEnabled && connectionId === undefined) {
+    throw new DirectorySyncConflictError(
+      'domain_not_captured',
+      `Directory ${input.directoryId} has no single active WorkOS SSO connection verified for ${proof.emailDomain}`
+    );
+  }
+
+  if (existing && proof.externalOrgId !== null) {
+    const precomputedHmac = await precomputeDeletionEmailHmac(existing.google_user_email);
+    const fastBind = await db.transaction(async tx => {
+      const [locked] = await tx
+        .select({
+          id: kilocode_users.id,
+          google_user_email: kilocode_users.google_user_email,
+          external_id: kilocode_users.external_id,
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+          account_deletion_requested_at: kilocode_users.account_deletion_requested_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, existing.id))
+        .for('update');
+      if (!locked) return { kind: 'fallthrough' } as const;
+      if (locked.external_id !== null && locked.external_id !== externalId) {
+        return { kind: 'bound_other', other: locked.external_id } as const;
+      }
+      const existingProviders = await tx
+        .select({
+          provider: user_auth_provider.provider,
+          uts_import_proof: user_auth_provider.uts_import_proof,
+        })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, locked.id));
+
+      // Only take the fast path when every sign-in method is already a WorkOS SSO credential
+      // proven for THIS organization (and live connection when UTS copy is active). Otherwise
+      // fall through to `createOrUpdateUser` so Rule 13 replaces foreign/non-SSO methods.
+      const verifiedSameTenantWorkos =
+        existingProviders.length > 0 &&
+        existingProviders.every(row => {
+          if (row.provider !== 'workos') return false;
+          const parsed = utsAuthMethodProofSchema.safeParse(row.uts_import_proof);
+          if (!parsed.success || parsed.data.provider !== 'workos') return false;
+          if (parsed.data.workosOrganizationId !== proof.externalOrgId) return false;
+          if (connectionId !== undefined && parsed.data.workosConnectionId !== connectionId) {
+            return false;
+          }
+          return true;
+        });
+      if (!verifiedSameTenantWorkos) return { kind: 'fallthrough' } as const;
+
+      if (isBlockedAccount(locked)) return { kind: 'refused', reason: 'BLOCKED' } as const;
+      const fence = await deletionFenceVerdict({
+        email: locked.google_user_email,
+        userId: locked.id,
+        executor: tx,
+        precomputed: precomputedHmac,
+      });
+      if (fence === 'unavailable')
+        return { kind: 'refused', reason: 'SIGNUP-UNAVAILABLE' } as const;
+      if (fence === 'active') return { kind: 'refused', reason: 'BLOCKED' } as const;
+      const quarantine = await readMailboxProofQuarantine(tx, locked.id);
+      if (quarantine?.quarantined) return { kind: 'refused', reason: 'BLOCKED' } as const;
+
+      await tx
+        .update(kilocode_users)
+        .set({
+          external_id: externalId,
+          ...(displayName !== ''
+            ? {
+                google_user_name: sql`CASE WHEN ${kilocode_users.display_name_edited_at} IS NULL THEN ${displayName} ELSE ${kilocode_users.google_user_name} END`,
+              }
+            : {}),
+        })
+        .where(
+          and(
+            eq(kilocode_users.id, locked.id),
+            or(isNull(kilocode_users.external_id), eq(kilocode_users.external_id, externalId))
+          )
+        );
+      return { kind: 'bound' } as const;
+    });
+
+    if (fastBind.kind === 'bound_other') {
+      throw new DirectorySyncConflictError(
+        'account_bound_to_other_directory_user',
+        `A Kilo account for this address is already bound to directory user ${fastBind.other}`
+      );
+    }
+    if (fastBind.kind === 'refused') {
+      throw new DirectorySyncConflictError(
+        'user_provisioning_failed',
+        `Could not provision directory user: ${fastBind.reason}`
+      );
+    }
+    if (fastBind.kind === 'bound') {
+      return { id: existing.id, created: false };
+    }
+  }
 
   // The address is the one the gate resolved, in the spelling the row stores.
   // `createOrUpdateUser` links an existing WorkOS account only on a match that
@@ -1132,6 +1247,7 @@ export async function upsertDirectoryUser(
       // organization's SSO connection is recreated").
       provider: 'workos',
       provider_account_id: externalId,
+      ...(connectionId !== undefined ? { connection_id: connectionId } : {}),
     },
     undefined,
     // The directory asserted this identity, which is the proof that authorizes
@@ -1393,6 +1509,17 @@ async function applyDirectoryUserChanges(
  * domain is a real refusal only an administrator clears. An unreachable
  * WorkOS is neither, and holds the cursor instead.
  */
+async function resolveDirectoryWorkosConnectionId(
+  ownerId: string,
+  emailDomain: string
+): Promise<string | undefined> {
+  const live = await lookupLiveSso(ownerId, 1);
+  if (live.status !== 'ok') return undefined;
+  if (live.authority.connectionIds.length !== 1) return undefined;
+  if (!live.authority.verifiedDomains.includes(emailDomain)) return undefined;
+  return live.authority.connectionIds[0];
+}
+
 async function assertDirectoryOwnsEmailDomain(
   directoryId: string,
   email: string,

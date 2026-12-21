@@ -5,7 +5,10 @@ import { sql } from 'drizzle-orm';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  spendAlertRuleKindSchema,
+} from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationTarget,
   organizationAccessRole,
@@ -26,12 +29,11 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SpendAlertRuleKindSchema = z.enum(['threshold', 'anomaly']);
 const SpendAlertWindowHoursSchema = z.union([z.literal(24), z.literal(168), z.literal(720)]);
 
 export const SpendAlertRuleInputSchema = z
   .object({
-    kind: SpendAlertRuleKindSchema,
+    kind: spendAlertRuleKindSchema,
     enabled: z.boolean(),
     /**
      * Rolling-window threshold in USD. Required for the threshold kind. The
@@ -95,7 +97,7 @@ const SpendAlertSpendSchema = z.object({
 });
 
 const SpendAlertRuleOutputSchema = z.object({
-  kind: SpendAlertRuleKindSchema,
+  kind: spendAlertRuleKindSchema,
   enabled: z.boolean(),
   /** Rolling-window threshold in USD. */
   threshold: z.number().nullable(),

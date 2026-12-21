@@ -27,6 +27,7 @@ export {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -48,6 +49,7 @@ export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
   'billing',
   'posthog',
   'pylon',
+  'perf-profile',
 ] as const;
 export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
 export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
@@ -72,6 +74,22 @@ export function isInternalReadProxyServiceEnabled(
   return InternalReadProxyServiceSchema.safeParse(service).success;
 }
 
+/** Known services served only to authenticated STS workload tokens, never staff service tokens. */
+export const INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES = [
+  'perf-profile',
+] as const satisfies readonly InternalReadProxyKnownService[];
+export type InternalReadProxyWorkloadOnlyService =
+  (typeof INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES)[number];
+export const InternalReadProxyWorkloadOnlyServiceSchema = z.enum(
+  INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES
+);
+
+export function isInternalReadProxyWorkloadOnlyService(
+  service: InternalReadProxyKnownService
+): service is InternalReadProxyWorkloadOnlyService {
+  return InternalReadProxyWorkloadOnlyServiceSchema.safeParse(service).success;
+}
+
 export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   Record<InternalReadProxyKnownService, string>
 > = {
@@ -83,6 +101,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   billing: 'Cloud Billing & Usage',
   posthog: 'PostHog (Feature Flags)',
   pylon: 'Pylon (Support Issues)',
+  'perf-profile': 'Performance Profiles (pprof & Traces)',
 };
 
 /** The read-only operations each service exposes; audit events must name one of its own. */
@@ -109,6 +128,7 @@ export const INTERNAL_READ_PROXY_OPERATIONS = {
     'flags.scheduled_changes',
   ],
   pylon: ['issues.search', 'issues.get', 'issues.messages'],
+  'perf-profile': ['cloudflare.pprof', 'traces.waterfall'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
 export type InternalReadProxyOperation<
   S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
@@ -170,6 +190,8 @@ export const INTERNAL_READ_PROXY_PATHS = {
   pylonIssuesSearch: '/v1/pylon/issues/search',
   pylonIssuesGet: '/v1/pylon/issues/get',
   pylonIssuesMessages: '/v1/pylon/issues/messages',
+  cloudflarePprof: '/v1/cloudflare/pprof',
+  tracesWaterfall: '/v1/traces/waterfall',
 } as const;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
@@ -636,6 +658,11 @@ function upstreamServiceBranches<Shape extends z.ZodRawShape>(shape: Shape) {
       ...shape,
       service: z.literal('pylon'),
       operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.pylon),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('perf-profile'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS['perf-profile']),
     }),
   ] as const;
 }

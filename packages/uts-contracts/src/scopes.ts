@@ -147,6 +147,16 @@ export type UtsScopeEntry = {
    * needs a new consent from each client.
    */
   consentText: string | null;
+  /**
+   * Whether the web BFF's browser session may mint this scope for its account. Only a grant scope
+   * whose allowed clients include `kilo-web` sets it; the client derives its allowlist from here.
+   */
+  browserSessionMint?: true;
+  /**
+   * Whether a burst of concurrent same-key browser-session mints may coalesce onto one UTS call.
+   * Implies `browserSessionMint`.
+   */
+  browserSessionCoalescable?: true;
 };
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
@@ -488,6 +498,7 @@ const ACCOUNT_API = {
   issuance: 'grant',
   delegatesTo: [],
   consentText: null,
+  browserSessionMint: true,
 } as const satisfies UtsScopeEntry;
 
 /**
@@ -510,6 +521,8 @@ function firstPartyScope(
     staffList?: string;
     stepUp?: boolean;
     privileged?: boolean;
+    browserSessionMint?: true;
+    browserSessionCoalescable?: true;
   }
 ): UtsScopeEntry {
   return {
@@ -529,6 +542,8 @@ function firstPartyScope(
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
+    ...(options.browserSessionMint === true ? { browserSessionMint: true } : {}),
+    ...(options.browserSessionCoalescable === true ? { browserSessionCoalescable: true } : {}),
     delegable: false,
     issuance: 'grant',
     delegatesTo: options.delegatesTo ?? [],
@@ -591,6 +606,7 @@ const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
   requiresSession: true,
   accountOnly: true,
   lifetimeSeconds: PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+  browserSessionMint: true,
 });
 
 /**
@@ -723,6 +739,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       requiresSession: true,
       lifetimeSeconds: 300,
       accountOnly: true,
+      browserSessionMint: true,
     }),
     stepUp: true,
     privileged: true,
@@ -735,6 +752,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       requiresSession: true,
       lifetimeSeconds: 300,
       accountOnly: true,
+      browserSessionMint: true,
     }),
     stepUp: true,
     privileged: true,
@@ -750,6 +768,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       requiresSession: true,
       lifetimeSeconds: SHORT_LIFETIME_SECONDS,
       accountOnly: true,
+      browserSessionMint: true,
     }),
     stepUp: true,
     privileged: true,
@@ -767,6 +786,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     staffList: UTS_KEYS_STAFF_LIST,
     stepUp: true,
     privileged: true,
+    browserSessionMint: true,
   }),
   // The credential-recovery clear (0051): the staff action that lifts one account's quarantine
   // after an authority sync refused to prove its credentials. A staff list, a per-browser-session
@@ -779,6 +799,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: 300,
     staffList: UTS_KEYS_STAFF_LIST,
     privileged: true,
+    browserSessionMint: true,
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
@@ -824,7 +845,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsIntegrationsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsMembersWrite]: kiloApiSessionScope(MOBILE),
-  [KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite]: kiloApiSessionScope(CLI, BFF),
+  [KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite]: firstPartyScope(
+    KILO_API_AUDIENCE,
+    [CLI, BFF],
+    { requiresSession: true, browserSessionMint: true }
+  ),
   [KILO_API_UTS_SCOPES.profileWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsMerge]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsRead]: kiloApiSessionScope(MOBILE),
@@ -837,6 +862,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.webhooksWrite]: kiloApiSessionScope(MOBILE),
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   'kilo-api:delivery.manage': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
@@ -844,11 +871,23 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION, BFF], {
     requiresSession: false,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   ...Object.fromEntries(
     Object.values(KILO_API_INDEXING_SCOPES).map(scope => [
       scope,
-      firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true }),
+      firstPartyScope(
+        KILO_API_AUDIENCE,
+        [BFF],
+        scope === KILO_API_INDEXING_SCOPES.upsert || scope === KILO_API_INDEXING_SCOPES.delete
+          ? { requiresSession: true, browserSessionMint: true }
+          : {
+              requiresSession: true,
+              browserSessionMint: true,
+              browserSessionCoalescable: true,
+            }
+      ),
     ])
   ),
   'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
@@ -912,6 +951,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // Organization creation acts on the caller's account before any organization exists, so the
   // mobile grant carries it without an organization claim.
@@ -926,21 +967,27 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // dedicated REST scope.
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'kilo-api:shell-security.analyze': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
   [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
@@ -959,6 +1006,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // from a CLI or web grant, so it names its session in `sid`.
   'session-ingest:sessions.read': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
@@ -966,12 +1015,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
+    browserSessionMint: true,
   }),
   'session-ingest:live.register': firstPartyScope('session-ingest', [CLI], {
     requiresSession: true,
   }),
   [SESSION_INGEST_LIVE_COMMAND_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   // The other half of the live picker: the account-wide roster, not one session. Only the web
   // BFF mints it; the token names its browser session in `sid`, which is what makes the
@@ -979,17 +1030,22 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SESSION_INGEST_INSTANCES_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
     accountOnly: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // The tenant-scoped live roster: personal (no `org` claim) or exactly one
   // organization (the token's `org` claim, which the route matches to the
   // request). Only the web BFF mints it from the caller's browser session.
   [SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // Sharing the caller's own personal session: the web app and the CLI. Session Ingest treats a UTS
   // bearer on the share routes as personal-only.
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   // The cumulative diff of one personal session, minted only for the mobile app's managed
   // Agents view. The scope is personal no matter how the grant was bound.
@@ -999,6 +1055,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   [SESSION_INGEST_RENAME_NOTIFY_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   // A runtime writer's one root session (`session-ingest-runtime.ts`): minted only from a live
   // runtime lease, never by a grant or a PAT, so it lists no OAuth client.
@@ -1022,60 +1079,80 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // Deleting the caller's own personal session tree: the web app and the CLI.
   [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // One control scope per Cloud Agent operation. A request that names no organization mints a
   // personal token; one that names its organization mints an organization-bound token, which the
   // mint validates as a membership and the Worker route checks against the request.
   'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'cloud-agent-next:sessions.terminal': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   // The caller's own personal environment's build status and logs.
   'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // One stored send result (delivery, failure or queued state) of a personal session. It reads
   // DO-local history only and never starts or reconciles a sandbox.
   'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // One page of a personal session's history. Effectful: a first read imports the session's
   // stored history from Session Ingest into the session's own store, bound to the session's
   // canonical owner. It never starts or reconciles a sandbox.
   'cloud-agent-next:session-history.hydrate': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // The Worker's preview host template for one personal session or worktree. It grants no preview
   // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
   'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
   // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
   'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
+    browserSessionMint: true,
   }),
   'cloud-agent-next:org-message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
+    browserSessionMint: true,
   }),
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+    browserSessionMint: true,
   }),
   [PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession]: personalRuntimeControlScope,
   [PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage]: personalRuntimeControlScope,
@@ -1087,17 +1164,19 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(
     'cloud-agent-next',
     [BFF],
-    { requiresSession: true }
+    { requiresSession: true, browserSessionMint: true }
   ),
   // Personal and organization workspaces both mint these. An `org` binding is optional, and the
   // browser-session mint checks membership whenever one is requested.
   'cloud-agent-next:worktrees.chat.create': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    browserSessionMint: true,
   }),
   'cloud-agent-next:workspaces.parent.register': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    browserSessionMint: true,
   }),
   // The `/v1` Sandbox API: one single-scope capability per audience of work, so one PAT or one
   // interactive token covers a whole headless workflow. No session is named (`requiresSession:
@@ -1109,14 +1188,17 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    browserSessionMint: true,
   }),
   'user-data-export:exports.download': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    browserSessionMint: true,
   }),
   [GITHUB_USER_DISCONNECT_SCOPE]: firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    browserSessionMint: true,
   }),
   // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
   // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
@@ -1129,6 +1211,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
   // grant the connecting member gives when connecting the organization's workspace. The
@@ -1153,10 +1237,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
+    browserSessionMint: true,
   }),
   'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
@@ -1177,6 +1264,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'event-service:events.subscribe': firstPartyScope('event-service', [BFF, MOBILE, CLI], {
     requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   }),
   // Client latency telemetry (`apps/mobile/src/lib/telemetry/latency-ingest.ts`): each sample
   // batch is sent with the caller's own scoped token; the ingest Worker verifies it before it
@@ -1187,7 +1276,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     { requiresSession: true }
   ),
   // One chat credential serves the client's reads and writes.
-  [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
+  [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], {
+    requiresSession: true,
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
+  }),
   // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.
   [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
     requiresSession: true,
@@ -1213,6 +1306,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText:
       'Run AI requests as you, using models, routers, and provider keys available to you or your organization. This may spend Kilo credits or incur provider charges.',
+    browserSessionMint: true,
+    browserSessionCoalescable: true,
   },
   [KILO_GATEWAY_PROFILE_READ_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
@@ -1505,6 +1600,26 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
 export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
   return (Object.hasOwn(UTS_EXCHANGE_POLICY, actor) && UTS_EXCHANGE_POLICY[actor]) || [];
 }
+
+/**
+ * Every scope the web BFF's browser session may mint for its account, derived from the registry's
+ * `browserSessionMint` metadata. Any other registered scope is refused.
+ */
+export const BROWSER_SESSION_MINT_SCOPES: ReadonlySet<string> = new Set(
+  Object.entries(UTS_SCOPE_REGISTRY)
+    .filter(([, entry]) => entry.browserSessionMint === true)
+    .map(([scope]) => scope)
+);
+
+/**
+ * Every scope whose in-flight browser-session mints may coalesce, derived from the registry's
+ * `browserSessionCoalescable` metadata.
+ */
+export const BROWSER_SESSION_COALESCABLE_SCOPES: ReadonlySet<string> = new Set(
+  Object.entries(UTS_SCOPE_REGISTRY)
+    .filter(([, entry]) => entry.browserSessionCoalescable === true)
+    .map(([scope]) => scope)
+);
 
 /**
  * The exact organization scopes the web BFF mints from its signed-in browser session for managed

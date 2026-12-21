@@ -1,4 +1,5 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -1391,6 +1392,80 @@ describe('organization admin router', () => {
     }
   });
 
+  it('derives MRR values and subscription_amount_usd sorting from the canonical paid status set', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin MRR status fixture';
+    const paidStatuses = PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES as unknown as string[];
+    const transientStatus = 'provider_future_paid_status';
+    paidStatuses.push(transientStatus);
+    const cases = [
+      { name: 'active', status: 'active', amount: 10 },
+      { name: 'trialing', status: 'trialing', amount: 20 },
+      { name: 'past_due', status: 'past_due', amount: 30 },
+      { name: transientStatus, status: transientStatus, amount: 40 },
+      { name: 'canceled', status: 'canceled', amount: 99 },
+    ] as const;
+    const orgIds: string[] = [];
+    const purchaseIds: string[] = [];
+    try {
+      for (const { name, status, amount } of cases) {
+        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0);
+        orgIds.push(org.id);
+        const [purchase] = await db
+          .insert(organization_seats_purchases)
+          .values({
+            organization_id: org.id,
+            subscription_stripe_id: `sub_test_admin_mrr_${name}`,
+            subscription_status: status,
+            seat_count: 1,
+            amount_usd: amount,
+            starts_at: '2026-04-01T00:00:00.000Z',
+            expires_at: '2027-04-01T00:00:00.000Z',
+            billing_cycle: 'yearly',
+          })
+          .returning();
+        if (purchase) purchaseIds.push(purchase.id);
+      }
+
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'subscription_amount_usd',
+        sortOrder: 'desc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+
+      const byName = new Map(page.organizations.map(org => [org.name, org]));
+      expect(byName.get(`${prefix} active`)?.subscription_amount_usd).toBe(10);
+      expect(byName.get(`${prefix} trialing`)?.subscription_amount_usd).toBe(20);
+      expect(byName.get(`${prefix} past_due`)?.subscription_amount_usd).toBe(30);
+      expect(byName.get(`${prefix} ${transientStatus}`)?.subscription_amount_usd).toBe(40);
+      expect(byName.get(`${prefix} canceled`)?.subscription_amount_usd).toBeNull();
+
+      const paidNamesInOrder = page.organizations
+        .filter(org => org.subscription_amount_usd !== null)
+        .map(org => org.name);
+      expect(paidNamesInOrder).toEqual([
+        `${prefix} ${transientStatus}`,
+        `${prefix} past_due`,
+        `${prefix} trialing`,
+        `${prefix} active`,
+      ]);
+    } finally {
+      paidStatuses.pop();
+      if (purchaseIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.id, purchaseIds));
+      }
+      if (orgIds.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, orgIds));
+      }
+    }
+  });
+
   // Regressions for the count query branches:
   //   - the stripe_status branch joins latestSubscriptions; previously the
   //     countQuery omitted that join, so any stripe_status value referenced
@@ -1694,6 +1769,70 @@ describe('organization admin router', () => {
           await db.delete(organizations).where(eq(organizations.id, childOrganizationId));
         }
         await db.delete(organizations).where(eq(organizations.id, parentOrganization.id));
+      }
+    });
+
+    it('rejects creating a child under an existing child without inserting an organization', async () => {
+      const searchPrefix = `Admin Nested Child ${crypto.randomUUID()}`;
+      const rootOrganization = await createTestOrganization(
+        `${searchPrefix} root`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `${searchPrefix} child`,
+        adminUser.id,
+        0
+      );
+      const grandchildName = `${searchPrefix} grandchild`;
+
+      let hierarchySelectCount = 0;
+      const commitTransaction = db.transaction.bind(db);
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        return commitTransaction(async tx => {
+          const selectSpy = jest.spyOn(tx, 'select');
+          try {
+            return await run(tx);
+          } finally {
+            hierarchySelectCount = selectSpy.mock.calls.length;
+          }
+        });
+      });
+
+      try {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: rootOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.create({
+            name: grandchildName,
+            parentOrganizationId: childOrganization.id,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Cannot add child organizations to an organization that is already a child',
+        });
+        expect(hierarchySelectCount).toBe(1);
+
+        const [createdOrganization] = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.name, grandchildName))
+          .limit(1);
+        expect(createdOrganization).toBeUndefined();
+      } finally {
+        transactionSpy.mockRestore();
+        await db.delete(organizations).where(eq(organizations.name, grandchildName));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, rootOrganization.id]));
       }
     });
 

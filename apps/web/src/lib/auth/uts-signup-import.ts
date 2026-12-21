@@ -3,6 +3,7 @@ import {
   googleEmailIsAuthoritative,
   ImportedIdentitySchema,
   providerSubjectKeys,
+  UTS_OAUTH_PROVIDER_ISSUERS,
   type AccountImportContinuityRead,
   type UtsEnvironment,
   type UtsOAuthProvider,
@@ -28,6 +29,7 @@ import {
   type ContinuityContext,
   type ContinuityProof,
   type ContinuityProvider,
+  type ContinuityRegistration,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-continuity';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 
@@ -60,15 +62,9 @@ export type SignupImportPlan =
   | { importable: false; reason: string; retry?: true };
 
 const PROVIDER_ISSUER: Readonly<Record<UtsOAuthProvider, string>> = {
-  google: 'https://accounts.google.com',
-  github: 'https://github.com/login/oauth',
-  discord: 'https://discord.com',
-  gitlab: 'https://gitlab.com',
-  apple: 'https://appleid.apple.com',
+  ...UTS_OAUTH_PROVIDER_ISSUERS,
   openai: OPENAI_ISSUER,
   anthropic: CLAUDE_OIDC_ISSUER,
-  anaconda: 'https://auth.anaconda.com/api/auth',
-  linkedin: 'https://www.linkedin.com/oauth',
 };
 
 const PROVIDER_HOSTED_DOMAIN: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -214,77 +210,27 @@ export async function planLinkImport(
     isContinuityProvider(webProvider) &&
     (webProvider !== 'gitlab' || continuity.approvedProviders.has('gitlab'))
   ) {
-    const storedProof = webProvider === 'anaconda' ? null : proof.data;
-    const continuityProof: ContinuityProof | null =
-      storedProof === null
-        ? null
-        : {
-            provider: webProvider,
-            providerAccountId: storedProof.providerAccountId,
-            subject: storedProof.subject,
-            issuer: storedProof.issuer,
-            clientId:
-              webProvider === 'gitlab'
-                ? (registration?.clientId ?? storedProof.clientId)
-                : storedProof.clientId,
-            appleTeamId: storedProof.appleTeamId ?? null,
-            verifiedEmail: storedProof.verifiedEmail,
-            workosConnectionId: null,
-            workosOrganizationId: null,
-            sourceEnvironment:
-              storedProof.sourceEnvironment === 'staging'
-                ? undefined
-                : storedProof.sourceEnvironment,
-            observedAt: storedProof.observedAt,
-          };
-    const row = {
-      provider: webProvider,
+    const qualified = await qualifyContinuity({
+      webProvider,
+      registration,
+      proof: proof.data,
       providerAccountId,
-      email: verifiedEmail ?? '',
-      createdAt: new Date().toISOString(),
-      observed: continuityProof !== null,
-    };
-    let context: ContinuityContext = continuity;
-    let registrations: SignupImportPlanContinuityRegistrations | undefined;
-    let decision = resolveContinuityIdentity(row, continuityProof, context);
-    if (decision.status === 'needs_registration') {
-      let read;
-      try {
-        read = await (options?.readContinuity ?? createUtsImportContinuityReader())();
-      } catch {
-        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
-      }
-      if (read.status === 'budget_exhausted')
-        return { importable: false, reason: 'uts_registration_budget', retry: true };
-      if (read.status === 'unavailable')
-        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
-      if (read.status === 'invalid')
-        return { importable: false, reason: 'uts_registration_evidence_invalid' };
-      registrations = read.registrations;
-      context = { ...continuity, uts: registrations };
-      decision = resolveContinuityIdentity(row, continuityProof, context);
-    }
-    if (decision.status === 'refused')
-      return decision.reason === 'uts_registration_unavailable'
-        ? { importable: false, reason: decision.reason, retry: true }
-        : { importable: false, reason: decision.reason };
-    if (decision.status !== 'importable')
-      return { importable: false, reason: 'continuity_unqualified' };
-    if (
-      (webProvider === 'anaconda' || webProvider === 'gitlab') &&
-      decision.identity.continuity?.uts.clientId !== input.clientId
-    )
-      return { importable: false, reason: 'client_id_mismatch' };
-    if (validIdentity(decision.identity) === null)
-      return { importable: false, reason: 'identity_contract_invalid' };
+      rowEmail: verifiedEmail ?? '',
+      clientId: input.clientId,
+      continuity,
+      readContinuity: options?.readContinuity,
+    });
+    if (!qualified.importable) return qualified;
     return {
       importable: true,
-      proof: storedProof,
+      proof: qualified.storedProof,
       hostedDomain,
       providerAccountId,
       bareSubject: bare,
       verifiedEmail,
-      ...(registrations === undefined ? {} : { continuityRegistrations: registrations }),
+      ...(qualified.registrations === undefined
+        ? {}
+        : { continuityRegistrations: qualified.registrations }),
     };
   }
 
@@ -304,6 +250,122 @@ export async function planLinkImport(
 function validIdentity(identity: ImportedIdentity): ImportedIdentity | null {
   return ImportedIdentitySchema.safeParse(identity).success ? identity : null;
 }
+
+type ContinuityQualification =
+  | {
+      importable: true;
+      storedProof: UtsAuthMethodProof | null;
+      registrations: SignupImportPlanContinuityRegistrations | undefined;
+    }
+  | { importable: false; reason: string; retry?: true };
+
+/**
+ * Runs the shared continuity qualification pipeline for an OAuth import plan: stored-proof
+ * conversion, legacy-row construction, registration lookup with retry/refusal mapping,
+ * Anaconda/GitLab UTS clientId attestation, optional primary-email equality, and identity
+ * contract validation.
+ */
+async function qualifyContinuity(params: {
+  webProvider: ContinuityProvider;
+  registration: ContinuityRegistration | undefined;
+  proof: UtsAuthMethodProof;
+  providerAccountId: string;
+  rowEmail: string;
+  clientId: string | undefined;
+  continuity: ContinuityContext;
+  readContinuity?: ReturnType<typeof createUtsImportContinuityReader>;
+  expectedPrimaryEmail?: string;
+}): Promise<ContinuityQualification> {
+  const {
+    webProvider,
+    registration,
+    proof,
+    providerAccountId,
+    rowEmail,
+    clientId,
+    continuity,
+    readContinuity,
+    expectedPrimaryEmail,
+  } = params;
+  // Anaconda's OIDC subject is portable across clients, so its continuity is the UTS
+  // registration attestation and never a UTS-observed Web registration proof.
+  const storedProof = webProvider === 'anaconda' ? null : proof;
+  const continuityProof: ContinuityProof | null =
+    storedProof === null
+      ? null
+      : {
+          provider: webProvider,
+          providerAccountId: storedProof.providerAccountId,
+          subject: storedProof.subject,
+          issuer: storedProof.issuer,
+          // The resolver checks a proof against Web's legacy registration. GitLab's approved
+          // basis is exactly distinct legacy and UTS clients; the UTS side is checked below
+          // against the attested pair, so evaluate with the legacy registration's client.
+          clientId:
+            webProvider === 'gitlab'
+              ? (registration?.clientId ?? storedProof.clientId)
+              : storedProof.clientId,
+          appleTeamId: storedProof.appleTeamId ?? null,
+          verifiedEmail: storedProof.verifiedEmail,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+          sourceEnvironment:
+            storedProof.sourceEnvironment === 'staging' ? undefined : storedProof.sourceEnvironment,
+          observedAt: storedProof.observedAt,
+        };
+  const row = {
+    provider: webProvider,
+    providerAccountId,
+    email: rowEmail,
+    createdAt: new Date().toISOString(),
+    observed: continuityProof !== null,
+  };
+  let context: ContinuityContext = continuity;
+  let registrations: SignupImportPlanContinuityRegistrations | undefined;
+  let decision = resolveContinuityIdentity(row, continuityProof, context);
+  if (decision.status === 'needs_registration') {
+    let read;
+    try {
+      read = await (readContinuity ?? createUtsImportContinuityReader())();
+    } catch {
+      return { importable: false, reason: 'uts_registration_unavailable', retry: true };
+    }
+    if (read.status === 'budget_exhausted')
+      return { importable: false, reason: 'uts_registration_budget', retry: true };
+    if (read.status === 'unavailable')
+      return { importable: false, reason: 'uts_registration_unavailable', retry: true };
+    if (read.status === 'invalid')
+      return { importable: false, reason: 'uts_registration_evidence_invalid' };
+    registrations = read.registrations;
+    context = { ...continuity, uts: registrations };
+    decision = resolveContinuityIdentity(row, continuityProof, context);
+  }
+  if (decision.status === 'refused')
+    return decision.reason === 'uts_registration_unavailable'
+      ? { importable: false, reason: decision.reason, retry: true }
+      : { importable: false, reason: decision.reason };
+  if (decision.status !== 'importable')
+    return { importable: false, reason: 'continuity_unqualified' };
+  // Anaconda and approved distinct-client GitLab carry continuity through the attested pair:
+  // the callback must have used the UTS registration the pair names, not merely Web's.
+  if (
+    (webProvider === 'anaconda' || webProvider === 'gitlab') &&
+    decision.identity.continuity?.uts.clientId !== clientId
+  )
+    return { importable: false, reason: 'client_id_mismatch' };
+  if (
+    expectedPrimaryEmail !== undefined &&
+    decision.identity.verified_email !== expectedPrimaryEmail
+  )
+    return { importable: false, reason: 'unverified_primary_email' };
+  if (validIdentity(decision.identity) === null)
+    return { importable: false, reason: 'identity_contract_invalid' };
+  return { importable: true, storedProof, registrations };
+}
+
+export const __test__ = {
+  qualifyContinuity,
+};
 
 /**
  * Decides whether the account this signup would create can be mirrored to UTS as an active
@@ -378,85 +440,27 @@ export async function planSignupImport(
     isContinuityProvider(webProvider) &&
     (webProvider !== 'gitlab' || continuity.approvedProviders.has('gitlab'))
   ) {
-    // Anaconda's OIDC subject is portable across clients, so its continuity is the UTS
-    // registration attestation and never a UTS-observed Web registration proof.
-    const storedProof = webProvider === 'anaconda' ? null : proof.data;
-    const continuityProof: ContinuityProof | null =
-      storedProof === null
-        ? null
-        : {
-            provider: webProvider,
-            providerAccountId: storedProof.providerAccountId,
-            subject: storedProof.subject,
-            issuer: storedProof.issuer,
-            // The resolver checks a proof against Web's legacy registration. GitLab's approved
-            // basis is exactly distinct legacy and UTS clients; the UTS side is checked below
-            // against the attested pair, so evaluate with the legacy registration's client.
-            clientId:
-              webProvider === 'gitlab'
-                ? (registration?.clientId ?? storedProof.clientId)
-                : storedProof.clientId,
-            appleTeamId: storedProof.appleTeamId ?? null,
-            verifiedEmail: storedProof.verifiedEmail,
-            workosConnectionId: null,
-            workosOrganizationId: null,
-            sourceEnvironment:
-              storedProof.sourceEnvironment === 'staging'
-                ? undefined
-                : storedProof.sourceEnvironment,
-            observedAt: storedProof.observedAt,
-          };
-    const row = {
-      provider: webProvider,
+    const qualified = await qualifyContinuity({
+      webProvider,
+      registration,
+      proof: proof.data,
       providerAccountId,
-      email,
-      createdAt: new Date().toISOString(),
-      observed: continuityProof !== null,
-    };
-    let context: ContinuityContext = continuity;
-    let registrations: SignupImportPlanContinuityRegistrations | undefined;
-    let decision = resolveContinuityIdentity(row, continuityProof, context);
-    if (decision.status === 'needs_registration') {
-      let read;
-      try {
-        read = await (options?.readContinuity ?? createUtsImportContinuityReader())();
-      } catch {
-        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
-      }
-      if (read.status === 'budget_exhausted')
-        return { importable: false, reason: 'uts_registration_budget', retry: true };
-      if (read.status === 'unavailable')
-        return { importable: false, reason: 'uts_registration_unavailable', retry: true };
-      if (read.status === 'invalid')
-        return { importable: false, reason: 'uts_registration_evidence_invalid' };
-      registrations = read.registrations;
-      context = { ...continuity, uts: registrations };
-      decision = resolveContinuityIdentity(row, continuityProof, context);
-    }
-    if (decision.status === 'refused')
-      return decision.reason === 'uts_registration_unavailable'
-        ? { importable: false, reason: decision.reason, retry: true }
-        : { importable: false, reason: decision.reason };
-    if (decision.status !== 'importable')
-      return { importable: false, reason: 'continuity_unqualified' };
-    // Anaconda and approved distinct-client GitLab carry continuity through the attested pair:
-    // the callback must have used the UTS registration the pair names, not merely Web's.
-    if (
-      (webProvider === 'anaconda' || webProvider === 'gitlab') &&
-      decision.identity.continuity?.uts.clientId !== input.clientId
-    )
-      return { importable: false, reason: 'client_id_mismatch' };
-    if (decision.identity.verified_email !== email)
-      return { importable: false, reason: 'unverified_primary_email' };
-    if (validIdentity(decision.identity) === null)
-      return { importable: false, reason: 'identity_contract_invalid' };
+      rowEmail: email,
+      clientId: input.clientId,
+      continuity,
+      readContinuity: options?.readContinuity,
+      expectedPrimaryEmail: email,
+    });
+    if (!qualified.importable) return qualified;
     return {
       importable: true,
-      proof: storedProof,
+      proof: qualified.storedProof,
       hostedDomain,
       providerAccountId,
       identity,
-      ...(registrations === undefined ? {} : { continuityRegistrations: registrations }),
+      ...(qualified.registrations === undefined
+        ? {}
+        : { continuityRegistrations: qualified.registrations }),
     };
   }
 

@@ -420,7 +420,6 @@
       "testIncomplete": "प्रदात्याने चाचणी पूर्ण होण्यापूर्वीच संपवली. पुन्हा प्रयत्न करा.",
       "testUnsupportedProvider": "हा प्रदाता आता समर्थित नाही. की काढा.",
       "testUnreadableKey": "साठवलेली की वाचता आली नाही. नंतर पुन्हा प्रयत्न करा.",
-      "testDeprecatedProvider": "हा प्रदाता अप्रचलित आहे, म्हणून त्याच्या कीची चाचणी करता येत नाही.",
       "keyManagedByCodingPlan": "तुमच्या कोडिंग प्लॅनद्वारे या प्रदात्याची की व्यवस्थापित केली जाते आणि ती केवळ-वाचनीय आहे. स्वतःची की जोडण्यासाठी कोडिंग प्लॅन रद्द करा.",
       "providerUnavailable": "हा प्रदाता अद्याप उपलब्ध नाही, त्यामुळे तुम्ही त्यासाठी की जोडू शकत नाही.",
       "testFailed": "कीची चाचणी अयशस्वी झाली. पुन्हा प्रयत्न करा.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "BEGIN ओळीपासून END ओळीपर्यंत संपूर्ण की ब्लॉक पेस्ट करा.",
       "privateKeyEncrypted": "हा की ब्लॉक पासफ्रेजद्वारे संरक्षित आहे. पासफ्रेज नसलेली सेवा खात्याची की पेस्ट करा.",
       "names": {
-        "codestral": "फक्त जुने Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT वापरून साइन इन करा)",
         "xiaomi": "Xiaomi (वापरानुसार पैसे द्या)",
@@ -5244,5 +5242,24 @@
       "notifications": "सूचना|इशारे",
       "privacy": "विश्लेषण|मागोवा"
     }
+  },
+  "codingPlans": {
+    "title": "कोडिंग प्लॅन्स",
+    "profileSubtitle": "तुमच्या कोडिंग प्लॅन सदस्यता पहा",
+    "intro": "Kilo क्रेडिट्सने पेमेंट केलेले प्रदाता प्लॅन्स.",
+    "emptyTitle": "कोडिंग प्लॅन्स नाहीत",
+    "emptyDescription": "तुम्ही सदस्यता घेतलेले कोडिंग प्लॅन्स येथे दिसतील.",
+    "sectionLive": "सक्रिय प्लॅन्स",
+    "sectionEnded": "संपलेले प्लॅन्स",
+    "statusCanceled": "रद्द केलेले",
+    "priceMonthly": "{{amount}} प्रति महिना",
+    "priceForDays": "{{amount}} प्रत्येक {{days}} दिवसांनी",
+    "billingDateEndedAt": "संपले दिनांक",
+    "billingDateGraceExpires": "ग्रेस कालावधी संपतो",
+    "billingDateAccessEnds": "प्रवेश संपतो",
+    "billingDateRenewsAt": "नूतनीकरण दिनांक",
+    "attentionPastDue": "{{date}} च्या आधी पेमेंट वसुली आवश्यक आहे.",
+    "attentionPendingCancellation": "{{date}} पर्यंत प्रवेश सक्रिय राहील.",
+    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत."
   }
 }

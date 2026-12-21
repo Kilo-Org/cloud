@@ -422,7 +422,6 @@
       "testIncomplete": "Ponudnik je preizkus prekinil, preden se je končal. Poskusi znova.",
       "testUnsupportedProvider": "Ta ponudnik ni več podprt. Odstrani ključ.",
       "testUnreadableKey": "Shranjenega ključa ni bilo mogoče prebrati. Poskusi znova pozneje.",
-      "testDeprecatedProvider": "Ta ponudnik je opuščen, zato njegovega ključa ni mogoče preizkusiti.",
       "keyManagedByCodingPlan": "Tvoj paket za kodiranje upravlja ključ za tega ponudnika, ki je samo za branje. Če želiš dodati svojega, prekliči paket za kodiranje.",
       "providerUnavailable": "Tega ponudnika še ni na voljo, zato zanj ne moreš dodati ključa.",
       "testFailed": "Preizkus ključa ni uspel. Poskusi znova.",
@@ -439,7 +438,6 @@
       "privateKeyBlockRequired": "Prilepi celoten blok ključa, od vrstice BEGIN do vrstice END.",
       "privateKeyEncrypted": "Ta blok ključa je zaščiten z geslom. Prilepi ključ računa storitve, ki nima gesla.",
       "names": {
-        "codestral": "Samo za starejši Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se z računom ChatGPT)",
         "xiaomi": "Xiaomi (plačilo po porabi)",
@@ -5432,5 +5430,24 @@
       "notifications": "opozorila|potisna obvestila",
       "privacy": "analitika|sledenje"
     }
+  },
+  "codingPlans": {
+    "title": "Načrti za kodiranje",
+    "profileSubtitle": "Prikažite svoje naročnine na načrte za kodiranje",
+    "intro": "Ponudnikovi načrti, plačani s Kilo Credits.",
+    "emptyTitle": "Ni načrtov za kodiranje",
+    "emptyDescription": "Načrti za kodiranje, na katere se naročite, bodo prikazani tukaj.",
+    "sectionLive": "Aktivni načrti",
+    "sectionEnded": "Končani načrti",
+    "statusCanceled": "Odpovedano",
+    "priceMonthly": "{{amount}} na mesec",
+    "priceForDays": "{{amount}} vsakih {{days}} dni",
+    "billingDateEndedAt": "Končano dne",
+    "billingDateGraceExpires": "Odlog poteče",
+    "billingDateAccessEnds": "Dostop se konča",
+    "billingDateRenewsAt": "Obnovi se dne",
+    "attentionPastDue": "Plačilo je treba poravnati pred {{date}}.",
+    "attentionPendingCancellation": "Dostop ostane aktiven do {{date}}.",
+    "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti."
   }
 }

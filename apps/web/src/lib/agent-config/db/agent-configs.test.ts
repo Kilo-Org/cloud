@@ -581,3 +581,129 @@ it('cannot reuse a GitLab project grant revision after removing a project or tur
   expect(reenabled?.is_enabled).toBe(true);
   expect(reenabled?.config_revision).not.toBe(reselected?.config_revision);
 });
+
+describe('code-review action-required state clearing', () => {
+  afterEach(async () => {
+    await db.delete(agent_configs);
+    await db.delete(kilocode_users);
+  });
+
+  it('clears only the action-required key atomically when enabling a disabled config', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'github_installation_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    await setAgentEnabledForOwner(owner, 'code_review', 'github', true);
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+
+  it('does not clear action-required state when a config save omits isEnabled', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    const runtimeState = {
+      code_review_action_required: { reason: 'github_installation_required' },
+      keep_me: { preserved: true },
+    };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: runtimeState,
+    });
+
+    await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { review_style: 'strict' },
+      createdBy: user.id,
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(false);
+    expect(row?.runtime_state).toEqual(runtimeState);
+  });
+
+  it('clears action-required state when an upsert supplies isEnabled', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {},
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'github_installation_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    await upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'github',
+      config: { review_style: 'strict' },
+      isEnabled: true,
+      createdBy: user.id,
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+
+  it('clears action-required state in the deferred GitLab settlement, not the initial enable write', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: user.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'gitlab_project_access_required' },
+        keep_me: { preserved: true },
+      },
+    });
+
+    const enabled = await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', true, undefined, {
+      deferRetirements: true,
+    });
+
+    expect((await readConfig(user.id, 'gitlab'))?.runtime_state).toEqual({
+      code_review_action_required: { reason: 'gitlab_project_access_required' },
+      keep_me: { preserved: true },
+    });
+
+    const settlement = await enabled.runDeferredSettlement();
+    expect(settlement.outcome).toBe('staged');
+
+    const row = await readConfig(user.id, 'gitlab');
+    expect(row?.is_enabled).toBe(true);
+    expect(row?.runtime_state).toEqual({ keep_me: { preserved: true } });
+  });
+});

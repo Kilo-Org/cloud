@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AwsRequestError, createAwsClient, readAwsResponse } from './aws-client';
 import { createAwsQueryXmlReader } from './aws-query-xml';
+import { awsRoleArnAccountId } from './aws-byoc';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_INSTANCE_TYPES,
@@ -134,8 +135,9 @@ export function assertAwsEc2Ownership(
   config: AwsEc2ByocConfiguration,
   generation: string
 ) {
+  const accountId = awsRoleArnAccountId(config.roleArn);
   if (
-    vm.accountId !== config.roleArn.split(':')[4] ||
+    vm.accountId !== accountId ||
     vm.tags.get(AWS_EC2_TAGS.installation) !== config.installation ||
     vm.tags.get(AWS_EC2_TAGS.generation) !== generation
   )
@@ -446,8 +448,9 @@ export function createAwsEc2Client(
       if (child(root, 'nextToken') || rows.length > 1) invalid();
       if (rows.length === 0) return null;
       const found = image(rows[0]);
+      const accountId = awsRoleArnAccountId(config.roleArn);
       if (
-        found.accountId !== config.roleArn.split(':')[4] ||
+        found.accountId !== accountId ||
         found.tags.get(AWS_EC2_TAGS.installation) !== config.installation ||
         ('id' in lookup
           ? found.id !== lookup.id

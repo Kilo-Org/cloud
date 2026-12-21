@@ -15,7 +15,10 @@ import {
   decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
@@ -76,8 +79,7 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
     auth.user?.id !== entry.userId ||
     auth.browserSessionFamily !== 'uts' ||
     auth.webSessionPepper === undefined ||
-    session === undefined ||
-    session.reservationLive
+    !isLiveRequestSession(session)
   ) {
     throw refused;
   }
@@ -88,6 +90,8 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   // live session now, and the mint uses the handle that authority carries.
   const current = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
   if (current.kind === 'unavailable') throw unavailable;
+  // The session may have expired while the authority read was in flight.
+  if (!isLiveRequestSession(session)) throw refused;
   if (
     current.kind !== 'current' ||
     current.authority.family !== 'uts' ||

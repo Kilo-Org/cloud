@@ -199,7 +199,7 @@ describe('development signing route', () => {
         issuer: config.endpoints.issuer,
         audience: 'gateway',
         typ: 'at+jwt',
-        algorithms: ['EdDSA'],
+        algorithms: ['ML-DSA-87', 'EdDSA'],
       }
     );
     expect(payload.sid).toBe(grantId);

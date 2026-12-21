@@ -229,7 +229,7 @@ describe('metadata fetch', () => {
     const { fetcher, requests } = answering(
       new Response(null, { status: 304, headers: { 'Cache-Control': 'max-age=1200' } })
     );
-    expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher)).toEqual({
+    expect(await fetchClientMetadata(CLIENT_ID, '"v1"', fetcher, 600)).toEqual({
       kind: 'not_modified',
       cacheSeconds: 1200,
       omitEtag: false,
@@ -237,7 +237,15 @@ describe('metadata fetch', () => {
     expect(new Headers(requests[0].init.headers).get('If-None-Match')).toBe('"v1"');
   });
 
-  it('uses the default cache time on a 304 without Cache-Control, and refuses a no-store 304', async () => {
+  it('preserves the stored cache time on a 304 without Cache-Control, and refuses a no-store 304', async () => {
+    expect(
+      await fetchClientMetadata(
+        CLIENT_ID,
+        '"v1"',
+        answering(new Response(null, { status: 304 })).fetcher,
+        1200
+      )
+    ).toEqual({ kind: 'not_modified', cacheSeconds: 1200, omitEtag: false });
     expect(
       await fetchClientMetadata(
         CLIENT_ID,

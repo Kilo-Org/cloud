@@ -50,6 +50,42 @@ describe('buildUpstreamBody', () => {
     });
   });
 
+  it.each([
+    ['models', ['openai/text-embedding-3-small']],
+    ['fallbacks', ['openai/text-embedding-3-small']],
+    ['models', 'openai/text-embedding-3-small'],
+    ['fallbacks', 'openai/text-embedding-3-small'],
+    ['models', null],
+    ['fallbacks', null],
+    ['models', []],
+    ['fallbacks', []],
+  ])('should strip caller %s field %j', (field, value) => {
+    const result = buildUpstreamBody({
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      [field]: value,
+    });
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty(field);
+  });
+
+  it.each(['openai/text-embedding-3-small', 'mistralai/mistral-embed-2312'])(
+    'should strip caller models and fallbacks for %s',
+    model => {
+      const result = buildUpstreamBody({
+        model,
+        input: 'hello',
+        models: ['other/model'],
+        fallbacks: ['other/model'],
+      });
+
+      expect(result).toEqual({ model, input: 'hello' });
+      expect(result).not.toHaveProperty('models');
+      expect(result).not.toHaveProperty('fallbacks');
+    }
+  );
+
   it('should strip client providerOptions', () => {
     expect(
       buildUpstreamBody({

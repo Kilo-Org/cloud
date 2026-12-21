@@ -421,7 +421,6 @@
       "testIncomplete": "Nodrošinātājs pārtrauca pārbaudi, pirms tā tika pabeigta. Mēģini vēlreiz.",
       "testUnsupportedProvider": "Šis nodrošinātājs vairs netiek atbalstīts. Noņem atslēgu.",
       "testUnreadableKey": "Saglabāto atslēgu neizdevās nolasīt. Mēģini vēlreiz vēlāk.",
-      "testDeprecatedProvider": "Šis nodrošinātājs ir novecojis, tāpēc tā atslēgu nevar pārbaudīt.",
       "keyManagedByCodingPlan": "Kodēšanas plāns pārvalda šī nodrošinātāja atslēgu, un atslēga ir tikai lasāma. Atcel kodēšanas plānu, lai pievienotu savu atslēgu.",
       "providerUnavailable": "Šis nodrošinātājs vēl nav pieejams, tāpēc tam vēl nevar pievienot atslēgu.",
       "testFailed": "Atslēgas pārbaude neizdevās. Mēģini vēlreiz.",
@@ -438,7 +437,6 @@
       "privateKeyBlockRequired": "Ielīmē visu atslēgas bloku, no BEGIN rindas līdz END rindai.",
       "privateKeyEncrypted": "Šis atslēgas bloks ir aizsargāts ar atslēgfrāzi. Ielīmē pakalpojuma konta atslēgu, kurai nav atslēgfrāzes.",
       "names": {
-        "codestral": "Mantotais tikai Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Pierakstīties ar ChatGPT)",
         "xiaomi": "Xiaomi (maksa pēc patēriņa)",
@@ -5338,5 +5336,24 @@
       "notifications": "brīdinājumi|paziņojumi",
       "privacy": "analītika|izsekošana"
     }
+  },
+  "codingPlans": {
+    "title": "Kodēšanas plāni",
+    "profileSubtitle": "Skatīt savus kodēšanas plānu abonementus",
+    "intro": "Pakalpojumu sniedzēju plāni, kas apmaksāti ar Kilo kredītiem.",
+    "emptyTitle": "Nav kodēšanas plānu",
+    "emptyDescription": "Kodēšanas plāni, kuriem abonējat, parādīsies šeit.",
+    "sectionLive": "Aktīvie plāni",
+    "sectionEnded": "Beigušies plāni",
+    "statusCanceled": "Atcelts",
+    "priceMonthly": "{{amount}} mēnesī",
+    "priceForDays": "{{amount}} ik pēc {{days}} dienām",
+    "billingDateEndedAt": "Beidzās",
+    "billingDateGraceExpires": "Žēlastības periods beidzas",
+    "billingDateAccessEnds": "Piekļuve beidzas",
+    "billingDateRenewsAt": "Atjaunojas",
+    "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
+    "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
   }
 }

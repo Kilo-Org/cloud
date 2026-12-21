@@ -712,6 +712,41 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     });
   });
 
+  it('strips caller-supplied fallback model fields from the upstream request', async () => {
+    setUserAuth();
+    mockedFetch.mockResolvedValue(
+      makeUpstreamResponse({
+        text: 'hello world',
+        model: 'openai/gpt-4o-mini-transcribe',
+        usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
+      })
+    );
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    const response = await handleAudioTranscriptionsRequest(
+      makeRequest({
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+        language: 'en',
+        temperature: 0,
+        models: ['openai/gpt-4o'],
+        fallbacks: [{ model: 'openai/gpt-4o' }],
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    const [, init] = mockedFetch.mock.calls[0];
+    const upstream = JSON.parse(init?.body as string);
+    expect(upstream).not.toHaveProperty('models');
+    expect(upstream).not.toHaveProperty('fallbacks');
+    expect(upstream).toMatchObject({
+      model: 'openai/gpt-4o-mini-transcribe',
+      input_audio: { data: 'UklGRiQA', format: 'wav' },
+      language: 'en',
+      temperature: 0,
+    });
+  });
+
   it('reports the requested model and the billed cost, as chat does', async () => {
     setUserAuth();
     mockedFetch.mockResolvedValue(

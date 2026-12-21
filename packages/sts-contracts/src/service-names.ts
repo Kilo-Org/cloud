@@ -7,7 +7,18 @@ import { z } from 'zod';
  * grants and receiver checks stay with their owners.
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+/** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
+export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+
+/** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */
+export const MlDsa87PublicJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().regex(/^[A-Za-z0-9_-]{3456}$/),
+  kid: z.string().min(1),
+  use: z.literal('sig'),
+});
 
 /** Design 5.7: UTS signs in 16 signer objects, each with its own keys. */
 export const UTS_SIGNER_COUNT = 16;
@@ -83,6 +94,9 @@ export const FEED_SHARD_COUNT = 16;
 
 /** The most list text one combined `head({ list: true })` answer carries inline. */
 export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
+
+/** The clock skew allowance for a revocation-feed head issued slightly in the future. */
+export const FEED_MAX_FUTURE_MS = 5_000;
 
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
@@ -235,6 +249,10 @@ export const STS_INTERNAL_READ_PROXY_POSTHOG_READ = stsScope(
 export const STS_INTERNAL_READ_PROXY_PYLON_READ = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'pylon.read'
+);
+export const STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'perf-profile.read'
 );
 
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = stsScope(

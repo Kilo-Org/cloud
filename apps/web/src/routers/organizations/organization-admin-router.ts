@@ -98,6 +98,7 @@ import {
 import {
   ORGANIZATION_TRIAL_ACTIVE_MIN_DAYS_REMAINING,
   ORGANIZATION_TRIAL_DURATION_DAYS,
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
@@ -1899,6 +1900,13 @@ export const organizationAdminRouter = createTRPCRouter({
         .from(organization_seats_purchases)
         .as('latest_subscriptions');
 
+      // Built per request from the canonical paid status set and interpolated as
+      // bound parameters so admin MRR display and sorting cannot drift from it.
+      const paidSeatSubscriptionStatusList = sql.join(
+        PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES.map(status => sql`${status}`),
+        sql`, `
+      );
+
       const organizationKiloPassAgreements = db
         .select({
           organization_id: kilo_pass_org_agreements.parent_organization_id,
@@ -1929,7 +1937,7 @@ export const organizationAdminRouter = createTRPCRouter({
         );
       } else if (sortField === 'subscription_amount_usd') {
         orderCondition = orderFunction(
-          sql`CASE WHEN ${latestSubscriptions.subscription_status} IN ('active','trialing','past_due') THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`
+          sql`CASE WHEN ${latestSubscriptions.subscription_status} IN (${paidSeatSubscriptionStatusList}) THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`
         );
       } else if (sortField === 'latest_stripe_status') {
         orderCondition = orderFunction(latestSubscriptions.subscription_status);
@@ -1973,7 +1981,7 @@ export const organizationAdminRouter = createTRPCRouter({
         // payload matches the column's `mode: 'number'` declaration.
         subscription_amount_usd: sql<
           number | null
-        >`CASE WHEN ${latestSubscriptions.subscription_status} IN ('active','trialing','past_due') THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`.as(
+        >`CASE WHEN ${latestSubscriptions.subscription_status} IN (${paidSeatSubscriptionStatusList}) THEN ${latestSubscriptions.amount_usd}::float8 ELSE NULL END`.as(
           'subscription_amount_usd'
         ),
         latest_stripe_status: latestSubscriptions.subscription_status,

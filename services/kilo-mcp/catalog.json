@@ -666,11 +666,6 @@
           "type": "string",
           "maxLength": 500
         },
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "vars": {
           "maxItems": 50,
           "type": "array",
@@ -737,6 +732,11 @@
         },
         "setAsDefault": {
           "type": "boolean"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
       "required": [
@@ -748,12 +748,12 @@
       "create",
       "name",
       "description",
-      "organizationid",
       "vars",
       "commands",
-      "setasdefault"
+      "setasdefault",
+      "organizationid"
     ],
-    "searchBlob": "agentProfiles.create Create a new agent profile with a name and optional description, owned by the current user or an organization. The same call can store the profile's environment variables, with secret values encrypted, its setup commands, and whether it becomes the owner's default. agentprofiles create name description organizationid vars commands setasdefault name description organizationId vars commands setAsDefault"
+    "searchBlob": "agentProfiles.create Create a new agent profile with a name and optional description, owned by the current user or an organization. The same call can store the profile's environment variables, with secret values encrypted, its setup commands, and whether it becomes the owner's default. agentprofiles create name description vars commands setasdefault organizationid name description vars commands setAsDefault organizationId"
   },
   "agentProfiles.createAgent": {
     "path": "agentProfiles.createAgent",
@@ -2798,6 +2798,15 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
         "profileId": {
           "type": "string",
           "format": "uuid",
@@ -2807,15 +2816,6 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 500
         }
       },
       "required": [
@@ -2825,12 +2825,12 @@
     "tags": [
       "agentprofiles",
       "update",
-      "profileid",
-      "organizationid",
       "name",
-      "description"
+      "description",
+      "profileid",
+      "organizationid"
     ],
-    "searchBlob": "agentProfiles.update Update an agent profile's name or description. agentprofiles update profileid organizationid name description profileId organizationId name description"
+    "searchBlob": "agentProfiles.update Update an agent profile's name or description. agentprofiles update name description profileid organizationid name description profileId organizationId"
   },
   "agentProfiles.updateAgent": {
     "path": "agentProfiles.updateAgent",
@@ -6077,8 +6077,7 @@
                         "synthetic",
                         "xiaomi-token-plan-ams",
                         "xiaomi-token-plan-sgp",
-                        "zai-coding",
-                        "codestral"
+                        "zai-coding"
                       ]
                     }
                   ]
@@ -14286,34 +14285,63 @@
               "maxItems": 50,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[a-z0-9][a-z0-9-]*$"
-                  },
-                  "rawMarkdown": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100000
-                  },
-                  "files": {
+                "anyOf": [
+                  {
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "maxLength": 200
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "rawMarkdown": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100000
+                      },
+                      "files": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 100000
+                        }
+                      },
+                      "source": {
+                        "not": {}
+                      }
                     },
-                    "additionalProperties": {
-                      "type": "string",
-                      "maxLength": 100000
-                    }
+                    "required": [
+                      "name",
+                      "rawMarkdown"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 140,
+                        "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "source"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "name",
-                  "rawMarkdown"
                 ]
               }
             },
@@ -14404,46 +14432,7 @@
                             "propertyNames": {
                               "type": "string"
                             },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "allow",
-                                        "ask",
-                                        "deny"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          "allow",
-                                          "ask",
-                                          "deny"
-                                        ]
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
+                            "additionalProperties": {}
                           }
                         ]
                       },
@@ -14982,34 +14971,63 @@
               "maxItems": 50,
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "pattern": "^[a-z0-9][a-z0-9-]*$"
-                  },
-                  "rawMarkdown": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 100000
-                  },
-                  "files": {
+                "anyOf": [
+                  {
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "maxLength": 200
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "rawMarkdown": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100000
+                      },
+                      "files": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 100000
+                        }
+                      },
+                      "source": {
+                        "not": {}
+                      }
                     },
-                    "additionalProperties": {
-                      "type": "string",
-                      "maxLength": 100000
-                    }
+                    "required": [
+                      "name",
+                      "rawMarkdown"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "^[a-z0-9][a-z0-9-]*$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 140,
+                        "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "source"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "name",
-                  "rawMarkdown"
                 ]
               }
             },
@@ -15100,46 +15118,7 @@
                             "propertyNames": {
                               "type": "string"
                             },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "allow",
-                                        "ask",
-                                        "deny"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          "allow",
-                                          "ask",
-                                          "deny"
-                                        ]
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
+                            "additionalProperties": {}
                           }
                         ]
                       },
@@ -16380,11 +16359,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -16662,6 +16636,11 @@
         },
         "egressAudit": {
           "not": {}
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
       "required": [
@@ -16671,7 +16650,6 @@
     "tags": [
       "cloudenvironments",
       "create",
-      "organizationid",
       "name",
       "repository",
       "repositories",
@@ -16683,9 +16661,10 @@
       "sandboxallocation",
       "egressmode",
       "egressallowlist",
-      "egressaudit"
+      "egressaudit",
+      "organizationid"
     ],
-    "searchBlob": "cloudEnvironments.create Create the Cloud Agent environment for a repository: setup commands, variables, secrets, and sandbox size. A repository can be in several environments. cloudenvironments create organizationid name repository repositories plainvars secrets networksecrets commands startcommands sandboxallocation egressmode egressallowlist egressaudit organizationId name repository repositories plainVars secrets networkSecrets commands startCommands sandboxAllocation egressMode egressAllowlist egressAudit"
+    "searchBlob": "cloudEnvironments.create Create the Cloud Agent environment for a repository: setup commands, variables, secrets, and sandbox size. A repository can be in several environments. cloudenvironments create name repository repositories plainvars secrets networksecrets commands startcommands sandboxallocation egressmode egressallowlist egressaudit organizationid name repository repositories plainVars secrets networkSecrets commands startCommands sandboxAllocation egressMode egressAllowlist egressAudit organizationId"
   },
   "cloudEnvironments.delete": {
     "path": "cloudEnvironments.delete",
@@ -17594,16 +17573,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
-        "environmentId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -17874,6 +17843,16 @@
         },
         "egressAudit": {
           "not": {}
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "environmentId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
       "required": [
@@ -17883,8 +17862,6 @@
     "tags": [
       "cloudenvironments",
       "update",
-      "organizationid",
-      "environmentid",
       "name",
       "repositories",
       "plainvars",
@@ -17896,9 +17873,11 @@
       "requiredhosts",
       "egressmode",
       "egressallowlist",
-      "egressaudit"
+      "egressaudit",
+      "organizationid",
+      "environmentid"
     ],
-    "searchBlob": "cloudEnvironments.update Update a Cloud Agent repository environment: rename it, change setup commands, variables, secrets, or sandbox size. cloudenvironments update organizationid environmentid name repositories plainvars secrets networksecrets commands startcommands sandboxallocation requiredhosts egressmode egressallowlist egressaudit organizationId environmentId name repositories plainVars secrets networkSecrets commands startCommands sandboxAllocation requiredHosts egressMode egressAllowlist egressAudit"
+    "searchBlob": "cloudEnvironments.update Update a Cloud Agent repository environment: rename it, change setup commands, variables, secrets, or sandbox size. cloudenvironments update name repositories plainvars secrets networksecrets commands startcommands sandboxallocation requiredhosts egressmode egressallowlist egressaudit organizationid environmentid name repositories plainVars secrets networkSecrets commands startCommands sandboxAllocation requiredHosts egressMode egressAllowlist egressAudit organizationId environmentId"
   },
   "codeReviews.analytics.getDashboard": {
     "path": "codeReviews.analytics.getDashboard",
@@ -28479,34 +28458,63 @@
                   "maxItems": 50,
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100,
-                        "pattern": "^[a-z0-9][a-z0-9-]*$"
-                      },
-                      "rawMarkdown": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100000
-                      },
-                      "files": {
+                    "anyOf": [
+                      {
                         "type": "object",
-                        "propertyNames": {
-                          "type": "string",
-                          "maxLength": 200
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "rawMarkdown": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100000
+                          },
+                          "files": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "source": {
+                            "not": {}
+                          }
                         },
-                        "additionalProperties": {
-                          "type": "string",
-                          "maxLength": 100000
-                        }
+                        "required": [
+                          "name",
+                          "rawMarkdown"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 140,
+                            "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "source"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "name",
-                      "rawMarkdown"
                     ]
                   }
                 },
@@ -28597,46 +28605,7 @@
                                 "propertyNames": {
                                   "type": "string"
                                 },
-                                "additionalProperties": {
-                                  "anyOf": [
-                                    {
-                                      "anyOf": [
-                                        {
-                                          "type": "string",
-                                          "enum": [
-                                            "allow",
-                                            "ask",
-                                            "deny"
-                                          ]
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "object",
-                                      "propertyNames": {
-                                        "type": "string"
-                                      },
-                                      "additionalProperties": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "enum": [
-                                              "allow",
-                                              "ask",
-                                              "deny"
-                                            ]
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ]
-                                      }
-                                    }
-                                  ]
-                                }
+                                "additionalProperties": {}
                               }
                             ]
                           },
@@ -29181,34 +29150,63 @@
                   "maxItems": 50,
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100,
-                        "pattern": "^[a-z0-9][a-z0-9-]*$"
-                      },
-                      "rawMarkdown": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100000
-                      },
-                      "files": {
+                    "anyOf": [
+                      {
                         "type": "object",
-                        "propertyNames": {
-                          "type": "string",
-                          "maxLength": 200
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "rawMarkdown": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100000
+                          },
+                          "files": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "source": {
+                            "not": {}
+                          }
                         },
-                        "additionalProperties": {
-                          "type": "string",
-                          "maxLength": 100000
-                        }
+                        "required": [
+                          "name",
+                          "rawMarkdown"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 100,
+                            "pattern": "^[a-z0-9][a-z0-9-]*$"
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 140,
+                            "pattern": "^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\\/[a-z0-9._][a-z0-9._-]{0,99}$"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "source"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "name",
-                      "rawMarkdown"
                     ]
                   }
                 },
@@ -29299,46 +29297,7 @@
                                 "propertyNames": {
                                   "type": "string"
                                 },
-                                "additionalProperties": {
-                                  "anyOf": [
-                                    {
-                                      "anyOf": [
-                                        {
-                                          "type": "string",
-                                          "enum": [
-                                            "allow",
-                                            "ask",
-                                            "deny"
-                                          ]
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "object",
-                                      "propertyNames": {
-                                        "type": "string"
-                                      },
-                                      "additionalProperties": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "enum": [
-                                              "allow",
-                                              "ask",
-                                              "deny"
-                                            ]
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ]
-                                      }
-                                    }
-                                  ]
-                                }
+                                "additionalProperties": {}
                               }
                             ]
                           },

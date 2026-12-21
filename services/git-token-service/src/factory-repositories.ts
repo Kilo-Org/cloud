@@ -1,4 +1,4 @@
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { organizationWorkflowGitHubConnectionEligibility } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   github_app_installations as installations,
@@ -9,8 +9,13 @@ import {
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  factoryDevPort as port,
+  factoryAccessRequest,
+  factoryAccessResponse as accessSchema,
+  factoryCloudPort,
+  factoryDevCallbackUri,
   factoryDevOrigin as localOrigin,
+  factoryIdentityNonce,
+  factoryIdentitySecret,
   factorySubject,
   liveFactoryRepositories,
 } from '@kilocode/worker-utils/factory-dev-inventory';
@@ -20,15 +25,12 @@ import { availableAccountCondition } from './account-availability.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 
 const noStore = { 'Cache-Control': 'no-store' };
-const proof = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const localConfig = z.object({
   WORKER_ENV: z.literal('development'),
   STS_ENVIRONMENT: z.literal('development'),
   STS_RESOURCE_ORIGIN: localOrigin,
-  FACTORY_IDENTITY_DEV_SECRET: proof.refine(
-    value => Buffer.from(value, 'base64url').toString('base64url') === value
-  ),
-  FACTORY_CLOUD_PORT: port.refine(value => value !== '8787').default('8788'),
+  FACTORY_IDENTITY_DEV_SECRET: factoryIdentitySecret,
+  FACTORY_CLOUD_PORT: factoryCloudPort,
   KILO_DEV_ORIGIN: localOrigin,
   FACTORY_GITHUB_DEV_ORIGIN: localOrigin,
   HYPERDRIVE: z.object({
@@ -43,25 +45,6 @@ const scopeSchema = z.strictObject({
   organizationId: z.uuid(),
   integrationId: z.uuid(),
 });
-const accessSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('revoked') }),
-  z.object({
-    status: z.literal('active'),
-    kiloUserId: z.string(),
-    organizations: z
-      .array(
-        z.object({
-          id: z.uuid(),
-          name: z.string(),
-          eligible: z.boolean(),
-          ssoMet: z.boolean(),
-          integrationId: z.uuid().nullable(),
-        })
-      )
-      .max(500),
-  }),
-]);
-
 function failure(status: number) {
   return new Response(null, { status, headers: noStore });
 }
@@ -96,25 +79,8 @@ async function currentInstallation(connection: string, scope: z.infer<typeof sco
         availableAccountCondition(),
         isNull(organizations.deleted_at),
         eq(integrations.owned_by_organization_id, scope.organizationId),
-        isNull(integrations.owned_by_user_id),
         eq(integrations.id, scope.integrationId),
-        organizationWorkflowGitHubConnectionSql(),
-        eq(integrations.integration_type, 'app'),
-        eq(integrations.integration_status, 'active'),
-        isNull(integrations.suspended_at),
-        isNull(integrations.auth_invalid_at),
-        isNull(integrations.github_disconnected_at),
-        eq(installations.installation_id, integrations.platform_installation_id),
-        eq(
-          installations.github_app_type,
-          sql`COALESCE(${integrations.github_app_type}, 'standard')`
-        ),
-        eq(installations.account_type, 'Organization'),
-        eq(installations.lifecycle_state, 'active'),
-        isNull(installations.suspended_at),
-        isNull(installations.auth_invalid_at),
-        isNull(installations.deleted_at),
-        inArray(installations.repository_access, ['all', 'selected'])
+        organizationWorkflowGitHubConnectionEligibility()
       )
     )
     .limit(1);
@@ -178,7 +144,7 @@ export async function factoryRepositories(request: Request, url: URL, env: Cloud
     );
   }
   if (request.method !== 'POST') return failure(405);
-  const login = proof.safeParse(request.headers.get('x-factory-login-id'));
+  const login = factoryIdentityNonce.safeParse(request.headers.get('x-factory-login-id'));
   if (!login.success) return failure(401);
   if (
     !request.body ||
@@ -200,12 +166,14 @@ export async function factoryRepositories(request: Request, url: URL, env: Cloud
         {
           method: 'POST',
           headers: { authorization, 'content-type': 'application/json' },
-          body: JSON.stringify({
-            kiloUserId,
-            loginId: login.data,
-            redirectUri: `http://localhost:${FACTORY_CLOUD_PORT}/auth/callback`,
-            environment: 'development',
-          }),
+          body: JSON.stringify(
+            factoryAccessRequest.parse({
+              kiloUserId,
+              loginId: login.data,
+              redirectUri: factoryDevCallbackUri(FACTORY_CLOUD_PORT),
+              environment: 'development',
+            })
+          ),
           redirect: 'manual',
           signal: AbortSignal.timeout(3500),
         },

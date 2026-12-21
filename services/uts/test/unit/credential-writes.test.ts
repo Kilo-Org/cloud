@@ -7,6 +7,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { orgBotKeys, personalAccessTokens } from '../../src/db/schema';
+import type * as SelectedSsoModule from '../../src/subjects/selected-sso';
 import {
   createBotKey,
   createPat,
@@ -24,10 +25,14 @@ vi.mock('../../src/audit/write', () => ({
 vi.mock('../../src/signin/gates-store', () => ({
   tierBChecks: async () => ['recent_sign_in'],
 }));
-vi.mock('../../src/subjects/selected-sso', () => ({
-  assertMembershipAuthorityFence: async () => {},
-  originalConnectionLive: () => sso.live,
-}));
+vi.mock('../../src/subjects/selected-sso', async importOriginal => {
+  const actual = await importOriginal<typeof SelectedSsoModule>();
+  return {
+    ...actual,
+    assertMembershipAuthorityFence: async () => {},
+    originalConnectionLive: () => sso.live,
+  };
+});
 
 type Row = Record<string, unknown>;
 

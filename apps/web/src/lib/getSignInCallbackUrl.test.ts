@@ -41,6 +41,18 @@ describe('getSignInCallbackUrl', () => {
       expect(isValidCallbackPath('/admin/secrets-fake')).toBe(false);
     });
 
+    test('allows the exact admin signing-keys path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/signing-keys' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsigning-keys');
+      expect(isValidCallbackPath('/admin/signing-keys')).toBe(true);
+      expect(isValidCallbackPath('/admin/signing-keys/')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys-fake')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys?kid=x')).toBe(false);
+    });
+
     test('allows the exact admin secrets production-tab path (re-auth return to PRODUCTION)', () => {
       const searchParams = { callbackPath: '/admin/secrets?tab=production' };
       const result = getSignInCallbackUrl(searchParams);

@@ -988,8 +988,11 @@ async function verifyAndroidAdmission(
  * Persist an attested key after user settlement.
  *
  * For attestation: inserts a new key row.
- * For assertion: verification already advanced `sign_count` atomically in
- * `verifyAppleAdmission`; persistence only refreshes `last_used_at`.
+ * For assertion, verification has already atomically persisted `sign_count`
+ * and `last_used_at` and cleaned up duplicate spellings in
+ * `verifyAppleAdmission`; when `assertionPersisted` is true, persistence only
+ * enforces key ownership. Direct signCount-only callers still refresh
+ * `last_used_at` here.
  *
  * Cross-user collision: if the keyId already exists for a different user,
  * refuses the insert/update.

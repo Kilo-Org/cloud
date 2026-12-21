@@ -80,6 +80,7 @@ export async function probeOpenAiChatGptEligibility(accessToken: string): Promis
 
     const response = await fetch(`${OPENAI_CHATGPT_API_URL}/responses`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
         [OPENAI_ON_BEHALF_OF_TOKEN_HEADER]: accessToken,

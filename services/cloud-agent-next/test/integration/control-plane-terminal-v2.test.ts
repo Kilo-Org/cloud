@@ -386,7 +386,12 @@ describe('control-plane terminals on the Session DO (B10)', () => {
       ok: true,
       result: { success: true },
     });
-    await expect(create).resolves.toEqual({ success: false, error: 'storage unavailable' });
+    await expect(create).resolves.toEqual({
+      success: false,
+      error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
     const keys = await runInDurableObject(sessionStub, (_instance, state) =>
       state.storage.list({ prefix: 'control_terminal' })
     );

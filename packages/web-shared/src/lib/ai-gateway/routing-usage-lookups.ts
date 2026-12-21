@@ -21,12 +21,19 @@ export function routingLookupFields(metadata: RoutingUsageMetadata) {
  */
 export function routingLookupCTEs(name: SQL, values: (string | null)[], previous: SQL[] = []): SQL {
   const keys = [...new Set(values.filter((value): value is string => value !== null))];
-  const rows = keys.length
-    ? sql.join(
-        keys.map(value => sql`(${value}::text)`),
-        sql`, `
-      )
-    : sql`(NULL::text)`;
+  if (keys.length === 0) {
+    // No keys need no DML target. Later dictionaries reference this final relation by
+    // name and also reference every earlier populated dictionary directly, so an empty
+    // middle dictionary cannot erase the model -> variant -> version ordering.
+    return sql`
+    ${name}_cte AS (
+      SELECT NULL::integer AS id, NULL::text AS value WHERE false
+    )`;
+  }
+  const rows = sql.join(
+    keys.map(value => sql`(${value}::text)`),
+    sql`, `
+  );
   return sql`
     ${name}_values AS (
       SELECT DISTINCT value FROM (VALUES ${rows}) v(value)
@@ -56,5 +63,7 @@ export function routingLookupCTEs(name: SQL, values: (string | null)[], previous
 }
 
 export function routingLookupId(name: SQL, value: string | null): SQL {
-  return sql`(SELECT id FROM ${name}_cte WHERE value = ${value}::text)`;
+  return value === null
+    ? sql`NULL::integer`
+    : sql`(SELECT id FROM ${name}_cte WHERE value = ${value}::text)`;
 }

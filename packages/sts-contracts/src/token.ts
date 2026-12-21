@@ -12,8 +12,11 @@ import {
  * keys), 6.1-6.2 (service tokens) and 7 (verification).
  */
 
-/** Signing algorithm of every access token; Ed25519 under JWS `EdDSA`. */
+export { MlDsa87PublicJwkSchema } from './service-names';
+
+/** Keep signing EdDSA until all readers accept both algorithms. */
 export const ACCESS_TOKEN_ALGORITHM = 'EdDSA';
+export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const;
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 
@@ -68,12 +71,12 @@ export function isVercelExchangedFunctionToken(
   if (expectedIssuer !== undefined) {
     if (!expectedIssuer.startsWith(VERCEL_ISSUER_PREFIX)) return false;
     teamSlug = vercelTeamSlug(expectedIssuer.slice(VERCEL_ISSUER_PREFIX.length));
-    if (teamSlug === null || claims.iss !== expectedIssuer) return false;
+    if (teamSlug === null || claims['iss'] !== expectedIssuer) return false;
   } else {
-    teamSlug = vercelTeamSlug(claims.owner);
-    if (teamSlug === null || claims.iss !== `${VERCEL_ISSUER_PREFIX}${teamSlug}`) return false;
+    teamSlug = vercelTeamSlug(claims['owner']);
+    if (teamSlug === null || claims['iss'] !== `${VERCEL_ISSUER_PREFIX}${teamSlug}`) return false;
   }
-  const act = claims.act;
+  const act = claims['act'];
   if (typeof act !== 'object' || act === null || Array.isArray(act) || 'act' in act) return false;
   return 'aud' in act && act.aud === `${VERCEL_DEFAULT_AUDIENCE_PREFIX}${teamSlug}`;
 }
@@ -84,8 +87,8 @@ export function isVercelExchangedFunctionToken(
  * Cache partition with preview, so the token must stay out of the shared cache.
  */
 export function isVercelCustomEnvironment(claims: Record<string, unknown>): boolean {
-  if (claims.custom_environment_id !== undefined) return true;
-  return claims.environment !== 'preview' && claims.environment !== 'production';
+  if (claims['custom_environment_id'] !== undefined) return true;
+  return claims['environment'] !== 'preview' && claims['environment'] !== 'production';
 }
 
 /**
@@ -133,7 +136,7 @@ export function scopeAudience(scope: string): string {
 
 /** Header of a signed access token. Other header parameters are tolerated. */
 export const AccessTokenHeaderSchema = z.looseObject({
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+  alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
   typ: z.literal(ACCESS_TOKEN_TYPE),
   kid: z.string().min(1),
 });

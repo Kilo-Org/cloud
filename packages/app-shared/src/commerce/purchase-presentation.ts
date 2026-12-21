@@ -34,15 +34,32 @@ export const PURCHASE_STATUS_CLASSES = [
 export type PurchaseStatusClass = (typeof PURCHASE_STATUS_CLASSES)[number];
 
 /** Stripe subscription statuses a Kilo Pass row can hold. */
-export type KiloPassSubscriptionStatus =
-  | 'active'
-  | 'incomplete'
-  | 'trialing'
-  | 'past_due'
-  | 'canceled'
-  | 'incomplete_expired'
-  | 'unpaid'
-  | 'paused';
+export const KILO_PASS_SUBSCRIPTION_STATUSES = [
+  'active',
+  'incomplete',
+  'trialing',
+  'past_due',
+  'canceled',
+  'incomplete_expired',
+  'unpaid',
+  'paused',
+] as const;
+export type KiloPassSubscriptionStatus = (typeof KILO_PASS_SUBSCRIPTION_STATUSES)[number];
+
+/** Terminal Stripe subscription statuses that mean a Kilo Pass has ended. */
+export const KILO_PASS_ENDED_SUBSCRIPTION_STATUSES = [
+  'canceled',
+  'unpaid',
+  'incomplete_expired',
+] as const;
+export type KiloPassEndedSubscriptionStatus =
+  (typeof KILO_PASS_ENDED_SUBSCRIPTION_STATUSES)[number];
+
+export function isKiloPassSubscriptionEndedStatus(
+  status: string
+): status is KiloPassEndedSubscriptionStatus {
+  return (KILO_PASS_ENDED_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
+}
 
 /**
  * A CTA result is a pure value: a `none` CTA carries no web target, and an
@@ -52,13 +69,17 @@ export type PurchasePresentationCta =
   | { readonly action: 'none'; readonly webPath: null }
   | { readonly action: 'open_web'; readonly webPath: string };
 
-export type PurchaseCtaAction = PurchasePresentationCta['action'];
+export const PURCHASE_CTA_ACTIONS = ['none', 'open_web'] as const;
+export type PurchaseCtaAction = (typeof PURCHASE_CTA_ACTIONS)[number];
 
-export type PurchasePresentationReason =
-  | 'credits_not_sold_on_ios'
-  | 'kilo_pass_not_sold_in_app'
-  | 'unsupported_combination'
-  | null;
+export const PURCHASE_PRESENTATION_REASONS = [
+  'credits_not_sold_on_ios',
+  'kilo_pass_not_sold_in_app',
+  'unsupported_combination',
+] as const;
+export type PurchasePresentationReasonLiteral = (typeof PURCHASE_PRESENTATION_REASONS)[number];
+
+export type PurchasePresentationReason = PurchasePresentationReasonLiteral | null;
 
 export type PurchasePresentation =
   | {
@@ -153,9 +174,9 @@ const KILO_PASS_STATUS_CLASSES = {
 } satisfies Record<KiloPassSubscriptionStatus, PurchaseStatusClass>;
 
 function isKiloPassSubscriptionStatus(status: string): status is KiloPassSubscriptionStatus {
-  // Object.hasOwn (not `in`) so inherited keys like 'constructor' fall
-  // through to the inactive fallback instead of leaking prototype members.
-  return Object.hasOwn(KILO_PASS_STATUS_CLASSES, status);
+  // `KILO_PASS_SUBSCRIPTION_STATUSES` is the canonical list; keep the status
+  // class map complete against it.
+  return (KILO_PASS_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
 }
 
 /**

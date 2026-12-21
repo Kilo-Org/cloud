@@ -162,3 +162,157 @@ describe('detectToolCallArgumentErrors for generate_content', () => {
     expect(detectToolCallArgumentErrors(JSON.stringify({ candidates: [] }), request)).toBeNull();
   });
 });
+
+function sse(events: Record<string, unknown>[]) {
+  return events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+}
+
+const weatherSchema = {
+  type: 'object',
+  properties: { city: { type: 'string' } },
+  required: ['city'],
+};
+
+describe('detectToolCallArgumentErrors across provider accumulators', () => {
+  test('validates responses function calls when each item completes', () => {
+    const responsesRequest = {
+      kind: 'responses',
+      body: {
+        model: 'm',
+        input: 'hi',
+        tools: [{ type: 'function', name: 'get_weather', parameters: weatherSchema }],
+      },
+    } as unknown as GatewayRequest;
+
+    expect(
+      detectToolCallArgumentErrors(
+        sse([
+          {
+            type: 'response.output_item.done',
+            item: {
+              type: 'function_call',
+              call_id: 'call-1',
+              name: 'get_weather',
+              arguments: JSON.stringify({ city: 7 }),
+            },
+          },
+          {
+            type: 'response.output_item.done',
+            item: {
+              type: 'function_call',
+              call_id: 'call-2',
+              name: 'delete_everything',
+              arguments: '{}',
+            },
+          },
+        ]),
+        responsesRequest
+      )
+    ).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({
+          tool_call_id: 'call-1',
+          tool_name: 'get_weather',
+          kind: 'schema_mismatch',
+        }),
+        { tool_call_id: 'call-2', tool_name: 'delete_everything', kind: 'unknown_tool' },
+      ],
+    });
+  });
+
+  test('validates messages tool_use input assembled across stream deltas', () => {
+    const messagesRequest = {
+      kind: 'messages',
+      body: {
+        model: 'm',
+        max_tokens: 1,
+        messages: [],
+        tools: [{ name: 'get_weather', input_schema: weatherSchema }],
+      },
+    } as unknown as GatewayRequest;
+
+    expect(
+      detectToolCallArgumentErrors(
+        sse([
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'tool_use', id: 'call-1', name: 'get_weather', input: {} },
+          },
+          {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'input_json_delta', partial_json: '{"city":7}' },
+          },
+        ]),
+        messagesRequest
+      )
+    ).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({
+          tool_call_id: 'call-1',
+          tool_name: 'get_weather',
+          kind: 'schema_mismatch',
+        }),
+      ],
+    });
+  });
+
+  test('validates chat completions tool calls buffered until finalize', () => {
+    const chatRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'm',
+        messages: [],
+        tools: [
+          {
+            type: 'function',
+            function: { name: 'get_weather', parameters: weatherSchema },
+          },
+        ],
+      },
+    } as unknown as GatewayRequest;
+
+    expect(
+      detectToolCallArgumentErrors(
+        sse([
+          {
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call-1',
+                      function: { name: 'get_weather', arguments: '{"ci' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          {
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [{ index: 0, function: { arguments: 'ty":7}' } }],
+                },
+              },
+            ],
+          },
+        ]),
+        chatRequest
+      )
+    ).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({
+          tool_call_id: 'call-1',
+          tool_name: 'get_weather',
+          kind: 'schema_mismatch',
+        }),
+      ],
+    });
+  });
+});

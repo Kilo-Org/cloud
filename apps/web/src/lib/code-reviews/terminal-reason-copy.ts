@@ -22,6 +22,7 @@
  */
 
 import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import { GITHUB_REVIEW_SUMMARY_MISSING_MARKER } from '@cloud-agent-shared/github-review-target';
 
 export type CodeReviewTerminalReasonCopy = {
   /** Replaces the default "Error" label in the app. */
@@ -60,7 +61,7 @@ const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
  * publication; the verifier checks the current summary section, never the
  * notice embedded in collapsed prior-summary history.
  */
-export const REVIEW_SUMMARY_NOT_PUBLISHED_MARKER = '<!-- kilo-review-summary-missing -->';
+export const REVIEW_SUMMARY_NOT_PUBLISHED_MARKER = GITHUB_REVIEW_SUMMARY_MISSING_MARKER;
 
 /**
  * A Map rather than an object literal. Callers pass the raw `terminal_reason`

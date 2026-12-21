@@ -67,10 +67,17 @@ export class UtsKeySetDO extends DurableObject<Env> {
     // catch only keeps that rejection from surfacing as unhandled.
     ctx
       .blockConcurrencyWhile(async () => {
-        const [storedSigners, storedFeeds] = await Promise.all([
+        const slotKeys = Array.from(
+          { length: cache.held.signers.length },
+          (_, index) => `${HELD_KEYS_KEY}:${index}`
+        );
+        const [slotMap, legacySigners, storedFeeds] = await Promise.all([
+          ctx.storage.get(slotKeys),
           ctx.storage.get(HELD_KEYS_KEY),
           ctx.storage.get(HELD_FEED_KEYS_KEY),
         ]);
+        const storedSigners =
+          slotMap.size > 0 ? slotKeys.map(key => slotMap.get(key) ?? null) : legacySigners;
         // Each kind loads and baselines independently, at its persisted keys' earliest read
         // time, never now, so this instance does not rewrite identical unchanged records; a
         // read that refreshes a read time still stores. One kind's invalid or absent blob
@@ -163,7 +170,15 @@ export class UtsKeySetDO extends DurableObject<Env> {
       // refresh must not rewrite the signer entry. Key names, value shapes and the
       // signer-first write order are exact.
       const writes: Promise<void>[] = [];
-      if (signersToWrite) writes.push(this.ctx.storage.put(HELD_KEYS_KEY, cache.held.signers));
+      if (signersToWrite) {
+        writes.push(
+          this.ctx.storage.put(
+            Object.fromEntries(
+              cache.held.signers.map((entry, index) => [`${HELD_KEYS_KEY}:${index}`, entry])
+            )
+          )
+        );
+      }
       if (feedsToWrite) writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, cache.held.feeds));
       await Promise.all(writes);
     } catch (error) {

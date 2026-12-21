@@ -5,7 +5,12 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { WORKSPACE_STALE_STATUS_MS } from '@/lib/cloud-agent/workspace-activity';
 import { apiSessionToDbSession } from '../store/db-session-atoms';
 import { dbSessionToStoredSession } from './sidebar-session-model';
-import { sidebarQueryScopeKey, sidebarScopeKey, type sidebarListInput } from './sidebar-queries';
+import {
+  sidebarQueryScopeKey,
+  sidebarScopeKey,
+  sidebarUserQueryKey,
+  type sidebarListInput,
+} from './sidebar-queries';
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
 
@@ -88,26 +93,32 @@ export function useStandaloneSessions({
   searchInput,
   isSearchActive,
   onPrChanged,
+  userId,
 }: {
   listInput: ReturnType<typeof sidebarListInput>;
   searchInput: SidebarSearchInput;
   isSearchActive: boolean;
   onPrChanged: () => void;
+  userId?: string;
 }) {
   const trpc = useTRPC();
+  const listOptions = trpc.cliSessionsV2.list.queryOptions(listInput);
   const list = useQuery({
-    ...trpc.cliSessionsV2.list.queryOptions(listInput),
+    ...listOptions,
+    queryKey: sidebarUserQueryKey(listOptions.queryKey, userId),
     staleTime: 5_000,
     enabled: !isSearchActive,
     refetchInterval: query =>
       getStandaloneSessionRefetchInterval(query.state.data?.cliSessions ?? []),
   });
+  const searchOptions = trpc.cliSessionsV2.search.queryOptions(searchInput);
   const search = useQuery({
-    ...trpc.cliSessionsV2.search.queryOptions(searchInput),
+    ...searchOptions,
+    queryKey: sidebarUserQueryKey(searchOptions.queryKey, userId),
     staleTime: 5_000,
     enabled: isSearchActive,
     placeholderData: (previous, query) =>
-      query && sidebarQueryScopeKey(query.queryKey) === sidebarScopeKey(searchInput)
+      query && sidebarQueryScopeKey(query.queryKey) === sidebarScopeKey(searchInput, userId)
         ? previous
         : undefined,
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),

@@ -66,10 +66,10 @@ it('hydrates workspace counts and standalone sessions without details or a separ
   const client = new QueryClient();
   hydrate(client, page.props.state);
   expect(mockList).toHaveBeenCalledWith(expect.objectContaining({ standaloneOnly: true }));
-  expect(client.getQueryData(['workspaces'])).toMatchObject({
+  expect(client.getQueryData(['workspaces', { userId: scope.userId }])).toMatchObject({
     pages: [{ workspaces: [{ openChatCount: 0, closedChatCount: 1 }] }],
   });
-  expect(client.getQueryData(['list'])).toEqual({ cliSessions: [] });
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
   expect(mockDetails).not.toHaveBeenCalled();
   expect(mockPreferences).not.toHaveBeenCalled();
   expect(jest.getTimerCount()).toBe(0);
@@ -81,7 +81,7 @@ it('keeps sibling prefetch results when workspace summaries fail', async () => {
   const page = await PrefetchedCloudSidebar(scope);
   const client = new QueryClient();
   hydrate(client, page.props.state);
-  expect(client.getQueryData(['list'])).toEqual({ cliSessions: [] });
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
   expect(mockDetails).not.toHaveBeenCalled();
   client.clear();
 });

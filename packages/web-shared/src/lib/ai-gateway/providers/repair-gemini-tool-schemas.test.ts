@@ -705,4 +705,88 @@ describe('repairGeminiToolSchemas', () => {
     const tool = request.body.tools?.[0];
     expect(tool && 'input_schema' in tool && tool.input_schema).toEqual(repairedSchema);
   });
+
+  it('shares the spread copy budget across tool schemas', () => {
+    const payload = 'x'.repeat(300_000);
+    const spreadNode = () => ({
+      type: 'object',
+      properties: { payload: { type: 'string', const: payload } },
+      anyOf: [{ required: ['a'] }, { required: ['b'] }],
+    });
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'google/gemini-3.7-flash',
+        messages: [{ role: 'user', content: 'hello' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'first',
+              parameters: { type: 'object', properties: { spread: spreadNode() } },
+            },
+          },
+          {
+            type: 'function',
+            function: {
+              name: 'second',
+              parameters: {
+                type: 'object',
+                properties: {
+                  spread: spreadNode(),
+                  mixed: { type: ['string', 'integer'], enum: ['a', 1] },
+                  arr: { type: 'array' },
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    repairGeminiToolSchemas(request);
+
+    const first = request.body.tools?.[0];
+    const second = request.body.tools?.[1];
+    const firstParams =
+      first?.type === 'function' && first.function.parameters
+        ? (first.function.parameters as { properties: Record<string, Record<string, unknown>> })
+        : undefined;
+    const secondParams =
+      second?.type === 'function' && second.function.parameters
+        ? (second.function.parameters as { properties: Record<string, Record<string, unknown>> })
+        : undefined;
+
+    const firstSpread = firstParams?.properties.spread as {
+      anyOf: Record<string, unknown>[];
+    };
+    expect(firstSpread.anyOf).toEqual([
+      {
+        type: 'object',
+        properties: { payload: { type: 'string', const: payload } },
+        required: ['a'],
+      },
+      {
+        type: 'object',
+        properties: { payload: { type: 'string', const: payload } },
+        required: ['b'],
+      },
+    ]);
+
+    const secondSpread = secondParams?.properties.spread as {
+      properties: unknown;
+      anyOf: unknown;
+    };
+    expect(secondSpread.properties).toEqual({
+      payload: { type: 'string', const: payload },
+    });
+    expect(secondSpread.anyOf).toEqual([{ required: ['a'] }, { required: ['b'] }]);
+    expect(secondParams?.properties.mixed).toEqual({
+      anyOf: [
+        { type: 'string', enum: ['a'] },
+        { type: 'integer', enum: [1] },
+      ],
+    });
+    expect(secondParams?.properties.arr).toEqual({ type: 'array', items: {} });
+  });
 });

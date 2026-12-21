@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { positionBetween } from './position';
+import { isValidPositionKey, positionBetween } from './position';
 
 describe('positionBetween', () => {
   it('starts in the middle of the key space', () => {
@@ -40,5 +40,19 @@ describe('positionBetween', () => {
     expect(() => positionBetween('a', 'a')).toThrow('out of order');
     expect(() => positionBetween('A', null)).toThrow('Invalid position key');
     expect(() => positionBetween(null, 'a0')).toThrow('Invalid position key');
+  });
+
+  it('validates keys with the canonical grammar exposed by the module', () => {
+    for (const key of [
+      positionBetween(null, null),
+      positionBetween('a', null),
+      positionBetween(null, 'z'),
+    ]) {
+      expect(isValidPositionKey(key)).toBe(true);
+      expect(() => positionBetween(null, key)).not.toThrow();
+    }
+    for (const key of ['', 'a0', 'A', 'a!', null, undefined]) {
+      expect(isValidPositionKey(key)).toBe(false);
+    }
   });
 });

@@ -17,8 +17,10 @@ import {
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
+  TransientErrorResponse,
   branchNameSchema,
 } from './schemas.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
 
@@ -1472,6 +1474,28 @@ describe('stacked workspace inputs', () => {
       }).success
     ).toBe(false);
   });
+});
+
+describe('TransientErrorResponse', () => {
+  it('accepts WRAPPER_FINALIZING as a retryable transient error code', () => {
+    expect(
+      TransientErrorResponse.parse({
+        error: 'WRAPPER_FINALIZING',
+        message: 'finalizing',
+        retryable: true,
+      })
+    ).toEqual({ error: 'WRAPPER_FINALIZING', message: 'finalizing', retryable: true });
+  });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'accepts every canonical retryable code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(true);
+    }
+  );
 });
 
 describe('worktree branch operation additions', () => {

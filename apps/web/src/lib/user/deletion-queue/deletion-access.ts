@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   reserveBlockedOpenAiIdentities,
@@ -28,6 +29,13 @@ export function accountDeletedAuthorityEvent(actorId: string | null) {
   } as const;
 }
 
+/**
+ * Runs after the caller commits the transaction. Invalidation inside the
+ * transaction would let a concurrent connector lookup read the pre-commit
+ * account row and repopulate the cache after the generation was already bumped.
+ */
+export type PostCommitInvalidation = () => void;
+
 export async function disableUserAccessForDeletion(
   tx: DrizzleTransaction,
   params: {
@@ -37,7 +45,7 @@ export async function disableUserAccessForDeletion(
     prepared?: boolean;
     hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   }
-): Promise<void> {
+): Promise<PostCommitInvalidation> {
   const [user] = await tx
     .select({
       id: kilocode_users.id,
@@ -105,4 +113,5 @@ export async function disableUserAccessForDeletion(
       accountDeletedAuthorityEvent(params.requestedByKiloUserId).body.actor
     );
   }
+  return () => invalidateOpenAiChatGptConnectorCache(params.userId);
 }

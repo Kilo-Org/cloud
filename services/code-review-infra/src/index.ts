@@ -35,6 +35,7 @@ import {
   type CodeReviewWorkerActionResponse,
 } from '@kilocode/app-shared/code-review';
 import { doNameForAttempt } from './do-name';
+import { parseTraceContext, traceLogFields } from './trace';
 import {
   REVIEW_ROUTES,
   RESOURCE_METADATA_PATH,
@@ -68,6 +69,7 @@ app.use('*', createBackendAuth<HonoEnv>());
 
 // Route: POST /review
 app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
+  const traceContext = parseTraceContext(c.req.raw.headers);
   let rawBody: unknown;
   try {
     rawBody = await c.req.json();
@@ -94,6 +96,7 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
   console.log('[POST /review] Received review request', {
     reviewId: body.reviewId,
     owner: body.owner,
+    ...traceLogFields(traceContext),
   });
 
   // Create DO name from reviewId (concurrency controlled by Next.js dispatch)
@@ -102,6 +105,7 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
   console.log('[POST /review] Creating DO', {
     reviewId: body.reviewId,
     doName,
+    ...traceLogFields(traceContext),
   });
 
   // Get Durable Object ID
@@ -118,6 +122,7 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
     previousCloudAgentSessionId: body.previousCloudAgentSessionId,
     repositorySize: body.repositorySize,
     reviewAgents: body.reviewAgents,
+    ...(traceContext ? { traceContext } : {}),
   });
 
   // Fire-and-forget: trigger review execution via HTTP context (no 15-min wall time limit)
@@ -128,6 +133,7 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
         console.error('[POST /review] runReview failed:', {
           reviewId: body.reviewId,
           error: error.message,
+          ...traceLogFields(traceContext),
         });
       })
   );
@@ -136,6 +142,7 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
     reviewId: body.reviewId,
     owner: body.owner,
     status: result.status,
+    ...traceLogFields(traceContext),
   });
 
   // Return 202 Accepted with review details
@@ -152,12 +159,16 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
 app.get(REVIEW_ROUTES.statusRead.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
   const attemptId = c.req.query('attemptId') ?? undefined;
+  const traceContext = parseTraceContext(c.req.raw.headers);
 
   if (!reviewId) {
     return c.json({ error: 'reviewId parameter required' }, 400);
   }
 
-  console.log('[GET /reviews/:reviewId/status] Fetching status', { reviewId });
+  console.log('[GET /reviews/:reviewId/status] Fetching status', {
+    reviewId,
+    ...traceLogFields(traceContext),
+  });
 
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
@@ -173,6 +184,7 @@ app.get(REVIEW_ROUTES.statusRead.path, async (c: Context<HonoEnv>) => {
 // Route: POST /reviews/:reviewId/cancel
 app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
+  const traceContext = parseTraceContext(c.req.raw.headers);
 
   if (!reviewId) {
     return c.json({ error: 'reviewId parameter required' }, 400);
@@ -200,6 +212,7 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
     console.warn('[POST /reviews/:reviewId/cancel] Rejected an invalid terminal reason', {
       reviewId,
       errorCode: 'invalid_terminal_reason',
+      ...traceLogFields(traceContext),
     });
     return c.json({ error: 'Invalid terminalReason' }, 400);
   }
@@ -208,13 +221,17 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
     reviewId,
     reason,
     terminalReason,
+    ...traceLogFields(traceContext),
   });
 
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
   // Cancel via RPC
-  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason, terminalReason);
+  const stub = c.env.CODE_REVIEW_ORCHESTRATOR.get(id);
+  const result = traceContext
+    ? await stub.cancel(reason, terminalReason, traceContext)
+    : await stub.cancel(reason, terminalReason);
 
   return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);
 });
@@ -233,6 +250,7 @@ function parseCancelTerminalReason(value: unknown): CancelReviewTerminalReason |
 // Route: POST /reviews/:reviewId/retry-fresh
 app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
+  const traceContext = parseTraceContext(c.req.raw.headers);
 
   if (!reviewId) {
     return c.json({ error: 'reviewId parameter required' }, 400);
@@ -274,6 +292,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
         {
           event: 'retry_fresh_auth_token_invalid',
           reviewId,
+          ...traceLogFields(traceContext),
         }
       );
       return c.json({ error: 'Invalid field: authToken' }, 400);
@@ -285,6 +304,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
       {
         event: 'retry_fresh_auth_token_missing_fallback',
         reviewId,
+        ...traceLogFields(traceContext),
       }
     );
   }
@@ -294,6 +314,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     reason,
     sessionId: body.sessionId,
     authTokenSource: freshAuthToken === undefined ? 'stored' : 'request',
+    ...traceLogFields(traceContext),
   });
 
   const failedId = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
@@ -304,6 +325,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     reason,
     authToken: freshAuthToken,
     retryAttemptId: body.retryAttemptId,
+    ...(traceContext ? { traceContext } : {}),
   });
 
   return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);

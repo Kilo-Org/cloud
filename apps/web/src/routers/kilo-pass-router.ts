@@ -112,15 +112,16 @@ import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
+  PURCHASE_CTA_ACTIONS,
   PURCHASE_PLATFORMS,
   PURCHASE_PRESENTATION_KINDS,
+  PURCHASE_PRESENTATION_REASONS,
   PURCHASE_PRODUCTS,
   PURCHASE_STATUS_CLASSES,
   PURCHASE_STOREFRONTS,
 } from '@kilocode/app-shared/commerce';
 import {
-  getInitialWelcomePromoContextForSubscription,
-  getKiloPassWelcomePromoPolicy,
+  getMonthlyWelcomePromoAccountContext,
   type KiloPassWelcomePromoPolicy,
 } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -426,17 +427,15 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
   kind: KiloPassBonusKind;
   amountUsd: number;
 } | null> {
-  const lastIssuance = await db
+  // Keep the existing latest-issuance interpretation; the id tie-breaker
+  // makes duplicate issue months deterministic.
+  const latestIssuance = db
     .select({ id: kilo_pass_issuances.id })
     .from(kilo_pass_issuances)
     .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
-    // Keep the existing latest-issuance interpretation; the id tie-breaker
-    // makes duplicate issue months deterministic.
     .orderBy(desc(kilo_pass_issuances.issue_month), desc(kilo_pass_issuances.id))
-    .limit(1);
-
-  const issuanceId = lastIssuance[0]?.id;
-  if (!issuanceId) return null;
+    .limit(1)
+    .as('latest_issuance');
 
   // A bonus written after renewal can still belong to the previous base issuance.
   const currentPeriodBase = db
@@ -448,7 +447,7 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
     )
     .where(
       and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id),
         eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
         gte(credit_transactions.created_at, params.periodStartIso)
       )
@@ -460,9 +459,12 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
       amountUsd: kilo_pass_issuance_items.amount_usd,
     })
     .from(kilo_pass_issuance_items)
+    .innerJoin(
+      latestIssuance,
+      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id)
+    )
     .where(
       and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
         inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS),
         gte(kilo_pass_issuance_items.created_at, params.periodStartIso),
         exists(currentPeriodBase)
@@ -816,27 +818,20 @@ async function buildActiveKiloPassSubscriptionState(params: {
     periodStartIso: params.periodStartIso,
     nowUtc: params.nowUtc,
   });
-  const [
-    isFirstTimeSubscriberEver,
-    latestBonusLikeItem,
-    hasKiloPassThreshold,
-    latestBaseCredits,
-    initialWelcomePromoContext,
-  ] = await Promise.all([
-    getIsFirstTimeSubscriberEver({
-      kiloUserId: params.kiloUserId,
-      subscriptionId: params.subscription.subscriptionId,
-    }),
-    getLatestBonusLikeItemForSubscriptionId({
-      subscriptionId: params.subscription.subscriptionId,
-      periodStartIso: currentPeriodUsageStartIso,
-    }),
-    getHasKiloPassThreshold(params.kiloUserId),
-    getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
-    getInitialWelcomePromoContextForSubscription(db, {
-      subscriptionId: params.subscription.subscriptionId,
-    }),
-  ]);
+  const [welcomePromoAccountContext, latestBonusLikeItem, hasKiloPassThreshold, latestBaseCredits] =
+    await Promise.all([
+      getMonthlyWelcomePromoAccountContext(db, {
+        kiloUserId: params.kiloUserId,
+        subscriptionId: params.subscription.subscriptionId,
+        paymentProvider: params.subscription.paymentProvider,
+      }),
+      getLatestBonusLikeItemForSubscriptionId({
+        subscriptionId: params.subscription.subscriptionId,
+        periodStartIso: currentPeriodUsageStartIso,
+      }),
+      getHasKiloPassThreshold(params.kiloUserId),
+      getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
+    ]);
   const currentPeriodBaseCredits =
     latestBaseCredits !== null &&
     isAtOrAfterIso(latestBaseCredits.issuedAtIso, currentPeriodUsageStartIso)
@@ -844,11 +839,8 @@ async function buildActiveKiloPassSubscriptionState(params: {
       : null;
   const isBonusUnlocked = latestBonusLikeItem !== null;
   const isBonusAvailableToUnlock = hasKiloPassThreshold && !isBonusUnlocked;
-  const welcomePromoPolicy = getKiloPassWelcomePromoPolicy({
-    paymentProvider: params.subscription.paymentProvider,
-    initialIssuanceCreatedAt: initialWelcomePromoContext?.createdAt ?? null,
-  });
-  const welcomePromoEligibilityReason = initialWelcomePromoContext?.eligibilityReason ?? null;
+  const { isFirstTimeSubscriberEver, welcomePromoPolicy, welcomePromoEligibilityReason } =
+    welcomePromoAccountContext;
   const usageStartInclusiveIso = getUsageStartInclusiveIso({
     subscription: params.subscription,
     baseCreditsIssuedAtIso: currentPeriodBaseCredits?.issuedAtIso ?? null,
@@ -1057,15 +1049,13 @@ const GetPurchasePresentationInputSchema = z.object({
 
 const PurchasePresentationCtaOutputSchema = z.object({
   label: z.string().nullable(),
-  action: z.enum(['none', 'open_web']),
+  action: z.enum(PURCHASE_CTA_ACTIONS),
 });
 
 const GetPurchasePresentationOutputSchema = z.object({
   kind: z.enum(PURCHASE_PRESENTATION_KINDS),
   statusClass: z.enum(PURCHASE_STATUS_CLASSES),
-  reason: z
-    .enum(['credits_not_sold_on_ios', 'kilo_pass_not_sold_in_app', 'unsupported_combination'])
-    .nullable(),
+  reason: z.enum(PURCHASE_PRESENTATION_REASONS).nullable(),
   cta: PurchasePresentationCtaOutputSchema,
   webUrl: z.string().nullable(),
   program: z.string().nullable(),

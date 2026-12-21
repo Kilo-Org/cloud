@@ -7,6 +7,7 @@ import {
   Building,
   ChartColumnIncreasing,
   Layers,
+  Route,
   Activity,
   Sliders,
   Sparkles,
@@ -39,10 +40,12 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
+  factoryAvailable?: boolean;
 };
 
 export default function OrganizationAppSidebar({
   organizationId,
+  factoryAvailable = false,
   ...props
 }: OrganizationAppSidebarProps) {
   const { data: user, isLoading } = useUser();
@@ -225,11 +228,11 @@ export default function OrganizationAppSidebar({
           },
         ]
       : []),
-    ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
+    ...(hasOwnerLevelAccess && currentOrg
       ? [
           {
-            title: 'Model Access',
-            icon: Layers,
+            title: currentOrg.plan === 'enterprise' ? 'Model Access' : 'Auto routing',
+            icon: currentOrg.plan === 'enterprise' ? Layers : Route,
             url: `/organizations/${organizationId}/providers-and-models`,
           },
         ]
@@ -366,7 +369,7 @@ export default function OrganizationAppSidebar({
         )}
       </SidebarContent>
 
-      <SidebarUserFooter user={user} isLoading={isLoading} />
+      <SidebarUserFooter user={user} isLoading={isLoading} factoryAvailable={factoryAvailable} />
       <SidebarRail />
     </Sidebar>
   );

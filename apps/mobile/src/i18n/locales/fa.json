@@ -420,7 +420,6 @@
       "testIncomplete": "ارائه‌دهنده آزمایش را پیش از پایان آن متوقف کرد. دوباره تلاش کنید.",
       "testUnsupportedProvider": "این ارائه‌دهنده دیگر پشتیبانی نمی‌شود. کلید را حذف کنید.",
       "testUnreadableKey": "کلید ذخیره‌شده خوانده نشد. بعداً دوباره تلاش کنید.",
-      "testDeprecatedProvider": "این ارائه‌دهنده منسوخ شده است، بنابراین کلید آن قابل آزمایش نیست.",
       "keyManagedByCodingPlan": "طرح کدنویسی شما کلید این ارائه‌دهنده را مدیریت می‌کند و این کلید فقط‌خواندنی است. برای افزودن کلید خودتان، طرح کدنویسی را لغو کنید.",
       "providerUnavailable": "این ارائه‌دهنده هنوز در دسترس نیست، بنابراین نمی‌توانید برای آن کلید اضافه کنید.",
       "testFailed": "آزمایش کلید ناموفق بود. دوباره تلاش کنید.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "بلوک کلید خصوصی را بهطور کامل، از خط BEGIN تا خط END جای‌گذاری کنید.",
       "privateKeyEncrypted": "این بلوک کلید با عبارت عبور محافظت شده است. کلید حساب سرویسی را جای‌گذاری کنید که عبارت عبور ندارد.",
       "names": {
-        "codestral": "فقط Codestral قدیمی",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ورود با ChatGPT)",
         "xiaomi": "Xiaomi (پرداخت به‌ازای مصرف)",
@@ -5244,5 +5242,24 @@
       "notifications": "اعلان|هشدار",
       "privacy": "تحلیل داده‌ها|ردیابی"
     }
+  },
+  "codingPlans": {
+    "title": "طرح‌های کدنویسی",
+    "profileSubtitle": "اشتراک‌های طرح‌های کدنویسی خود را مشاهده کنید",
+    "intro": "طرح‌های ارائه‌دهندگان که با Kilo Credits پرداخت می‌شوند.",
+    "emptyTitle": "طرح کدنویسی‌ای وجود ندارد",
+    "emptyDescription": "طرح‌های کدنویسی که در آن‌ها مشترک می‌شوید در اینجا نمایش داده می‌شوند.",
+    "sectionLive": "طرح‌های فعال",
+    "sectionEnded": "طرح‌های پایان یافته",
+    "statusCanceled": "لغو شده",
+    "priceMonthly": "{{amount}} در ماه",
+    "priceForDays": "{{amount}} هر {{days}} روز",
+    "billingDateEndedAt": "پایان در",
+    "billingDateGraceExpires": "پایان مهلت",
+    "billingDateAccessEnds": "پایان دسترسی",
+    "billingDateRenewsAt": "تمدید در",
+    "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
+    "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
   }
 }

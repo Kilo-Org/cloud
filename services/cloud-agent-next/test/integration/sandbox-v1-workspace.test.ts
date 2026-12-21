@@ -139,7 +139,15 @@ const isolatedRepositoryWorkspace = {
   },
 } satisfies Partial<WorkspaceSpecPayload>;
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
+/**
+ * The suite runs outside the package tsconfig, so oxlint's type service cannot
+ * resolve Cloudflare's `DurableObjectStub` RPC mapping. The RPC stub exposes
+ * the DO's own promise-returning methods, so model it directly.
+ */
+type SandboxControlStub = SandboxControlV2;
+type SandboxControlNamespace = {
+  getByName(name: string): SandboxControlStub;
+};
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
   .SANDBOX_CONTROL;
 
@@ -306,7 +314,7 @@ const multiRepositoryEnvironment = {
  * whose signal and stop frames pollute the test's frame stream.
  */
 async function installTestDoubles(
-  stub: DurableObjectStub<SandboxControlV2>,
+  stub: SandboxControlStub,
   provider: ReturnType<typeof fakeProvider>,
   testEnv: Record<string, unknown> = {}
 ) {
@@ -3764,7 +3772,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
 
     await evictDurableObject(stub);
     await installTestDoubles(stub, provider);
-    const reconnect = await trackWrapper(
+    const reconnect = trackWrapper(
       await FakeWrapper.connect({
         sandboxId: SANDBOX_ID,
         credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
@@ -6650,7 +6658,7 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(JSON.stringify(grant.secrets)).toContain('SERVICE_TOKEN');
     expect(JSON.stringify(grant.secrets)).not.toContain('invented-plaintext');
     const { allocationId } = await connect(provider);
-    const wrapper = await trackWrapper(
+    const wrapper = trackWrapper(
       await FakeWrapper.connect({
         sandboxId: SANDBOX_ID,
         credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
@@ -6697,7 +6705,7 @@ describe('sandbox v1 process inventory budget', () => {
 
     await evictDurableObject(stub);
     await installTestDoubles(stub, provider);
-    const reconnect = await trackWrapper(
+    const reconnect = trackWrapper(
       await FakeWrapper.connect({
         sandboxId: SANDBOX_ID,
         credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
@@ -6912,6 +6920,7 @@ function retireProviderBinding(state: DurableObjectState): void {
   const spec = JSON.parse(row.spec_json) as Record<string, unknown>;
   db.update(workspaceSpecTable)
     .set({ spec_json: JSON.stringify({ ...spec, providerBinding: { kind: 'cloudflare' } }) })
+    .where(eq(workspaceSpecTable.workspace_id, row.workspace_id))
     .run();
 }
 
@@ -7815,18 +7824,6 @@ describe('retained workspace release', () => {
   const RETAINED_ALLOCATION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const SESSION = 'workspace_22222222-3333-4444-8555-666666666666';
   const KILO_SESSION = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
-  const RELEASE_KEY = 'retained_workspace_release';
-
-  type ReleaseRecord = {
-    generation: string;
-    allocationId: string;
-    scheduledAt: number;
-    dueAt: number;
-    retryAt: number;
-    startedAt?: number;
-    attempts?: number;
-    graceKind?: 'unattended' | 'interactive';
-  };
 
   /** The route a one-off or interactive session leaves behind. */
   function chatRoute(origin: string, state: RouteRecord['state'] = 'ready'): RouteRecord {
@@ -7931,7 +7928,7 @@ describe('retained workspace release', () => {
 
   /** Prepares the workspace, disconnects, then stops the allocation. */
   async function prepareAndStop(
-    stub: DurableObjectStub<SandboxControlV2>,
+    stub: SandboxControlStub,
     provider: ReturnType<typeof fakeProvider>,
     origin?: string
   ) {
@@ -7955,11 +7952,12 @@ describe('retained workspace release', () => {
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
   }
 
-  async function moveReleaseDue(stub: DurableObjectStub<SandboxControlV2>) {
-    await runInDurableObject(stub, (_instance, state) => {
-      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+  async function moveReleaseDue(stub: SandboxControlStub) {
+    await runInDurableObject(stub, instance => {
+      const teardown = instance['owners'].teardown;
+      const record = teardown.release();
       if (!record) throw new Error('expected a scheduled release');
-      state.storage.kv.put(RELEASE_KEY, {
+      teardown.putRelease({
         ...record,
         retryAt: Date.now() - 1,
         dueAt: Date.now() - 1,
@@ -7967,10 +7965,8 @@ describe('retained workspace release', () => {
     });
   }
 
-  const release = (stub: DurableObjectStub<SandboxControlV2>) =>
-    runInDurableObject(stub, (_instance, state) =>
-      state.storage.kv.get<ReleaseRecord>(RELEASE_KEY)
-    );
+  const release = (stub: SandboxControlStub) =>
+    runInDurableObject(stub, instance => instance['owners'].teardown.release());
 
   it('releases the retained disk after the grace period and never before it', async () => {
     const { stub, provider, destroyed } = await adoptedRetained(3_600_000);
@@ -8065,7 +8061,7 @@ describe('retained workspace release', () => {
 
   /** Starts one chat preparation and waits for its wrapper to report ready. */
   async function chatReady(
-    stub: DurableObjectStub<SandboxControlV2>,
+    stub: SandboxControlStub,
     provider: ReturnType<typeof fakeProvider>,
     input: ReturnType<typeof webRegistration>
   ) {
@@ -8221,10 +8217,11 @@ describe('retained workspace release', () => {
     const { stub, retained, destroyed } = await scheduledInteractiveRelease();
     // A newer provider allocation reserved the disk after the release started.
     retained.allocationId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
-    await runInDurableObject(stub, async (_instance, state) => {
-      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      const teardown = instance['owners'].teardown;
+      const record = teardown.release();
       if (!record) throw new Error('expected a scheduled release');
-      state.storage.kv.put(RELEASE_KEY, {
+      teardown.putRelease({
         ...record,
         retryAt: Date.now() - 1,
         startedAt: Date.now(),
@@ -8322,8 +8319,8 @@ describe('retained workspace release', () => {
     await prepareAndStop(stub, provider);
     // A workspace stopped before this deploy: no release record, no mark, and
     // no route for the release RPC to retire.
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      instance['owners'].teardown.forgetRelease();
     });
 
     await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
@@ -8338,8 +8335,8 @@ describe('retained workspace release', () => {
       interactiveGraceMs: interactiveMs,
     });
     await prepareAndStop(stub, provider);
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      instance['owners'].teardown.forgetRelease();
     });
     // Pre-deploy routes with no mark: the released one is unattended, the
     // remaining one is interactive.
@@ -8473,9 +8470,10 @@ describe('retained workspace release', () => {
         kind: 'creating',
         allocationId: 'new-allocation-fixture',
       });
-      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+      const teardown = instance['owners'].teardown;
+      const record = teardown.release();
       if (!record) throw new Error('expected a scheduled release');
-      state.storage.kv.put(RELEASE_KEY, { ...record, retryAt: Date.now() - 1 });
+      teardown.putRelease({ ...record, retryAt: Date.now() - 1 });
     });
     await runInDurableObject(stub, instance =>
       reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
@@ -8505,8 +8503,8 @@ describe('retained workspace release', () => {
   it('does not schedule a release after a newer allocation reserved the disk', async () => {
     const { stub, provider, destroyed, destroyCalls, retained } = await adoptedRetained(3_600_000);
     await prepareAndStop(stub, provider);
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      instance['owners'].teardown.forgetRelease();
     });
     // The reserve wins before the alarm schedules: the provider reports a
     // reserved disk, not a retained one.
@@ -8528,10 +8526,11 @@ describe('retained workspace release', () => {
   it('refuses preparation admission when the release started after the early check', async () => {
     const { stub, provider } = await adoptedRetained(3_600_000);
     await prepareAndStop(stub, provider);
-    await runInDurableObject(stub, async (_instance, state) => {
-      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      const teardown = instance['owners'].teardown;
+      const record = teardown.release();
       if (!record) throw new Error('expected a scheduled release');
-      state.storage.kv.put(RELEASE_KEY, { ...record, startedAt: Date.now() });
+      teardown.putRelease({ ...record, startedAt: Date.now() });
     });
     await expect(stub.prepareV1WorkspaceSandbox({ spec: prepareSpec })).resolves.toMatchObject({
       error: { code: 'disk_recovery_pending', retryable: true },
@@ -8552,10 +8551,11 @@ describe('retained workspace release', () => {
   it('refuses a route create with the retryable pending-disk reason', async () => {
     const { stub, provider } = await adoptedRetained(3_600_000);
     await prepareAndStop(stub, provider);
-    await runInDurableObject(stub, async (_instance, state) => {
-      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+    await runInDurableObject(stub, instance => {
+      const teardown = instance['owners'].teardown;
+      const record = teardown.release();
       if (!record) throw new Error('expected a scheduled release');
-      state.storage.kv.put(RELEASE_KEY, { ...record, startedAt: Date.now() });
+      teardown.putRelease({ ...record, startedAt: Date.now() });
     });
     const { spec, credentials } = buildControlPlaneSessionRegistration(
       {
@@ -8693,8 +8693,8 @@ describe('retained workspace release', () => {
     const { stub, provider } = await adoptedRetained(3_600_000);
     await prepareAndStop(stub, provider);
     const clearRelease = () =>
-      runInDurableObject(stub, async (_instance, state) => {
-        state.storage.kv.delete(RELEASE_KEY);
+      runInDurableObject(stub, instance => {
+        instance['owners'].teardown.forgetRelease();
       });
     const addRoute = () =>
       runInDurableObject(stub, instance => {

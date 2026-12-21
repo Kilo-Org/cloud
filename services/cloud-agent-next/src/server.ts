@@ -14,7 +14,6 @@ import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
-import { localCredentialIssuer } from './uts-local-credentials.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
@@ -84,8 +83,10 @@ import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
 import { registerWorkspaceArtifactRoutes } from './sandbox-control/workspace-artifact-routes.js';
 import { registerEnvironmentBuildRoutes } from './environment-build/routes.js';
 import {
+  resolveRuntimeHandleIssuer,
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
+  runtimeHandleVerificationMethod,
   type RuntimeProxyHandleClaims,
   verifyRuntimeCredentialProxyHandle,
   isUtsRuntimeHandle,
@@ -137,16 +138,16 @@ import {
   type WidgetApproval,
 } from './widget-approval-key.js';
 import { z } from 'zod';
-import { containersBillingIdentity } from './container-usage-context.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationProvider,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
-  isReviewByocAllocationAvailable,
-} from './sandbox-selection.js';
+import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
 const app = new Hono<HonoContext>();
@@ -751,9 +752,11 @@ async function verifyRuntimeProxyIngress(
   handle: string,
   facadeBase: string | null
 ) {
+  const issuer = resolveRuntimeHandleIssuer(c.env.RUNTIME_HANDLE_ISSUER);
+  const method = runtimeHandleVerificationMethod(issuer, handle);
+  if (method === null) return c.text('Unauthorized', 401);
   if (
-    localCredentialIssuer(c.env.RUNTIME_HANDLE_ISSUER) === 'uts' &&
-    isUtsRuntimeHandle(handle) &&
+    method === 'uts' &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {
     return c.text('Unauthorized', 401);
@@ -934,7 +937,7 @@ async function forwardRuntimeCredentialProxy(
       method: c.req.method,
       pathname: path,
       search,
-      memberRootKiloSessionIds: scopeView.memberRootKiloSessionIds,
+      memberRootKiloSessionIds: scopeView.memberRoots.map(root => root.kiloSessionId),
       organizationId: credential.organizationId,
       contentType: c.req.header('content-type'),
       bodyText,

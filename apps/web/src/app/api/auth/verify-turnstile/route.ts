@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
-import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+import * as turnstile from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import * as z from 'zod';
 
@@ -82,19 +82,19 @@ export async function POST(request: NextRequest) {
     guid: randomUUID(), // Unique identifier to prevent reuse, will be used as user id
     ip: clientIP,
     iat: issuedAt,
-    exp: issuedAt + TURNSTILE_VERIFICATION_TTL_SECONDS,
+    exp: issuedAt + turnstile.TURNSTILE_VERIFICATION_TTL_SECONDS,
   };
 
   const verificationJWT = await signPurposeJwt('turnstile-jwt', jwtPayload);
 
   const res = NextResponse.json({ success: true });
   const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
-  res.cookies.set('turnstile_jwt', verificationJWT, {
+  res.cookies.set(turnstile.TURNSTILE_VERIFICATION_COOKIE_NAME, verificationJWT, {
     httpOnly: true,
     sameSite: useSecureCookies ? 'none' : 'lax',
     secure: useSecureCookies,
     path: '/',
-    maxAge: TURNSTILE_VERIFICATION_TTL_SECONDS,
+    maxAge: turnstile.TURNSTILE_VERIFICATION_TTL_SECONDS,
   });
   return res;
 }

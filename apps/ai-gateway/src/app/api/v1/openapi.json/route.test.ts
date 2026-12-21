@@ -284,11 +284,7 @@ describe('AI Gateway OpenAPI specification routes', () => {
   });
 
   test('matches auth, schema, and parameter contracts of the handlers', () => {
-    for (const path of [
-      '/api/v1/fim/completions',
-      '/api/v1/audio/transcriptions',
-      '/api/v1/systemone',
-    ]) {
+    for (const path of ['/api/v1/audio/transcriptions', '/api/v1/systemone']) {
       expect(operation(path, 'post').security).toEqual([{ bearerAuth: [] }]);
     }
 
@@ -316,6 +312,20 @@ describe('AI Gateway OpenAPI specification routes', () => {
     );
     const systemOneError = schemas().SystemOneError;
     expect(systemOneError.required).toEqual(['message', 'error_type']);
+
+    const modelValidationRequest = schemas().ModelValidationRequest;
+    const modelValidationRequestProperties = modelValidationRequest.properties as JsonObject;
+    const modelIdSchema = modelValidationRequestProperties.modelId as JsonObject;
+    expect(modelValidationRequest.required).toEqual(['modelId']);
+    expect(typeof modelIdSchema.pattern).toBe('string');
+    const modelIdPattern = new RegExp(modelIdSchema.pattern as string);
+    expect(modelIdPattern.test('   ')).toBe(false);
+    expect(modelIdPattern.test('')).toBe(false);
+    expect(modelIdPattern.test('vendor/model')).toBe(true);
+    expect(modelValidationRequest.additionalProperties).not.toBe(false);
+    const modelValidationResponse = JSON.stringify(schemas().ModelValidationResponse);
+    expect(modelValidationResponse).toContain('"const":true');
+    expect(modelValidationResponse).toContain('"const":"unavailable"');
 
     const autoRoutingRequest = schemas().AutoRoutingPreviewRequest.properties as JsonObject;
     expect((autoRoutingRequest.profile as JsonObject).enum).toEqual(['efficient', 'frontier']);
@@ -346,12 +356,6 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(embeddingModel.properties).toHaveProperty('dimension');
     expect(embeddingModel.properties).toHaveProperty('note');
     expect(embeddingModel.properties).toHaveProperty('dimensionMode');
-
-    const fimRequest = schemas().FimCompletionRequest;
-    expect(fimRequest.required).toEqual(expect.arrayContaining(['model', 'prompt', 'max_tokens']));
-    expect(fimRequest.properties).not.toHaveProperty('temperature');
-    expect(fimRequest.properties).toHaveProperty('min_tokens');
-    expect(fimRequest.properties).toHaveProperty('stop');
 
     for (const method of ['get', 'head']) {
       const parameters = operation('/api/v1/models', method).parameters as JsonObject[];
@@ -399,7 +403,6 @@ describe('AI Gateway OpenAPI specification routes', () => {
       'api/v1/messages',
       'api/v1/embeddings',
       'api/v1/audio/transcriptions',
-      'api/v1/fim/completions',
       'api/v1/systemone',
       'api/v1/profile',
     ]) {

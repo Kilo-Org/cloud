@@ -79,4 +79,24 @@ describe('manager auth contracts', () => {
     );
     expect(ManagerJwksSchema.safeParse({ keys: [PUBLIC_JWK] }).success).toBe(false);
   });
+
+  it('rejects ES256 P-256 JWKs with malformed coordinates', () => {
+    const jwk = toManagerJwk(PUBLIC_JWK, 'thumbprint');
+    const malformedCoordinates = [
+      PUBLIC_JWK.x.slice(0, 42),
+      `${PUBLIC_JWK.x}A`,
+      `${PUBLIC_JWK.x.slice(0, 42)}=`,
+      `${PUBLIC_JWK.x.slice(0, 42)}+`,
+      `${PUBLIC_JWK.x.slice(0, 42)}/`,
+      `${PUBLIC_JWK.x.slice(0, 42)} `,
+    ];
+
+    for (const coordinate of malformedCoordinates) {
+      for (const field of ['x', 'y'] as const) {
+        const malformedJwk = { ...jwk, [field]: coordinate };
+        expect(ManagerJwkSchema.safeParse(malformedJwk).success).toBe(false);
+        expect(ManagerJwksSchema.safeParse({ keys: [malformedJwk] }).success).toBe(false);
+      }
+    }
+  });
 });

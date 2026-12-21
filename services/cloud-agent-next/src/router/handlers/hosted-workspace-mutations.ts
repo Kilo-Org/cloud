@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import * as conflicts from '../../session/session-conflict.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -331,7 +332,7 @@ const KNOWN_HOSTED_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]
   ['session_deletion_incomplete', 'session_deletion_incomplete'],
   ['session_deletion_in_progress', 'session_deletion_in_progress'],
   ['session_deletion_failed', 'session_deletion_failed'],
-  ['operation_key_reuse_mismatch', 'operation_key_reuse_mismatch'],
+  [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE],
 ];
 
 /** Bounded, sanitized cause fields. Never forwards a raw error message. */
@@ -601,7 +602,7 @@ async function resumeMissingSessionDeletion(input: {
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {
     userId: input.userId,
@@ -663,46 +664,57 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
-  const due = db
-    .select({ id: ledger.id })
-    .from(ledger)
-    .innerJoin(
-      retired,
-      and(
-        eq(retired.kilo_user_id, ledger.kilo_user_id),
-        sql`${retired.session_id} = ${ledger.canonical_result}->>'kiloSessionId'`,
-        eq(retired.erase_root_session_id, retired.session_id)
+  // Claim the bounded batch in one transaction: lock the due rows, then update
+  // exactly the ids this transaction selected. A nested LIMIT subquery in the
+  // UPDATE could be evaluated more than once, claiming more than eight rows.
+  const claimed = await db.transaction(async tx => {
+    const due = await tx
+      .select({ id: ledger.id })
+      .from(ledger)
+      .innerJoin(
+        retired,
+        and(
+          eq(retired.kilo_user_id, ledger.kilo_user_id),
+          sql`${retired.session_id} = ${ledger.canonical_result}->>'kiloSessionId'`,
+          eq(retired.erase_root_session_id, retired.session_id)
+        )
       )
-    )
-    .where(
-      and(
-        eq(ledger.domain, 'session'),
-        isNull(ledger.organization_id),
-        inArray(ledger.status, ['admitted', 'reconcile_pending']),
-        sql`${ledger.canonical_result} ? 'generation'`,
-        sql`${ledger.lease_expires_at} < now()`,
-        or(
-          eq(ledger.intent, 'delete_managed_personal_session'),
-          and(
-            eq(ledger.intent, 'delete_workspace_session'),
-            sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
-          WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
-            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+      .where(
+        and(
+          eq(ledger.domain, 'session'),
+          isNull(ledger.organization_id),
+          inArray(ledger.status, ['admitted', 'reconcile_pending']),
+          sql`${ledger.canonical_result} ? 'generation'`,
+          sql`${ledger.lease_expires_at} < now()`,
+          or(
+            eq(ledger.intent, 'delete_managed_personal_session'),
+            and(
+              eq(ledger.intent, 'delete_workspace_session'),
+              sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+            WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
+              AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+            )
           )
         )
       )
-    )
-    .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
-    .limit(8)
-    .for('update', { of: ledger, skipLocked: true });
-  const claimed = await db
-    .update(ledger)
-    .set({
-      status: 'reconcile_pending',
-      lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
-    })
-    .where(inArray(ledger.id, due))
-    .returning();
+      .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
+      .limit(8)
+      .for('update', { of: ledger, skipLocked: true });
+    if (due.length === 0) return [];
+    return tx
+      .update(ledger)
+      .set({
+        status: 'reconcile_pending',
+        lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
+      })
+      .where(
+        inArray(
+          ledger.id,
+          due.map(row => row.id)
+        )
+      )
+      .returning();
+  });
 
   const outcomes = await Promise.allSettled(
     claimed.map(async row => {
@@ -956,7 +968,7 @@ async function deleteHostedWorkspaceSession(
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.operationConflict();
   }
   assertSessionOperationIdentity(admission.row, {
     userId,

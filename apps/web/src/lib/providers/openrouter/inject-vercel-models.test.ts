@@ -1223,6 +1223,59 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
 describe('injectVercelModels inference regions', () => {
   const policy = { training: false, retainsPrompts: false, canPublish: false };
 
+  test('prefers Vercel headquarters by mapped provider without using regions as datacenters', async () => {
+    const data: ProviderModelData = [
+      {
+        provider: {
+          ...provider('google-vertex', 'Vertex', policy),
+          headquarters: 'SG',
+          datacenters: ['SG'],
+        },
+        models: [nvidiaModel()],
+      },
+      {
+        provider: { ...provider('nvidia', 'NVIDIA', policy), headquarters: 'CA' },
+        models: [nvidiaModel()],
+      },
+    ];
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: 'Model',
+          endpoints: [
+            {
+              provider_name: 'vertex',
+              inference_regions: [{ geo_region: 'us' }],
+            },
+            {
+              provider_name: 'vertexAnthropic',
+              headquarters_country: 'US',
+              inference_regions: [{ geo_region: 'eu' }],
+            },
+            {
+              provider_name: 'baseten',
+              headquarters_country: 'CN',
+              inference_regions: [{ geo_region: 'eu' }, { geo_region: 'jp' }],
+            },
+          ],
+        },
+      },
+      data
+    );
+
+    expect(data.map(({ provider }) => provider)).toMatchObject([
+      {
+        slug: 'google-vertex',
+        headquarters: 'US',
+        datacenters: ['SG'],
+      },
+      { slug: 'nvidia', headquarters: 'CA' },
+      { slug: 'baseten', headquarters: 'CN' },
+    ]);
+    expect(data[2].provider.datacenters).toBeUndefined();
+  });
+
   function regions(...geoRegions: string[]): Endpoint['inference_regions'] {
     return geoRegions.map(geo_region => ({ geo_region }));
   }

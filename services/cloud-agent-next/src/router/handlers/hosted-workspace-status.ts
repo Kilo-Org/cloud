@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { billingActorSchema, billingSubjectSchema } from '@kilocode/container-usage';
 import { cloud_billing_sku, container_usage_interval } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { desc, eq } from 'drizzle-orm';
@@ -22,9 +23,6 @@ import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
 import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
-
-const workspacePayerSchema = z.object({ type: z.enum(['user', 'org']), id: z.string() }).strict();
-const workspaceActorSchema = z.object({ type: z.enum(['user', 'bot']), id: z.string() }).strict();
 
 export const getHostedWorkspaceStatusInput = z
   .object({
@@ -67,9 +65,9 @@ export const getHostedWorkspaceStatusOutput = z
       .strict(),
     billing: z
       .object({
-        payer: workspacePayerSchema.nullable(),
-        actor: workspaceActorSchema.nullable(),
-        onBehalfOf: workspacePayerSchema.nullable(),
+        payer: billingSubjectSchema.nullable(),
+        actor: billingActorSchema.nullable(),
+        onBehalfOf: billingSubjectSchema.nullable(),
         sku: z.string().min(1).max(128).nullable(),
         blocked: z.boolean().nullable(),
         enforcementRequested: z.boolean(),

@@ -169,6 +169,18 @@ describe('WorkflowGrantMigrateGitForgeRequestSchema', () => {
     ).toBe(false);
   });
 
+  it('canonicalizes an uppercase organization UUID and preserves null and omission', () => {
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: ORG.toUpperCase() }).org
+    ).toBe(ORG);
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: null }).org
+    ).toBeNull();
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: undefined }).org
+    ).toBeUndefined();
+  });
+
   it('requires the backfill checkpoint key', () => {
     expect(
       WorkflowGrantMigrateGitForgeRequestSchema.safeParse({
@@ -219,6 +231,30 @@ describe('WorkflowGrantMigrateGitForgeRevokeRequestSchema', () => {
         org: ORG,
       }).success
     ).toBe(false);
+  });
+
+  it('canonicalizes uppercase organization and grant UUIDs', () => {
+    const grant = WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+      grant_id: GRANT.toUpperCase(),
+      user_id: 'app-user-42',
+    });
+    expect('grant_id' in grant && grant.grant_id).toBe(GRANT);
+
+    const derived = WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+      idempotency_key: 'backfill:connection-1',
+      user_id: 'app-user-42',
+      scopes: [GITLAB],
+      org: ORG.toUpperCase(),
+    });
+    expect('org' in derived && derived.org).toBe(ORG);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: [GITLAB],
+        org: null,
+      })
+    ).toMatchObject({ org: null });
   });
 
   it('derives the grant id from the same connection fields the mint used', () => {
@@ -283,6 +319,15 @@ describe('deriveMigratedGitForgeGrantId', () => {
       await deriveMigratedGitForgeGrantId({ ...input, idempotencyKey: 'backfill:connection-2' }),
     ]);
     expect(derived.size).toBe(6);
+  });
+
+  it('derives the same grant id for uppercase and mixed-case organization UUIDs', async () => {
+    const canonical = await deriveMigratedGitForgeGrantId(input);
+    expect(await deriveMigratedGitForgeGrantId({ ...input, org: ORG.toUpperCase() })).toBe(
+      canonical
+    );
+    const mixed = ORG.slice(0, 8).toUpperCase() + ORG.slice(8);
+    expect(await deriveMigratedGitForgeGrantId({ ...input, org: mixed })).toBe(canonical);
   });
 
   it('ignores the order of the scope set', async () => {

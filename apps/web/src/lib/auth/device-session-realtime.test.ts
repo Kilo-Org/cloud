@@ -29,6 +29,7 @@ import {
 import type { DeviceSessionRealtimeCloseRow } from '@kilocode/db/schema';
 import { runAfterResponse } from '@/lib/after-response';
 import {
+  claimAndDispatchDeviceSessionRealtimeCloses,
   closeBlockedAccounts,
   closeDeviceSessionRealtimeConnections,
   dispatchClaimedDeviceSessionRealtimeClose,
@@ -405,4 +406,34 @@ it('isolates one row mark failure from the rest of a claimed batch', async () =>
   await expect(
     dispatchClaimedDeviceSessionRealtimeCloses([first, second], Date.now() + 10_000)
   ).resolves.toEqual({ delivered: 1, retried: 0, failed: 1 });
+});
+
+it('claims due rows in bounded 25-row sub-batches and aggregates dispatch counts', async () => {
+  const batch = (size: number, prefix: string) =>
+    Array.from({ length: size }, (_, index) => claimedRow({ id: `${prefix}-${index}` }));
+  mockClaimDue
+    .mockResolvedValueOnce(batch(25, 'a'))
+    .mockResolvedValueOnce(batch(25, 'b'))
+    .mockResolvedValueOnce(batch(10, 'c'));
+
+  await expect(
+    claimAndDispatchDeviceSessionRealtimeCloses(60, Date.now() + 10_000)
+  ).resolves.toEqual({ claimed: 60, delivered: 60, retried: 0, failed: 0 });
+  expect(mockClaimDue).toHaveBeenNthCalledWith(1, expect.anything(), 25);
+  expect(mockClaimDue).toHaveBeenNthCalledWith(2, expect.anything(), 25);
+  expect(mockClaimDue).toHaveBeenNthCalledWith(3, expect.anything(), 10);
+  expect(mockClaimDue).toHaveBeenCalledTimes(3);
+});
+
+it('does not claim any row once the drain deadline has passed', async () => {
+  mockClaimDue.mockResolvedValue([claimedRow()]);
+
+  await expect(claimAndDispatchDeviceSessionRealtimeCloses(100, Date.now() - 1)).resolves.toEqual({
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  });
+  expect(mockClaimDue).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

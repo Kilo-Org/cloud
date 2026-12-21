@@ -6,7 +6,12 @@ import type {
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
 import { type WrapperBootstrapError, workspaceBootstrapError } from './bootstrap-error.js';
-import { gitFailureDetail, gitOperationError, type GitRouteClass } from './git-errors.js';
+import {
+  gitFailureDetail,
+  gitOperationError,
+  isMissingRemoteRef,
+  type GitRouteClass,
+} from './git-errors.js';
 
 const LONG_GIT_COMMAND_INACTIVITY_TIMEOUT_MS = 120_000;
 const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
@@ -26,8 +31,6 @@ const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
 const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
-const MISSING_REMOTE_REF_PATTERN =
-  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
@@ -69,6 +72,12 @@ export type GitReviewRefOptions = {
    * pull ref fetch reports a missing remote ref and the commit is already local.
    */
   expectedHeadSha?: string;
+  /**
+   * True when the clone may have skipped non-default branch heads, so a missing
+   * synthetic pull ref with an expected SHA fetches branch heads bloblessly
+   * before failing with git_branch_missing.
+   */
+  singleBranchClone?: boolean;
 };
 
 function checkoutPhaseOf(label: string): ControlPlaneCheckoutPhase | undefined {
@@ -261,10 +270,6 @@ function monotonicMs(): number {
   return performance.now();
 }
 
-function isMissingRemoteRef(result: ExecResult): boolean {
-  return MISSING_REMOTE_REF_PATTERN.test(result.stderr);
-}
-
 function missingReviewRefError(
   fetchResult: ExecResult,
   redact: (text: string) => string
@@ -334,9 +339,34 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     const expectedHeadSha = options.expectedHeadSha;
     const fallbackApplies =
       GITHUB_PULL_REF_PATTERN.test(options.branchName) && expectedHeadSha !== undefined;
-    const fallbackCommit = fallbackApplies
+    let fallbackCommit = fallbackApplies
       ? await verifiedLocalReviewCommit(options, expectedHeadSha)
       : undefined;
+    if (
+      fallbackCommit === undefined &&
+      fallbackApplies &&
+      options.singleBranchClone === true &&
+      FULL_COMMIT_SHA_PATTERN.test(expectedHeadSha)
+    ) {
+      const fallbackFetch = await options.runGit(
+        [
+          'fetch',
+          '--no-tags',
+          '--filter=blob:none',
+          'origin',
+          '+refs/heads/*:refs/remotes/origin/*',
+        ],
+        longGitOptions(
+          options.workspacePath,
+          options.signal,
+          options.onProgress,
+          'Fetching branch heads for review fallback...'
+        )
+      );
+      if (fallbackFetch.exitCode === 0) {
+        fallbackCommit = await verifiedLocalReviewCommit(options, expectedHeadSha);
+      }
+    }
     if (fallbackCommit === undefined) {
       if (fallbackApplies) {
         options.onReviewCheckout?.({

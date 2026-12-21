@@ -116,6 +116,7 @@ describe('EventServiceClient', () => {
     expect(fetch).toHaveBeenCalledWith('http://localhost:8080/connect-ticket', {
       method: 'POST',
       headers: { authorization: 'Bearer header.payload.sig' },
+      redirect: 'error',
       signal: expect.any(AbortSignal) as unknown,
     });
     expect(lastMockWs.url).toBe('ws://localhost:8080/connect?ticket=ticket-1');
@@ -274,6 +275,7 @@ describe('EventServiceClient', () => {
       expect(fetch).toHaveBeenLastCalledWith('http://localhost:8080/connect-ticket', {
         method: 'POST',
         headers: { authorization: 'Bearer fresh.token.sig' },
+        redirect: 'error',
         signal: expect.any(AbortSignal) as unknown,
       });
       expect(allMockWs[1]?.url).toBe('ws://localhost:8080/connect?ticket=ticket-2');

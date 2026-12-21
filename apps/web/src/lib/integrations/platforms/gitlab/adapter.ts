@@ -1,4 +1,11 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE,
+  buildGitLabProjectAccessTokenDisabledMessage,
+  buildGitLabProjectAccessTokenGroupPlanMessage,
+  buildGitLabProjectAccessTokenMaintainerRoleMessage,
+  isGitLabProjectAccessTokenPermissionRefusal,
+} from '@kilocode/app-shared/code-review';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { PlatformRepository } from '@/lib/integrations/core/types';
@@ -2783,21 +2790,6 @@ async function readGitLabErrorResponseMessage(response: Response): Promise<strin
 }
 
 /**
- * GitLab refuses project access token creation with HTTP 400 and this message.
- * It covers every refusal the ability check makes: a role below Maintainer, a
- * group plan without project access tokens, and a top-level group that disables
- * token creation. The status alone cannot tell these from a validation failure.
- */
-const GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE =
-  'User does not have permission to create project access token';
-
-function isProjectAccessTokenPermissionRefusal(message: string): boolean {
-  return message
-    .toLowerCase()
-    .includes(GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE.toLowerCase());
-}
-
-/**
  * Creates a Project Access Token for a GitLab project
  *
  * Project Access Tokens allow bot-like access to a project without using a user's credentials.
@@ -2859,7 +2851,7 @@ export async function createProjectAccessToken(
     const gitlabMessage =
       response.status === 400 ? await readGitLabErrorResponseMessage(response) : null;
     const permissionRefusal =
-      gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage);
+      gitlabMessage !== null && isGitLabProjectAccessTokenPermissionRefusal(gitlabMessage);
 
     logExceptInTest('[createProjectAccessToken] Failed:', {
       status: response.status,
@@ -2887,7 +2879,7 @@ export async function createProjectAccessToken(
       throw new GitLabProjectAccessTokenPermissionError(
         projectId,
         response.status,
-        `Insufficient permissions to create Project Access Token for project ${projectId}. Requires Maintainer role or higher.`
+        buildGitLabProjectAccessTokenMaintainerRoleMessage(projectId)
       );
     }
 
@@ -2896,7 +2888,7 @@ export async function createProjectAccessToken(
       throw new GitLabProjectAccessTokenRequestError(
         projectId,
         404,
-        `Project ${projectId} not found or Project Access Tokens are disabled for this project.`
+        buildGitLabProjectAccessTokenDisabledMessage(projectId)
       );
     }
 
@@ -2904,7 +2896,7 @@ export async function createProjectAccessToken(
       throw new GitLabProjectAccessTokenPermissionError(
         projectId,
         response.status,
-        `Insufficient permissions to create Project Access Token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
+        buildGitLabProjectAccessTokenGroupPlanMessage(projectId)
       );
     }
 

@@ -1,4 +1,4 @@
-import { mintBrokerCallerProof } from '@kilocode/sts-contracts';
+import { mintBrokerCallerProof, mintBrokerCallerProofV2 } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyBrokerCaller } from '../../src/broker-auth';
 
@@ -27,6 +27,21 @@ afterEach(() => {
 });
 
 describe('verifyBrokerCaller', () => {
+  it('verifies v2 with the preimported previous key', async () => {
+    const env = keysEnv({ o11y: [O11Y_KEY, O11Y_PREVIOUS_KEY] });
+    const proof = await mintBrokerCallerProofV2(
+      O11Y_PREVIOUS_KEY,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(verifyBrokerCaller(env, PROD, 'getBundle', 'o11y', proof, NOW)).resolves.toEqual({
+      mode: 'verified',
+      keySlot: 'previous',
+    });
+  });
+
   it.each([PROD, LOCAL, { ...LOCAL, issuer: 'https://sts.sts-test.invalid' }])(
     'refuses a missing key map in every environment ($environment, $issuer)',
     async config => {

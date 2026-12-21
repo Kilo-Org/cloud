@@ -1,9 +1,11 @@
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+
 /** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
 const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
   'DIFFERENT-OAUTH': false,
-  'ACCOUNT-ALREADY-LINKED': false,
-  'PROVIDER-ALREADY-LINKED': false,
-  'LINKING-FAILED': true,
+  [PENDING_LINK_FAILURES.accountAlreadyLinked]: false,
+  [PENDING_LINK_FAILURES.providerAlreadyLinked]: false,
+  [PENDING_LINK_FAILURES.linkingFailed]: true,
   'USER-NOT-FOUND': false,
   'UNKNOWN-ERROR': true,
   TURNSTILE_REQUIRED: false,

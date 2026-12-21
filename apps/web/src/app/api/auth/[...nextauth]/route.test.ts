@@ -565,6 +565,29 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
+  test.each(['on', 'off'])('rejects unsafe errors before dispatch with UTS %s', async mode => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: mode,
+    });
+    try {
+      for (const cookie of ['', 'kilo-web-authority-fixture=value']) {
+        const response = await GET(
+          new NextRequest('https://app.kilo.ai/api/auth/error?error=bad%0d%0avalue', {
+            headers: { cookie },
+          }),
+          context(['error'])
+        );
+        expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+        expect(mockWithLegacyBrowserAttempt).not.toHaveBeenCalled();
+        expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+        expect(response.status).toBe(400);
+      }
+    } finally {
+      replaced.restore();
+    }
+  });
+
   test('a scoped browser reaches the NextAuth error page', async () => {
     const response = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/error?error=Configuration', {

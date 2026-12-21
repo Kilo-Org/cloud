@@ -21,11 +21,12 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/image-tags.env"
 layer=${1:?layer}
 source_ami=${2:?source AMI}
 : "${KILO_BAKE_SUBNET_ID:?}"
 : "${KILO_BAKE_SECURITY_GROUP_ID:?Set KILO_BAKE_SECURITY_GROUP_ID to a security group with no inbound rules}"
-if [ "$layer" = release ]; then
+if [ "$layer" = "$KILO_IMAGE_TAG_LAYER_RELEASE" ]; then
 	: "${KILO_BAKE_INSTANCE_PROFILE:?Set KILO_BAKE_INSTANCE_PROFILE to an instance profile that can read the release bundle}"
 fi
 region=${AWS_REGION:?}
@@ -59,14 +60,14 @@ esac
 	printf '#!/bin/sh\nset -eu\nexec >/dev/console 2>&1\n'
 	printf 'trap '\''echo KILO-BAKE-FAILED'\'' EXIT\n'
 	case "$layer" in
-	base)
+	"$KILO_IMAGE_TAG_LAYER_BASE")
 		sha=$(shasum -a 256 "$here/toolset.sh" | cut -d' ' -f1)
 		# Keep the toolset cleanup trap inside the subshell.
 		printf '(\n'
 		sed '1d' "$here/toolset.sh"
 		printf ')\n'
 		;;
-	release)
+	"$KILO_IMAGE_TAG_LAYER_RELEASE")
 		bundle=${3:?bundle}
 		: "${KILO_BAKE_BUCKET:?}"
 		sha=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
@@ -159,8 +160,8 @@ if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; t
 	exit 1
 fi
 
-tag='Key=kilo:purpose,Value=image-bake'
-run="Key=kilo:bake-run,Value=$run_tag"
+tag="Key=$KILO_IMAGE_TAG_PURPOSE,Value=$KILO_IMAGE_TAG_PURPOSE_VALUE"
+run="Key=$KILO_IMAGE_TAG_BAKE_RUN,Value=$run_tag"
 set -- --image-id "$source_ami" --instance-type m7i.large \
 	--client-token "kilo-bake-$run_tag-$layer" \
 	--network-interfaces "DeviceIndex=0,SubnetId=$KILO_BAKE_SUBNET_ID,Groups=$KILO_BAKE_SECURITY_GROUP_ID,AssociatePublicIpAddress=true" \
@@ -170,7 +171,7 @@ set -- --image-id "$source_ami" --instance-type m7i.large \
 	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer},{$tag},{$run}]" \
 	"ResourceType=volume,Tags=[{$tag},{$run}]" \
 	--query 'Instances[0].InstanceId'
-if [ "$layer" = release ]; then
+if [ "$layer" = "$KILO_IMAGE_TAG_LAYER_RELEASE" ]; then
 	set -- "$@" --iam-instance-profile "Name=$KILO_BAKE_INSTANCE_PROFILE"
 fi
 builder=$(aws ec2 run-instances "$@")
@@ -226,15 +227,15 @@ while :; do
 	sleep 15
 done
 
-image_tags="{Key=kilo:image-layer,Value=$layer},{$tag}"
+image_tags="{Key=$KILO_IMAGE_TAG_LAYER,Value=$layer},{$tag}"
 case "$layer" in
-base) image_tags="$image_tags,{Key=kilo:toolset-sha256,Value=$sha}" ;;
-release) image_tags="$image_tags,{$run},{Key=kilo:bundle-sha256,Value=$sha}" ;;
+"$KILO_IMAGE_TAG_LAYER_BASE") image_tags="$image_tags,{Key=$KILO_IMAGE_TAG_TOOLSET_SHA256,Value=$sha}" ;;
+"$KILO_IMAGE_TAG_LAYER_RELEASE") image_tags="$image_tags,{$run},{Key=$KILO_IMAGE_TAG_BUNDLE_SHA256,Value=$sha}" ;;
 esac
 image=$(aws ec2 create-image --instance-id "$builder" \
 	--name "kilo-sandbox-$layer-$(date -u +%Y%m%dT%H%M%SZ)" \
 	--tag-specifications "ResourceType=image,Tags=[$image_tags]" \
-	"ResourceType=snapshot,Tags=[{Key=kilo:image-layer,Value=$layer},{$tag}]" \
+	"ResourceType=snapshot,Tags=[{Key=$KILO_IMAGE_TAG_LAYER,Value=$layer},{$tag}]" \
 	--query ImageId)
 # The first snapshot of a new volume can outlast the 10-minute `aws ec2 wait image-available`.
 failures=0

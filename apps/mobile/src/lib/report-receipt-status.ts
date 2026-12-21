@@ -1,3 +1,10 @@
+import {
+  MODERATION_APPEAL_STATUS,
+  MODERATION_TRIAGE_STATUS,
+  type ModerationAppealStatus,
+  type ModerationTriageStatus,
+} from '@kilocode/app-shared/moderation';
+
 import { i18n } from '@/i18n';
 
 /**
@@ -7,18 +14,18 @@ import { i18n } from '@/i18n';
  * status reads the same on both.
  */
 export const TRIAGE_KEYS = {
-  received: 'profile.reportReceipt.triageReceived',
-  open: 'profile.reportReceipt.triageOpen',
-  actioned: 'profile.reportReceipt.triageActioned',
-  rejected: 'profile.reportReceipt.triageRejected',
-} as const;
+  [MODERATION_TRIAGE_STATUS.received]: 'profile.reportReceipt.triageReceived',
+  [MODERATION_TRIAGE_STATUS.open]: 'profile.reportReceipt.triageOpen',
+  [MODERATION_TRIAGE_STATUS.actioned]: 'profile.reportReceipt.triageActioned',
+  [MODERATION_TRIAGE_STATUS.rejected]: 'profile.reportReceipt.triageRejected',
+} satisfies Record<ModerationTriageStatus, string>;
 
 export const APPEAL_KEYS = {
-  none: 'profile.reportReceipt.appealNone',
-  submitted: 'profile.reportReceipt.appealSubmitted',
-  accepted: 'profile.reportReceipt.appealAccepted',
-  rejected: 'profile.reportReceipt.appealRejected',
-} as const;
+  [MODERATION_APPEAL_STATUS.none]: 'profile.reportReceipt.appealNone',
+  [MODERATION_APPEAL_STATUS.submitted]: 'profile.reportReceipt.appealSubmitted',
+  [MODERATION_APPEAL_STATUS.accepted]: 'profile.reportReceipt.appealAccepted',
+  [MODERATION_APPEAL_STATUS.rejected]: 'profile.reportReceipt.appealRejected',
+} satisfies Record<ModerationAppealStatus, string>;
 
 /** What the report was filed against, as the server names it. */
 export const TARGET_KEYS = {

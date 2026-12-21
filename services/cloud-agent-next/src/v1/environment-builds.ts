@@ -2,6 +2,7 @@ import { getPgDb } from '../db/pg.js';
 import { loadEnvironmentBuildInput } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentBuildRequestResult } from '../shared/environment-build-status.js';
 import {
+  environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
@@ -85,7 +86,11 @@ export const environmentBuildHandlers = {
       // An accepted request whose build was pruned answers 404; fresh admission must not run.
       if (recovered.kind === 'pruned') throw notFound('No such build');
       if (recovered.kind === 'accepted') {
-        const body = { status: 'accepted' as const, buildId: recovered.buildId, created: false };
+        const body = environmentBuildAcceptedSchema.parse({
+          status: 'accepted',
+          buildId: recovered.buildId,
+          created: false,
+        });
         await claim.complete({ status: 202, body, resourceId: recovered.buildId });
         // History pruning during the claim write must not advertise a dead build id.
         const existing = await builds.build({ environmentId, buildId: recovered.buildId });

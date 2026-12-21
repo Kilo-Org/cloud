@@ -483,6 +483,57 @@ describe('versioned native conversation sources', () => {
     expect(reader.read(raw)).toEqual([]);
   });
 
+  it('ignores late deltas after a completed projected snapshot', () => {
+    const sourceReader = createConversationSourceReader();
+    sourceReader.observeProjected([
+      {
+        info: {
+          id: assistant.id,
+          sessionID: session.id,
+          role: 'assistant',
+          time: { created: 2, completed: 3 },
+        } as MessageInfo,
+        parts: [
+          {
+            id: `${assistant.id}_000000`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'text',
+            text: 'done',
+          },
+          {
+            id: `${assistant.id}_000001`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'reasoning',
+            text: 'thinking',
+            time: { start: 2 },
+          },
+        ],
+      },
+    ]);
+    const emit = (type: string, ordinal: number, data: object = {}) =>
+      sourceReader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal, ...data },
+          },
+        })
+      ).events;
+    expect(emit('session.text.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.ended', 0, { text: 'thinking' })).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: `${assistant.id}_000001` }),
+      }),
+    ]);
+  });
+
   it.each([false, true])(
     'preserves reasoning duration after a live start or a projected page (%p)',
     projected => {

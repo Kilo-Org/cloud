@@ -420,7 +420,6 @@
       "testIncomplete": "አቅራቢው ሙከራው ከመጠናቀቁ በፊት አቆመው። እንደገና ይሞክሩ።",
       "testUnsupportedProvider": "ይህ አቅራቢ ከእንግዲህ አይደገፍም። ቁልፉን ይወግዱ።",
       "testUnreadableKey": "የተቀመጠው ቁልፍ ሊነበብ አልቻለም። በኋላ እንደገና ይሞክሩ።",
-      "testDeprecatedProvider": "ይህ አቅራቢ ጊዜው ያለፈበት ነው፣ ስለዚህ ቁልፉ ሊሞከር አይችልም።",
       "keyManagedByCodingPlan": "የዚህ አቅራቢ ቁልፍ በኮዲንግ ዕቅድ የሚተዳደር ሲሆን ቁልፉ ለንባብ ብቻ ነው። የራስዎን ቁልፍ ለመጨመር የኮዲንግ ዕቅዱን ይሰርዙ።",
       "providerUnavailable": "ይህ አቅራቢ ገና አይገኝም፣ ስለዚህ ለእሱ ቁልፍ መጨመር አይቻልም።",
       "testFailed": "የቁልፍ ሙከራው አልተሳካም። እንደገና ይሞክሩ።",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "ሙሉውን የቁልፍ ብሎክ ከBEGIN መስመር እስከ END መስመር ይለጥፉ።",
       "privateKeyEncrypted": "ይህ የቁልፍ ብሎክ በፓስፍሬዝ የተጠበቀ ነው። ፓስፍሬዝ የሌለው የአገልግሎት መለያ ቁልፍ ይለጥፉ።",
       "names": {
-        "codestral": "የቆየ Codestral-ብቻ",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (በChatGPT ይግቡ)",
         "xiaomi": "Xiaomi (በአጠቃቀም መጠን ይክፈሉ)",
@@ -5244,5 +5242,24 @@
       "notifications": "ማንቂያዎች|ማሳወቂያዎች",
       "privacy": "ትንታኔ|ክትትል"
     }
+  },
+  "codingPlans": {
+    "title": "የኮድ እቅዶች",
+    "profileSubtitle": "የእርስዎን የኮድ እቅድ ምዝገባዎች ይመልከቱ",
+    "intro": "በኪሎ ክሬዲቶች የሚከፈሉ የአቅራቢ እቅዶች።",
+    "emptyTitle": "ምንም የኮድ እቅዶች የሉም",
+    "emptyDescription": "የሚመዘገቡት የኮድ እቅዶች እዚህ ይታያሉ።",
+    "sectionLive": "ንቁ እቅዶች",
+    "sectionEnded": "ያለቁ እቅዶች",
+    "statusCanceled": "ተሰርዟል",
+    "priceMonthly": "{{amount}} በወር",
+    "priceForDays": "{{amount}} በየ{{days}} ቀናት",
+    "billingDateEndedAt": "ያበቃበት ቀን",
+    "billingDateGraceExpires": "የእፎይታ ጊዜ ያበቃል",
+    "billingDateAccessEnds": "መዳረሻ ያበቃል",
+    "billingDateRenewsAt": "የሚታደስበት ቀን",
+    "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
+    "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
   }
 }

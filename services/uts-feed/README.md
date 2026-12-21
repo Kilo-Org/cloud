@@ -89,9 +89,13 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
 
 - **Head** (a compact JWS, `typ: kilo-feed-head+jwt`, payload `{iat, list_hash}`): each isolate
   reads one of the two feed objects first, chosen once for the isolate, so both objects share
-  the reads. An object gets 1.4 seconds to answer, and the other object is also read after 0.3
-  seconds while the first is still silent. An object that failed, answered `unavailable`, or answered
-  a head over 20 seconds old is skipped for 30 seconds, unless both failed. A head's `iat` is the
+  the reads. For a healthy pair, the first object stays eligible through the combined 1.7-second
+  hedge window: it gets up to 1.7 seconds to answer, and the other object is also read after 0.3
+  seconds with its own 1.4-second cap. When the other object is already skipped, the first keeps a
+  1.4-second limit and the skipped fallback gets the remaining budget inside 2.0 seconds. Both
+  attempts are capped by the fill slot deadline less 0.5 seconds of response margin. An object
+  that failed, answered `unavailable`, or answered a head over 20 seconds old is skipped for 30
+  seconds, unless both failed. A head's `iat` is the
   start of its object's last good backfill. The head
   stays only in each isolate for 5 seconds, keyed by environment and cache segment, and its `iat`
   and hash are read from the head itself; a cached head past 20 seconds is not served. Both

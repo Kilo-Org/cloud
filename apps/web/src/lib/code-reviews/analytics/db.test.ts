@@ -133,7 +133,7 @@ describe('Code Reviewer analytics completion persistence', () => {
         completedAt: new Date(),
         capture: { status: 'captured', manifest: capturedManifest },
       })
-    ).resolves.toEqual({ outcome: 'applied' });
+    ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
 
     const [review] = await db
       .select()
@@ -175,6 +175,35 @@ describe('Code Reviewer analytics completion persistence', () => {
     ]);
   });
 
+  it('returns the committed usage fields from the completion update', async () => {
+    const { reviewId, attempt } = await createRunningReview(true);
+    const completedAt = new Date('2026-03-04T05:06:07.000Z');
+
+    const result = await finalizeCompletedCodeReviewWithAnalytics({
+      codeReviewId: reviewId,
+      sourceAttemptId: attempt.id,
+      sessionId: attempt.session_id ?? undefined,
+      cliSessionId: 'ses_committed_usage',
+      completedAt,
+      capture: { status: 'captured', manifest: capturedManifest },
+    });
+
+    const [committed] = await db
+      .select({
+        cli_session_id: cloud_agent_code_reviews.cli_session_id,
+        completed_at: cloud_agent_code_reviews.completed_at,
+        model: cloud_agent_code_reviews.model,
+        total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+        total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
+    expect(result.outcome).toBe('applied');
+    expect(result.committedUsage).toEqual(committed);
+    expect(result.committedUsage?.cli_session_id).toBe('ses_committed_usage');
+  });
+
   it('repairs non-captured coverage once and never downgrades captured data', async () => {
     const { reviewId, attempt } = await createRunningReview(true);
     const baseInput = {
@@ -186,7 +215,7 @@ describe('Code Reviewer analytics completion persistence', () => {
 
     await expect(
       finalizeCompletedCodeReviewWithAnalytics({ ...baseInput, capture: { status: 'missing' } })
-    ).resolves.toEqual({ outcome: 'applied' });
+    ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
     await expect(
       finalizeCompletedCodeReviewWithAnalytics({
         ...baseInput,
@@ -299,7 +328,7 @@ describe('Code Reviewer analytics completion persistence', () => {
           completedAt: new Date(),
           capture: { status: 'captured', manifest: capturedManifest },
         })
-      ).resolves.toEqual({ outcome: 'applied' });
+      ).resolves.toMatchObject({ outcome: 'applied', committedUsage: expect.any(Object) });
       expect(selectCalls).toBe(2);
     } finally {
       transactionSpy.mockRestore();

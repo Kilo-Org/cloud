@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import type { PoolClient } from 'pg';
+import { Client, type PoolClient } from 'pg';
 import {
   organization_sso_domains,
   organizations,
@@ -372,5 +372,38 @@ describe('linkWorkos', () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();
     expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('locks organizations without computing SSO domains in the lock select', async () => {
+    const target = await seedOrganization(`Link lock lookup ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_lock_lookup', externalId: null });
+    const queryTexts: string[] = [];
+    const originalQuery = Client.prototype.query;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ) {
+      const [first] = args;
+      if (typeof first === 'string') queryTexts.push(first);
+      else if (
+        first !== null &&
+        typeof first === 'object' &&
+        'text' in first &&
+        typeof first.text === 'string'
+      )
+        queryTexts.push(first.text);
+      return Reflect.apply(originalQuery, this, args) as ReturnType<typeof Client.prototype.query>;
+    });
+    try {
+      await linkWorkos(target.id, 'org_workos_lock_lookup');
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const lockSelects = queryTexts.filter(
+      query => query.includes('from "organizations"') && query.toLowerCase().includes('for update')
+    );
+    expect(lockSelects.length).toBeGreaterThan(0);
+    for (const query of lockSelects) expect(query).not.toContain('organization_sso_domains');
   });
 });

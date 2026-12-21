@@ -8,6 +8,7 @@ import {
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import { isSelectedModelUnavailableMessage } from '@kilocode/app-shared/code-review';
 import type { CloudSessionSnapshotPage } from './types';
 import {
   errorShapeSchema,
@@ -37,11 +38,11 @@ import { atom } from 'jotai';
 import type { Atom, WritableAtom } from 'jotai';
 import {
   createCloudAgentSession,
-  REMOTE_SESSION_EXIT_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED,
   REMOTE_SESSION_ORGANIZATION_MISMATCH,
 } from './session';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type { CloudAgentSession, CloudAgentSessionConfig } from './session';
 import { createChatProcessor, createSyntheticUserMessage } from './chat-processor';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
@@ -879,12 +880,6 @@ const DEFAULT_SPAWNED_MAX_ATTEMPTS = 10;
  * the child hydration path and by a denied root open.
  */
 const CHILD_SESSION_NOT_FOUND_MESSAGE = statusMessageFor('child-session-not-found');
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-
-function isSelectedModelUnavailable(message: string | undefined): boolean {
-  return message?.toLowerCase().includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ?? false;
-}
 
 type FormattedErrorDetail = { message: string; code: SdkStatusMessageCode; detail?: string };
 
@@ -930,7 +925,9 @@ function serverErrorReason(message: string | undefined): string | undefined {
 function formatErrorDetail(err: unknown): FormattedErrorDetail {
   const r = errorShapeSchema.safeParse(err);
   if (r.success) {
-    if (isSelectedModelUnavailable(r.data.message)) return codedError('selected-model-unavailable');
+    if (isSelectedModelUnavailableMessage(r.data.message)) {
+      return codedError('selected-model-unavailable');
+    }
     const fields = readCloudAgentErrorFields(err);
     const { code, httpStatus } = fields;
     if (code === 'PAYMENT_REQUIRED' || httpStatus === 402)

@@ -49,6 +49,8 @@ import {
   organizations,
   user_feedback,
   cloud_agent_feedback,
+  code_indexing_manifest,
+  code_indexing_search,
   cloud_agent_webhook_triggers,
   user_admin_notes,
   magic_link_tokens,
@@ -132,6 +134,10 @@ import {
   impact_conversion_reports,
   github_branch_pull_requests,
   auto_routing_custom_routers,
+  manual_request_labels,
+  manual_request_label_attempts,
+  MANUAL_REQUEST_LABEL_STATUS_CODES,
+  MANUAL_REQUEST_LABEL_STEP_KIND_CODES,
   github_install_states,
   code_review_feedback_events,
   code_review_memory_proposals,
@@ -188,6 +194,12 @@ import {
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
@@ -234,8 +246,11 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { v7 } from 'uuid';
+import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -359,6 +374,10 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
+const mockDeleteOrganizationIndex = jest.fn<Promise<void>, [string]>();
+jest.mock('@/lib/code-indexing/storage', () => ({
+  getIndexStorage: () => ({ deleteOrganizationIndex: mockDeleteOrganizationIndex }),
+}));
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
   recordAffiliateAttributionAndQueueParentEvent
 );
@@ -392,9 +411,15 @@ function chatGptConnectionColumns(accessToken: string) {
 }
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+const originalVercel = process.env.VERCEL;
+const originalVercelEnv = process.env.VERCEL_ENV;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  // The test env file labels itself as a Vercel environment; clear the labels so
+  // local signup tests exercise the forwarded-hop fallback unless they opt in.
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
   mockDeliverAccountImport.mockReset().mockResolvedValue({ result: { outcome: 'imported' } });
   mockLoadWebAccountMirror
     .mockReset()
@@ -421,6 +446,10 @@ afterEach(() => {
   globalThis.__kilocodeBouncerAuth = undefined;
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  if (originalVercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalVercel;
+  if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = originalVercelEnv;
 });
 
 describe('User', () => {
@@ -428,6 +457,7 @@ describe('User', () => {
   beforeEach(() => {
     mockCapture.mockReset();
     mockSendNewSignInMethodEmail.mockClear();
+    mockDeleteOrganizationIndex.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -523,6 +553,8 @@ describe('User', () => {
     await db.delete(kiloclaw_instances);
     await db.delete(agent_environment_profile_skills);
     await db.delete(agent_environment_profile_mcp_servers);
+    await db.delete(code_indexing_manifest);
+    await db.delete(code_indexing_search);
     await db.delete(cloud_agent_webhook_triggers);
     await db.delete(cloud_agent_environment_setup_runs);
     await db.delete(cloud_agent_environments);
@@ -537,6 +569,8 @@ describe('User', () => {
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
     await db.delete(enkrypt_usage_v2);
+    await db.delete(manual_request_label_attempts);
+    await db.delete(manual_request_labels);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -1738,7 +1772,7 @@ describe('User', () => {
             },
             undefined,
             false,
-            new Headers({ 'x-forwarded-for': '203.0.113.61' })
+            new Headers({ 'x-vercel-forwarded-for': '203.0.113.61' })
           );
 
           expect(result.success).toBe(true);
@@ -1768,7 +1802,7 @@ describe('User', () => {
           },
           undefined,
           false,
-          new Headers({ 'x-forwarded-for': '203.0.113.62' })
+          new Headers({ 'x-vercel-forwarded-for': '203.0.113.62' })
         );
 
         expect(result.success).toBe(true);
@@ -2573,6 +2607,283 @@ describe('User', () => {
             },
           },
         ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced legacy method carries an untrusted proof observation', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-untrusted-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-untrusted-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          uts_import_proof: {
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'production',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-untrusted-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when the account is under mailbox-proof quarantine', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-quarantined-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-quarantine',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db
+          .insert(uts_web_authority_versions)
+          .values({
+            stream: 'user',
+            subject: user.id,
+            source_version: 1,
+            mailbox_unconfirmed: true,
+          })
+          .onConflictDoNothing();
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-quarantine-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-quarantine');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a pending mailbox proof correction targets a replaced method', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-correction-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-correction',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_mailbox_proof_corrections).values({
+          id: randomUUID(),
+          user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          expected_verified_email: user.google_user_email,
+          observed_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-correction-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-correction');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a handoff receipt withdraws a replaced method proof', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-handoff-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-handoff',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_auth_import_handoffs).values({
+          id: randomUUID(),
+          user_id: user.id,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          cancelled: false,
+          receipt_provider: 'email',
+          receipt_method: user.google_user_email,
+          receipt_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-handoff-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-handoff');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced method proof is non-production while serving production', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-staging-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-staging-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: `github-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: '@@github@@',
+          uts_import_proof: {
+            provider: 'github',
+            providerAccountId: `github-${user.id}`,
+            subject: `github-${user.id}`,
+            issuer: 'https://github.com/login/oauth',
+            clientId: 'client',
+            verifiedEmail: user.google_user_email,
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'staging',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-staging-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
       } finally {
         flags.restore();
         await db
@@ -4256,6 +4567,174 @@ describe('User', () => {
       ).toHaveLength(0);
     });
 
+    it.each([
+      ['a UUID account id', randomUUID()],
+      ['a legacy non-UUID account id', `oauth/google/Legacy.CodeIndex.${randomUUID()}`],
+    ])(
+      'purges the personal code-index vectors and manifest for %s without touching organizations',
+      async (_label, accountId) => {
+        const user = await insertTestUser({
+          id: accountId,
+          google_user_email: `code-index-delete-${randomUUID()}@example.com`,
+        });
+        const other = await insertTestUser({
+          google_user_email: `code-index-other-${randomUUID()}@example.com`,
+        });
+        const organization = await createTestOrganization(
+          `Code index delete ${randomUUID()}`,
+          user.id,
+          0
+        );
+        const personalIndexId = getUserUUID(user);
+        const otherPersonalIndexId = getUserUUID(other);
+        await db.insert(code_indexing_manifest).values([
+          {
+            organization_id: personalIndexId,
+            kilo_user_id: user.id,
+            project_id: 'acme/personal',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/secret-personal.ts',
+            chunk_count: 2,
+          },
+          {
+            // Legacy personal rows keyed only by the derived index id.
+            organization_id: personalIndexId,
+            kilo_user_id: null,
+            project_id: 'acme/personal',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/secret-legacy.ts',
+            chunk_count: 1,
+          },
+          {
+            organization_id: organization.id,
+            kilo_user_id: null,
+            project_id: 'acme/org',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/org-owned.ts',
+            chunk_count: 4,
+          },
+          {
+            organization_id: otherPersonalIndexId,
+            kilo_user_id: other.id,
+            project_id: 'acme/other',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/other.ts',
+            chunk_count: 1,
+          },
+        ]);
+        await db.insert(code_indexing_search).values({
+          organization_id: personalIndexId,
+          kilo_user_id: user.id,
+          query: 'canary search query',
+          project_id: 'acme/personal',
+          metadata: { canary: true },
+        });
+
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+        expect(mockDeleteOrganizationIndex.mock.calls).toEqual([[personalIndexId]]);
+        expect(
+          await db
+            .select({ organizationId: code_indexing_manifest.organization_id })
+            .from(code_indexing_manifest)
+            .where(
+              inArray(code_indexing_manifest.organization_id, [
+                personalIndexId,
+                otherPersonalIndexId,
+                organization.id,
+              ])
+            )
+        ).toEqual(
+          expect.arrayContaining([
+            { organizationId: organization.id },
+            { organizationId: otherPersonalIndexId },
+          ])
+        );
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_search)
+            .where(eq(code_indexing_search.organization_id, personalIndexId))
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, organization.id))
+        ).toHaveLength(1);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, otherPersonalIndexId))
+        ).toHaveLength(1);
+      }
+    );
+
+    it('does not require vector storage when an account has no personal code-index metadata', async () => {
+      const user = await insertTestUser({
+        google_user_email: `no-code-index-${randomUUID()}@example.com`,
+      });
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
+    });
+
+    it('rolls back and retries when personal vector purge fails', async () => {
+      const user = await insertTestUser({
+        google_user_email: `code-index-retry-${randomUUID()}@example.com`,
+      });
+      const personalIndexId = getUserUUID(user);
+      await db.insert(code_indexing_manifest).values({
+        organization_id: personalIndexId,
+        kilo_user_id: user.id,
+        project_id: 'acme/retry',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/retry.ts',
+        chunk_count: 1,
+      });
+      mockDeleteOrganizationIndex
+        .mockRejectedValueOnce(new Error('vector storage unavailable'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
+        'vector storage unavailable'
+      );
+
+      expect(await findUserById(user.id)).toBeDefined();
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toHaveLength(1);
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex.mock.calls).toEqual([
+        [personalIndexId],
+        [personalIndexId],
+      ]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toEqual([]);
+    });
+
     it("removes the deleted user's own Claude billing connections and keeps the organization's one", async () => {
       const user = await insertTestUser({
         google_user_email: `claude-billing-cleanup-${randomUUID()}@example.com`,
@@ -4610,6 +5089,16 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('invalidates the connector cache after a successful soft delete', async () => {
+      const user = await insertTestUser();
+      resetOpenAiChatGptConnectorCacheForTest();
+      writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+
+      await softDeleteUser(user.id);
+
+      expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+    });
+
     it.each([
       { path: 'queued', block: { blocked_reason: 'abuse' } },
       { path: 'direct', block: { blocked_at: new Date().toISOString() } },
@@ -8897,19 +9386,35 @@ describe('User', () => {
       expect(feedback[0].feedback_text).toBe('Great product!');
     });
 
-    it('should nullify cloud_agent_feedback FK', async () => {
+    it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {
       const user = await insertTestUser();
-      await db.insert(cloud_agent_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Cloud agent is great!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(cloud_agent_feedback).values([
+        {
+          kilo_user_id: user.id,
+          cloud_agent_session_id: 'synthetic-session-1',
+          feedback_text: 'Synthetic feedback canary do-not-leak',
+          recent_messages: [
+            { role: 'user', text: 'synthetic conversation canary do-not-leak', ts: 1 },
+          ],
+        },
+        {
+          kilo_user_id: otherUser.id,
+          cloud_agent_session_id: 'synthetic-session-2',
+          feedback_text: 'Other user synthetic feedback',
+          recent_messages: [{ role: 'assistant', text: 'other user synthetic message', ts: 2 }],
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(cloud_agent_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Cloud agent is great!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
+      expect(feedback[0].recent_messages).toEqual([
+        { role: 'assistant', text: 'other user synthetic message', ts: 2 },
+      ]);
     });
 
     it('should nullify Stripe EFW case owner links while retaining enforcement audit history', async () => {
@@ -9321,6 +9826,157 @@ describe('User', () => {
           .from(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.owned_by_user_id, otherUser.id))
       ).toHaveLength(1);
+    });
+
+    it('erases manual labels across partitions', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      // Both users use the same external session name, so their labels share one session id.
+      const [session] = await db
+        .insert(usage_session)
+        .values({ session_id: `shared-session-${randomUUID()}` })
+        .returning();
+      const now = new Date();
+      const months = [0, 1].map(
+        offset => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))
+      );
+      const expectedPartitions = ['manual_request_labels', 'manual_request_label_attempts'].map(
+        table =>
+          months.map(month => table + '_' + month.toISOString().slice(0, 7).replace('-', '_'))
+      );
+      const seed = async (userNumericId: number) => {
+        const labels = months.map(month => ({
+          user_numeric_id: userNumericId,
+          session_numeric_id: session.session_numeric_id,
+          request_claim: randomBytes(32),
+          step_kind: MANUAL_REQUEST_LABEL_STEP_KIND_CODES.first_step,
+          first_usage_id: v7({ msecs: month.getTime() }),
+          created_at: month.toISOString(),
+          requested_model_id: 1,
+          status: MANUAL_REQUEST_LABEL_STATUS_CODES.claimed,
+        }));
+        await db.insert(manual_request_labels).values(labels);
+        const attempts = labels.map(label => ({
+          user_numeric_id: userNumericId,
+          usage_id: label.first_usage_id,
+          created_at: label.created_at,
+          label_created_at: label.created_at,
+          request_claim: label.request_claim,
+        }));
+        await db.insert(manual_request_label_attempts).values(attempts);
+        return { labels, attempts };
+      };
+      const partitionsOf = (userNumericId: number) =>
+        Promise.all(
+          [manual_request_labels, manual_request_label_attempts].map(async table =>
+            (
+              await db
+                .select({ partition: sql<string>`${table}.tableoid::regclass::text` })
+                .from(table)
+                .where(eq(table.user_numeric_id, userNumericId))
+            )
+              .map(row => row.partition)
+              .sort()
+          )
+        );
+
+      const { rows } = await db.execute(sql`
+        SELECT table_name, column_name, data_type
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name IN ('manual_request_labels', 'manual_request_label_attempts')
+          AND column_name IN ('user_numeric_id', 'session_numeric_id', 'created_at')
+        ORDER BY table_name, column_name
+      `);
+      expect(rows.map(row => Object.values(row))).toEqual([
+        ['manual_request_label_attempts', 'created_at', 'timestamp with time zone'],
+        ['manual_request_label_attempts', 'user_numeric_id', 'integer'],
+        ['manual_request_labels', 'created_at', 'timestamp with time zone'],
+        ['manual_request_labels', 'session_numeric_id', 'bigint'],
+        ['manual_request_labels', 'user_numeric_id', 'integer'],
+      ]);
+      const delayed = await seed(user.user_numeric_id);
+      await seed(otherUser.user_numeric_id);
+
+      // Session sync adds a CLI row, but lookup identity and the original claim stay put.
+      const lookup = async () =>
+        db
+          .select({
+            claim: manual_request_labels.request_claim,
+            session: usage_session.session_numeric_id,
+          })
+          .from(manual_request_labels)
+          .innerJoin(
+            usage_session,
+            eq(usage_session.session_numeric_id, manual_request_labels.session_numeric_id)
+          )
+          .where(
+            and(
+              eq(usage_session.session_id, session.session_id),
+              eq(manual_request_labels.user_numeric_id, user.user_numeric_id),
+              eq(manual_request_labels.first_usage_id, delayed.labels[0].first_usage_id)
+            )
+          );
+      const identity = [
+        { claim: delayed.labels[0].request_claim, session: session.session_numeric_id },
+      ];
+      expect(await lookup()).toEqual(identity);
+      await db
+        .insert(cli_sessions_v2)
+        .values({ session_id: session.session_id, kilo_user_id: user.id });
+      expect(await lookup()).toEqual(identity);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual(expectedPartitions);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
+
+      // With only two rows per leaf a sequential scan is cheaper. Check that every
+      // populated month has an index path available for the actual erasure predicate.
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+        await tx.execute(sql`SET LOCAL enable_bitmapscan = off`);
+        for (const [index, table] of [
+          manual_request_labels,
+          manual_request_label_attempts,
+        ].entries()) {
+          await tx.execute(sql`ANALYZE ${table}`);
+          const plan = await tx.execute<{ 'QUERY PLAN': string }>(sql`
+            EXPLAIN (COSTS OFF) DELETE FROM ${table} WHERE user_numeric_id = ${user.user_numeric_id}
+          `);
+          const lines = plan.rows.map(row => row['QUERY PLAN']);
+          for (const leaf of expectedPartitions[index]) {
+            expect(
+              lines.some(
+                line =>
+                  line.includes(leaf) &&
+                  line.includes('Index Scan') &&
+                  line.includes('user_numeric_id')
+              )
+            ).toBe(true);
+            expect(lines.some(line => line.includes(leaf) && line.includes('Seq Scan'))).toBe(
+              false
+            );
+          }
+        }
+      });
+
+      await softDeleteUser(user.id);
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+
+      // A delayed writer takes the shared erasure lock before checking the account.
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${ACCOUNT_ERASURE_LOCK_KEY}))`
+        );
+        const writable = await tx.execute(sql`
+          SELECT 1 FROM ${kilocode_users}
+          WHERE id = ${user.id} AND blocked_at IS NULL AND blocked_reason IS NULL FOR SHARE
+        `);
+        if (writable.rows.length) {
+          await tx.insert(manual_request_labels).values(delayed.labels);
+          await tx.insert(manual_request_label_attempts).values(delayed.attempts);
+        }
+      });
+      expect(await partitionsOf(user.user_numeric_id)).toEqual([[], []]);
+      expect(await partitionsOf(otherUser.user_numeric_id)).toEqual(expectedPartitions);
     });
 
     it('should delete github_branch_pull_requests owned by user', async () => {
@@ -9745,6 +10401,8 @@ describe('User', () => {
 
     it('should throw SoftDeletePreconditionError for active subscription', async () => {
       const user = await insertTestUser();
+      resetOpenAiChatGptConnectorCacheForTest();
+      writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
       const stripeSubscriptionId = `sub_test_${randomUUID()}`;
       await db.insert(kilo_pass_subscriptions).values({
         kilo_user_id: user.id,
@@ -9760,6 +10418,7 @@ describe('User', () => {
         SoftDeletePreconditionError
       );
       await expect(softDeleteUser(user.id)).rejects.toThrow(SoftDeletePreconditionError);
+      expect(readOpenAiChatGptConnectorCache(user.id)).toBe(false);
       // User should not be modified
       const userAfter = await findUserById(user.id);
       expect(userAfter!.google_user_email).toBe(user.google_user_email);
@@ -11728,6 +12387,9 @@ describe('User', () => {
     });
 
     test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      mockRecordAffiliateAttributionAndQueueParentEvent.mockResolvedValue(null);
+      mockSignupDecide.mockResolvedValue({ enforced: false, flags: [] });
+      mockUtsEmailExists.mockReset().mockResolvedValue(false);
       const email = `signup-ip-${randomUUID()}@example.test`;
       const result = await createOrUpdateUser(
         {

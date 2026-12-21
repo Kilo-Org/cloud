@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
+import { EFFORTS } from '../../core/model.js';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
@@ -312,6 +313,24 @@ it('gives back the options a session was opened with, absent ones included', asy
     model: 'claude-opus-5',
     effort: 'high',
   });
+});
+
+it('stores every canonical effort level', async () => {
+  const db = database();
+  const stored = await use(db, store =>
+    Effect.gen(function* () {
+      const efforts: string[] = [];
+      for (const [index, effort] of EFFORTS.entries()) {
+        const id = `ses_effort_${String(index)}`;
+        yield* store.create({ ...session, id, effort });
+        const read = Option.getOrThrow(yield* store.read(id));
+        efforts.push(read.effort ?? '');
+      }
+      return efforts;
+    })
+  );
+
+  expect(stored).toEqual([...EFFORTS]);
 });
 
 it('answers with nothing for a session it has never heard of', async () => {

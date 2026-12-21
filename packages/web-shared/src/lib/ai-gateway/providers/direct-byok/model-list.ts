@@ -29,7 +29,6 @@ type CacheWrite =
 
 type ModelListCache = {
   providerId: DirectByokProviderMetaId;
-  generation: number;
   cached: CacheWrite | null;
   inFlight: Promise<CachedFetchResult<ModelList>> | null;
 };
@@ -37,34 +36,13 @@ type ModelListCache = {
 // Bounded by the lifetime of the model-list getters that act as keys.
 const cachesByGetter = new WeakMap<() => Promise<ModelList>, ModelListCache>();
 
-let cacheGeneration = 0;
-
-/** Drops every cached model list so the next read refreshes from the replica. */
-export function invalidateDirectByokModelLists(): void {
-  cacheGeneration += 1;
-}
-
-function syncGeneration(cache: ModelListCache): void {
-  if (cache.generation === cacheGeneration) return;
-  cache.generation = cacheGeneration;
-  cache.cached = null;
-  cache.inFlight = null;
-}
-
-function recordSuccess(
-  cache: ModelListCache,
-  generation: number,
-  models: ModelList
-): CachedFetchResult<ModelList> {
-  if (cache.generation === generation) {
-    cache.cached = { value: models, state: 'fresh', at: Date.now() };
-  }
+function recordSuccess(cache: ModelListCache, models: ModelList): CachedFetchResult<ModelList> {
+  cache.cached = { value: models, state: 'fresh', at: Date.now() };
   return { value: models, coldDefault: false };
 }
 
 function recordFailure(
   cache: ModelListCache,
-  generation: number,
   cached: CacheWrite | null,
   error: unknown
 ): CachedFetchResult<ModelList> {
@@ -77,14 +55,12 @@ function recordFailure(
     `[cached-fetch] directByokModelList[${cache.providerId}] refresh failed: ${reason}; serving the ${served} value, retrying in ${FAILURE_BACKOFF_MS}ms`
   );
   const value = cached === null ? EMPTY_MODELS : cached.value;
-  if (cache.generation === generation) {
-    cache.cached = {
-      value,
-      state: 'failed',
-      retryAfterMs: Date.now() + FAILURE_BACKOFF_MS,
-      served,
-    };
-  }
+  cache.cached = {
+    value,
+    state: 'failed',
+    retryAfterMs: Date.now() + FAILURE_BACKOFF_MS,
+    served,
+  };
   return { value, coldDefault: served === 'default' };
 }
 
@@ -101,7 +77,6 @@ function trackInFlight(
 }
 
 function startSingleRefresh(cache: ModelListCache): Promise<CachedFetchResult<ModelList>> {
-  const generation = cache.generation;
   const cached = cache.cached;
   const promise = (async (): Promise<CachedFetchResult<ModelList>> => {
     try {
@@ -110,13 +85,9 @@ function startSingleRefresh(cache: ModelListCache): Promise<CachedFetchResult<Mo
         .from(direct_byok_model_lists)
         .where(eq(direct_byok_model_lists.provider_id, cache.providerId))
         .limit(1);
-      return recordSuccess(
-        cache,
-        generation,
-        DirectByokModelArraySchema.parse(row ? row.models : [])
-      );
+      return recordSuccess(cache, DirectByokModelArraySchema.parse(row ? row.models : []));
     } catch (error) {
-      return recordFailure(cache, generation, cached, error);
+      return recordFailure(cache, cached, error);
     }
   })();
   return trackInFlight(cache, promise);
@@ -144,19 +115,18 @@ function startBatchRefresh(
   })();
 
   return caches.map(cache => {
-    const generation = cache.generation;
     const cached = cache.cached;
     const promise = batch.then((outcome): CachedFetchResult<ModelList> => {
-      if ('error' in outcome) return recordFailure(cache, generation, cached, outcome.error);
+      if ('error' in outcome) return recordFailure(cache, cached, outcome.error);
       try {
         const models = DirectByokModelArraySchema.parse(
           outcome.rowsByProviderId.has(cache.providerId)
             ? outcome.rowsByProviderId.get(cache.providerId)
             : []
         );
-        return recordSuccess(cache, generation, models);
+        return recordSuccess(cache, models);
       } catch (error) {
-        return recordFailure(cache, generation, cached, error);
+        return recordFailure(cache, cached, error);
       }
     });
     return trackInFlight(cache, promise);
@@ -180,7 +150,6 @@ export async function preloadDirectByokModelLists(
     const cache = cachesByGetter.get(provider.models);
     if (!cache || seen.has(cache)) continue;
     seen.add(cache);
-    syncGeneration(cache);
     const nowMs = Date.now();
     if (cache.cached?.state === 'fresh' && nowMs - cache.cached.at < TTL_MS) continue;
     if (cache.cached?.state === 'failed' && nowMs < cache.cached.retryAfterMs) continue;
@@ -207,13 +176,11 @@ export function cachedDirectByokModelList(
 ): CachedFetchGetter<ModelList> {
   const cache: ModelListCache = {
     providerId,
-    generation: cacheGeneration,
     cached: null,
     inFlight: null,
   };
 
   async function getWithSource(): Promise<CachedFetchResult<ModelList>> {
-    syncGeneration(cache);
     const nowMs = Date.now();
     if (cache.cached?.state === 'fresh' && nowMs - cache.cached.at < TTL_MS) {
       return { value: cache.cached.value, coldDefault: false };

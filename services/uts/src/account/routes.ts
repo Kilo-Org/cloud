@@ -62,10 +62,10 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
  * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
  * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
  * subject inside its read or write statement, so an ended session fails there at once; its writes
- * record the audit row with the credential, and the tier B gate runs only for PAT create, bot-key
- * create, and bot-key keep. The OIDC policy routes check the session first with a separate
- * read-only query before their own transaction, so an ended session in that gap is not observed
- * there, and OIDC policy writes record no audit row.
+ * record the audit row with the credential, and the tier B gate runs for PAT create, bot-key
+ * create, bot-key keep, and OIDC policy create. OIDC policy create and revoke validate the session
+ * inside their write transaction and write audit rows; the OIDC policy list validates the session
+ * with a separate read-only query after the org-admin admission read.
  *
  * | Route | Scope |
  * |---|---|

@@ -1,4 +1,5 @@
 import { captureException } from '@sentry/nextjs';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
@@ -82,7 +83,7 @@ async function executeLink(
   if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
   if (isBlockedAccount(user)) return json({ outcome: 'refused', reason: 'account_blocked' });
 
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user,
     change: 'link',
     provider: webProvider,
@@ -152,6 +153,7 @@ async function executeLink(
           location: null,
           device: null,
         },
+        ssoAuthority,
       }
     );
   } catch (error) {
@@ -163,9 +165,9 @@ async function executeLink(
 
   if (!result.success) {
     switch (result.error) {
-      case 'ACCOUNT-ALREADY-LINKED':
+      case PENDING_LINK_FAILURES.accountAlreadyLinked:
         return json({ outcome: 'method_in_use' });
-      case 'PROVIDER-ALREADY-LINKED':
+      case PENDING_LINK_FAILURES.providerAlreadyLinked:
         return json({ outcome: 'provider_already_linked' });
       case 'SIGNUP-UNAVAILABLE':
         return json({ outcome: 'retry' });

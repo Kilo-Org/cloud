@@ -139,27 +139,17 @@ function loadDataExportUrl(): Promise<DataExportUrlResult> {
   return urlRead;
 }
 
-// WHATWG URL keeps the brackets on an IPv6 literal, so `new URL(...).hostname`
-// yields '[::1]'. The bare form is kept for callers passing a hostname directly.
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-
 /**
  * The export database is a different host from the primary, so it does not
  * inherit the primary's `ssl: false` fallback. Anything non-local gets TLS: these
  * tables carry user-identifiable data, and a missing `DATABASE_CA` must surface
  * as a connection error rather than a silent plaintext connection.
  */
-export function resolveSslConfig(hostname: string): pg.ConnectionConfig['ssl'] {
-  if (LOCAL_HOSTNAMES.has(hostname)) return false;
-
-  const ca = process.env.DATA_EXPORT_DATABASE_CA || process.env.DATABASE_CA;
-  if (!ca) return { rejectUnauthorized: true };
-
-  return {
-    ca: ca.replace(/\\n/g, '\n'),
-    rejectUnauthorized: true,
-    servername: hostname,
-  };
+export function dataExportClientConfig(url: string): pg.PoolConfig {
+  return getDatabaseClientConfig(url, local => {
+    if (local) return false;
+    return { ca: process.env.DATA_EXPORT_DATABASE_CA || process.env.DATABASE_CA };
+  });
 }
 
 export type DataExportDb = ReturnType<typeof drizzle>;
@@ -222,7 +212,7 @@ async function createDataExportClient(): Promise<DataExportClient> {
 
   let baseConfig: pg.PoolConfig;
   try {
-    baseConfig = getDatabaseClientConfig(result.url);
+    baseConfig = dataExportClientConfig(result.url);
   } catch {
     // The parse error can carry the URL, which holds the password, so only this is thrown.
     throw new Error(
@@ -233,7 +223,6 @@ async function createDataExportClient(): Promise<DataExportClient> {
   const pool = new pg.Pool({
     ...baseConfig,
     types: databaseTypeParsers,
-    ssl: resolveSslConfig(new URL(result.url).hostname),
     max: MAX_POOL_CONNECTIONS,
     idleTimeoutMillis: IDLE_TIMEOUT_MS,
     connectionTimeoutMillis: Number.parseInt(process.env.POSTGRES_CONNECT_TIMEOUT || '30000'),

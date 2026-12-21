@@ -1142,7 +1142,7 @@ organization a request names against the subject itself.
   installed opt-in extension reports, enrolled with `UTS_EXTENSION_REDIRECT_URIS`. The released
   Chrome and Firefox callbacks pinned in `KILO_EXTENSION_RELEASE_REDIRECT_URIS`
   are registered in every environment, and a development run never admits them. `kilo-web` authenticates with a private-key
-  JWT under one of the at most two Ed25519 keys of the var `KILO_WEB_CLIENT_JWKS` (`src/bff/`);
+  JWT under one of up to two Ed25519 or P-384 keys in `KILO_WEB_CLIENT_JWKS` (`src/bff/`);
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange
   returns that session and an opaque handle (migration 0013), and the BFF then calls
@@ -2287,7 +2287,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); `localhost` in development |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key) |
-| `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Production publishes one public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
+| `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of up to two public `kilo-web` keys for rotation: `OKP`/`Ed25519`/`EdDSA` with `x` (32 bytes), or `EC`/`P-384`/`ES384` with `x` and `y` (48 bytes each). Coordinates use unpadded base64url. Each key has `use: sig` and `kid` equal to `kilo-web-` plus its RFC 7638 SHA-256 thumbprint. Production still signs with Ed25519. The private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
 | `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, the token endpoint accepts the `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` header pair (draft-ietf-oauth-attestation-based-client-auth-11) and the metadata lists `attest_jwt_client_auth`; unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
 | `DO_JURISDICTION` | var | `eu` in production, pinning the Durable Objects to the EU jurisdiction; `none` only in development (local unscoped). Required, and must match `UTS_ENVIRONMENT`. |
 | `UTS_STAFF_ACCOUNT_IDS` | var | Comma-separated app account ids on the platform-admin staff list; gates staff-only scope mints and both staff-only routes (emergency signing-key removal and credential-recovery clear). Absent or empty refuses every staff mint and both routes; production names three operator account ids. |
@@ -2560,15 +2560,19 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   72 hours counts as rejected or expired: the job logs `uts.login_rotation.approval_expired` and
   asks again under a new name with the same password. Only the newest request counts: a secret
   admin approves the newest `<login>_…` request and rejects any older one of the same login, since
-  an older one is never checked again. A retry after a lost create answer describes first, so it
-  never asks twice.
+  an older one is never checked again. Before the create POST the job commits `awaiting_approval`,
+  so a lost answer, timeout, 5xx or crash after the manager opened the request resumes by polling
+  `describeSecret` instead of posting the same name again; a definite pre-mutation failure such as
+  401/403, a failed login, or an explicit 429 rate limit rolls back to `storing` with bounded retry
+  backoff (at least `retryMs` and at most `refusedRetryMs`).
 - **Hyperdrive.** Only from 02:00 to 05:00 UTC and at least 5 minutes after the previous switch, it
   patches the config's user and password through the Cloudflare API, keeping its scheme, host,
   port and database, then reads the config with a GET and refuses the step if the user differs. It
   refuses to patch an origin with fields it does not rebuild (such as an Access client id), which
   the patch would drop.
-- **Failures.** A timeout, 429, 5xx or lost connection waits 1 minute (never less in a deployed
-  environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
+- **Failures.** A timeout, 5xx or lost connection waits 1 minute (never less in a deployed
+  environment) and warns (`uts.login_rotation.retry`); a pre-mutation 429 on the manager create
+  respects `Retry-After` between 1 minute and 1 hour, and a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
 When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,

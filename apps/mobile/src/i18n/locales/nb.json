@@ -420,7 +420,6 @@
       "testIncomplete": "Leverandøren avsluttet testen før den var ferdig. Prøv igjen.",
       "testUnsupportedProvider": "Denne leverandøren støttes ikke lenger. Fjern nøkkelen.",
       "testUnreadableKey": "Den lagrede nøkkelen kunne ikke leses. Prøv igjen senere.",
-      "testDeprecatedProvider": "Denne leverandøren er utdatert, så nøkkelen kan ikke testes.",
       "keyManagedByCodingPlan": "Et kodeabonnement administrerer denne leverandørens nøkkel, og nøkkelen er skrivebeskyttet. Avbryt kodeabonnementet for å legge til din egen nøkkel.",
       "providerUnavailable": "Denne leverandøren er ikke tilgjengelig ennå, så du kan ikke legge til en nøkkel for den.",
       "testFailed": "Nøkkeltesten mislyktes. Prøv igjen.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Lim inn hele nøkkelblokken, fra BEGIN-linjen til END-linjen.",
       "privateKeyEncrypted": "Denne nøkkelblokken er passfrasebeskyttet. Lim inn en nøkkel for tjenestekonto uten passfrase.",
       "names": {
-        "codestral": "Kun eldre Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logg inn med ChatGPT)",
         "xiaomi": "Xiaomi (betal etter bruk)",
@@ -5244,5 +5242,24 @@
       "notifications": "varsler|pushvarsler",
       "privacy": "analyse|sporing"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeplaner",
+    "profileSubtitle": "Se abonnementene dine på kodeplaner",
+    "intro": "Leverandørplaner som betales med Kilo Credits.",
+    "emptyTitle": "Ingen kodeplaner",
+    "emptyDescription": "Kodeplaner du abonnerer på, vises her.",
+    "sectionLive": "Aktive planer",
+    "sectionEnded": "Avsluttede planer",
+    "statusCanceled": "Kansellert",
+    "priceMonthly": "{{amount}} per måned",
+    "priceForDays": "{{amount}} hver {{days}} dager",
+    "billingDateEndedAt": "Avsluttet",
+    "billingDateGraceExpires": "Fristen utløper",
+    "billingDateAccessEnds": "Tilgangen avsluttes",
+    "billingDateRenewsAt": "Fornyes",
+    "attentionPastDue": "Betalingen må ordnes før {{date}}.",
+    "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
+    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
   }
 }

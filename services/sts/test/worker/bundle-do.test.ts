@@ -2,7 +2,13 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bundleDeliveredEvent } from '../../src/audit/events';
-import { AuditLog, STALE_ALARM_GRACE_MS, scheduleAlarmAt } from '../../src/audit/log';
+import {
+  AuditLog,
+  STALE_ALARM_GRACE_MS,
+  bundleDeliveredKeyValuesJson,
+  projectBundleDeliveredKeys,
+  scheduleAlarmAt,
+} from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import {
   ServedEntrySchema,
@@ -2544,6 +2550,115 @@ describe('bundle delivered key index (B2-M01)', () => {
       (_instance, state) => state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null
     );
   }
+
+  it('binds a 95-name delivery as a scalar json_each object and indexes it identically live and on backfill', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const names = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${prefix}_${String(i).padStart(2, '0')}`);
+    const secrets: Array<{
+      name: string;
+      version: number;
+      source?: 'own' | 'shared' | 'group';
+      sharedTarget?: string;
+    }> = [
+      ...names('OWN', 60).map(name => ({ name, version: 1, source: 'own' as const })),
+      ...names('SHARED', 15).map(name => ({ name, version: 1, source: 'shared' as const })),
+      ...names('GROUP', 10).map(name => ({ name, version: 1, source: 'group' as const })),
+      ...names('ALIAS', 5).map((name, i) => ({
+        name,
+        version: 1,
+        source: 'own' as const,
+        sharedTarget: `REF_TARGET_0${i}`,
+      })),
+      // Collisions: duplicate names merge with own-folder winning, and a name that is
+      // also a ref target stays shared-only when every contribution is shared.
+      { name: 'SHARED_00', version: 2, source: 'own' as const },
+      { name: 'OWN_00', version: 2, source: 'shared' as const },
+      { name: 'REF_TARGET_00', version: 1, source: 'shared' as const },
+      { name: '__proto__', version: 1, source: 'own' as const },
+      { name: 'constructor', version: 1, source: 'shared' as const },
+    ];
+    expect(secrets).toHaveLength(95);
+    const missing = ['MISSING_00', 'MISSING_01', 'MISSING_02'];
+
+    const live = await runInDurableObject(stub, async (_instance, state) => {
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'wide-etag',
+        stale: false,
+        secrets,
+        missing,
+        run: null,
+      });
+      const projected = projectBundleDeliveredKeys(event);
+      const valuesJson = bundleDeliveredKeyValuesJson(projected);
+      // Native scalar expansion: for an object binding `json_each` exposes each member
+      // name as `key` and its 0 | 1 flag as `atom` (no array indexes, no nested arrays).
+      const expanded = state.storage.sql
+        .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', valuesJson)
+        .toArray();
+      const emptyJson = bundleDeliveredKeyValuesJson([]);
+      const emptyExpanded = state.storage.sql
+        .exec<{ key: string; atom: number }>('SELECT key, atom FROM json_each(?)', emptyJson)
+        .toArray();
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+        precomputedKeyValuesJson: valuesJson,
+      });
+      await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv, {
+        precomputedKeyValuesJson: valuesJson,
+      });
+      return { projected, expanded, emptyJson, emptyExpanded, attributes: event.data.attributes };
+    });
+
+    const byKey = new Map(live.projected.map(row => [row.key, row.ownFolder]));
+    expect(byKey.size).toBe(97);
+    expect(byKey.get('OWN_00')).toBe(1);
+    expect(byKey.get('OWN_59')).toBe(1);
+    expect(byKey.get('SHARED_00')).toBe(1);
+    expect(byKey.get('SHARED_01')).toBe(0);
+    expect(byKey.get('GROUP_00')).toBe(0);
+    expect(byKey.get('ALIAS_00')).toBe(1);
+    expect(byKey.get('REF_TARGET_00')).toBe(0);
+    expect(byKey.get('REF_TARGET_04')).toBe(0);
+    expect(byKey.get('__proto__')).toBe(1);
+    expect(byKey.get('constructor')).toBe(0);
+    for (const name of missing) expect(byKey.has(name)).toBe(false);
+
+    const sortRows = <T extends { key: string }>(rows: T[]): T[] =>
+      [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    expect(sortRows(live.expanded)).toEqual(
+      sortRows(live.projected.map(row => ({ key: row.key, atom: row.ownFolder })))
+    );
+    expect(live.emptyJson).toBe('{}');
+    expect(live.emptyExpanded).toEqual([]);
+
+    const expectedRows = (seqs: number[]) =>
+      seqs.flatMap(seq =>
+        live.projected.map(row => ({ seq, key: row.key, own_folder: row.ownFolder }))
+      );
+    const sortIndexRows = (rows: Array<{ seq: number; key: string; own_folder: number }>) =>
+      [...rows].sort((a, b) => a.seq - b.seq || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    expect(sortIndexRows(await indexRows(stub))).toEqual(sortIndexRows(expectedRows([1, 2])));
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('GROUP_09', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('OWN_59', 0, true)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('__proto__', 0, true)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('REF_TARGET_04', 0)).deliveriesNamingKey).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('MISSING_00', 0)).deliveriesNamingKey).toBe(0);
+
+    // A third copy lands as an unindexed legacy row; restart + bounded backfill must
+    // reproduce the identical projection from the stored event alone.
+    await seedDeliveries(stub, [{ attributes: live.attributes, createdAt: Date.now() }]);
+    stub = await restart(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sortIndexRows(await indexRows(stub))).toEqual(sortIndexRows(expectedRows([1, 2, 3])));
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0)).deliveriesNamingKey).toBe(3);
+    expect((await stub.secretCrudDeliveryTail('SHARED_01', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('constructor', 0)).deliveriesNamingKey).toBe(3);
+  });
 
   it('counts a same-event name+ref duplicate once with own-folder merged', async () => {
     let stub = getBundleStub(env, config, 'o11y');

@@ -5,6 +5,7 @@ import { model_eval_ingestions } from '@kilocode/db/schema';
 import { desc, sql } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import * as z from 'zod';
+import { ModelEvalRepullRequestSchema } from '@kilocode/sts-contracts';
 import { syncModelEvalPromotions } from '@/lib/model-eval-ingest-client';
 
 const ModelEvalIngestListSchema = z.object({
@@ -68,7 +69,7 @@ export const adminModelEvalIngestRouter = createTRPCRouter({
         target: inputFieldTarget('other', 'promotionName'),
       },
     })
-    .input(z.object({ promotionName: z.string().min(1) }))
+    .input(ModelEvalRepullRequestSchema)
     .mutation(async ({ input }) => {
       const result = await syncModelEvalPromotions({ promotionName: input.promotionName });
       revalidateModelStatsRoutes();

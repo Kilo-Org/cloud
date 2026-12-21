@@ -5,19 +5,6 @@ import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizat
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { SELECTABLE_SANDBOX_ALLOCATIONS } from '@kilocode/worker-utils/sandbox-allocation';
-import { setupScriptSchema } from '@kilocode/cloud-agent-profile/setup-script';
-import {
-  egressDomainSchema,
-  egressModeSchema,
-  egressPolicySchema,
-} from '@kilocode/worker-utils/egress-allowlist';
-import {
-  NETWORK_SECRET_LIMITS,
-  networkSecretInputSchema,
-  networkSecretChangeSchema,
-  networkSecretStoredPolicySchema,
-} from '@kilocode/worker-utils/network-secrets';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -29,10 +16,12 @@ import {
   listEnvironments,
   listEnvironmentsForOwner,
   updateEnvironment,
-  ENVIRONMENT_KEY_PATTERN,
-  ENVIRONMENT_LIMITS,
-  ENVIRONMENT_SETUP_LIMITS,
-  environmentRepositoryEntrySchema,
+  createEnvironmentBodySchema,
+  environmentPlainVarsSchema,
+  environmentResponseSchema,
+  environmentSecretChangesSchema,
+  environmentSummarySchema,
+  updateEnvironmentBodySchema,
   type EnvironmentCreateInput,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,
@@ -40,8 +29,6 @@ import {
 import { assertAllocationSupportsMultiRepository } from '@/lib/cloud-agent/multi-repository-environments';
 import {
   canonicalGitLabProjectUrl,
-  createRepositorySchema,
-  environmentRepositoryListSchema,
   toEnvironmentRepositoryEntries,
 } from '@/lib/cloud-agent/environment-repository-input';
 import { getOwner } from '@/lib/cloud-agent/environment-owner';
@@ -58,47 +45,9 @@ import {
   environmentBuildStatusSchema,
 } from '@cloud-agent-shared/environment-build-status';
 
-// Environments store network restrictions, but auditing is a session-only option.
-const environmentEgressPolicySchema = egressPolicySchema.safeExtend({
-  egressAudit: z.never().optional(),
-});
+export { environmentPlainVarsSchema, environmentSecretChangesSchema };
 
-const environmentNameSchema = z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH);
-const environmentKeySchema = z
-  .string()
-  .max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH)
-  .regex(ENVIRONMENT_KEY_PATTERN);
-export const environmentPlainVarsSchema = z
-  .record(environmentKeySchema, z.string().max(ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH))
-  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
-    message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
-  });
-const environmentSecretsSchema = z.record(
-  environmentKeySchema,
-  z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH)
-);
-const environmentCommandsSchema = z
-  .array(setupScriptSchema.min(1))
-  .max(ENVIRONMENT_LIMITS.MAX_COMMANDS);
-/** A change list can remove every stored secret and add a full set at once. */
-export const environmentSecretChangesSchema = z
-  .array(
-    z.union([
-      z.object({
-        key: environmentKeySchema,
-        value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
-      }),
-      z.object({ key: environmentKeySchema, delete: z.literal(true) }),
-    ])
-  )
-  .max(2 * ENVIRONMENT_LIMITS.MAX_VARS);
-
-const environmentSandboxAllocationSchema = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).nullable();
-
-const environmentRequiredHostsSchema = z
-  .array(egressDomainSchema)
-  .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS);
-
+// The list filter identifies a repository without a display name for Bitbucket.
 const listRepositorySchema = z.discriminatedUnion('platform', [
   z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
   z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
@@ -107,75 +56,6 @@ const listRepositorySchema = z.discriminatedUnion('platform', [
     workspaceUuid: z.uuid(),
     repositoryUuid: z.uuid(),
   }),
-]);
-
-const environmentPlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']);
-
-// A response is a V1 environment (identity scalars) or a V2 environment
-// (`repositories`). The other alternative's fields are absent.
-const environmentV1IdentitySchema = {
-  platform: environmentPlatformSchema,
-  repoFullName: z.string(),
-  gitlabCloneUrl: z.string().nullable(),
-  bitbucketWorkspaceUuid: z.string().nullable(),
-  bitbucketRepositoryUuid: z.string().nullable(),
-  repositories: z.undefined().optional(),
-};
-
-const environmentV2IdentitySchema = {
-  repositories: z.array(environmentRepositoryEntrySchema),
-  platform: z.undefined().optional(),
-  repoFullName: z.undefined().optional(),
-  gitlabCloneUrl: z.undefined().optional(),
-  bitbucketWorkspaceUuid: z.undefined().optional(),
-  bitbucketRepositoryUuid: z.undefined().optional(),
-};
-
-const environmentSummaryBaseSchema = {
-  id: z.uuid(),
-  name: z.string(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  plainVarCount: z.number(),
-  secretCount: z.number(),
-  commandCount: z.number(),
-  configurationRevision: z.number(),
-  sandboxAllocation: z.string().nullable(),
-};
-
-const environmentSummarySchema = z.union([
-  z.object({ ...environmentSummaryBaseSchema, ...environmentV1IdentitySchema }),
-  z.object({ ...environmentSummaryBaseSchema, ...environmentV2IdentitySchema }),
-]);
-
-const environmentResponseBaseSchema = {
-  id: z.uuid(),
-  name: z.string(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  plainVars: z.array(
-    z.object({
-      key: z.string(),
-      value: z.string(),
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-  ),
-  commands: z.array(z.string()),
-  startCommands: z.array(z.string()),
-  secretKeys: z.array(z.string()),
-  networkSecrets: z.array(networkSecretStoredPolicySchema.extend({ key: z.string() })).optional(),
-  configurationRevision: z.number(),
-  sandboxAllocation: z.string().nullable(),
-  egressMode: egressModeSchema.nullable(),
-  egressAllowlist: z.array(z.string()).nullable(),
-  egressRequiredHosts: z.array(z.string()),
-  isDraft: z.boolean(),
-};
-
-const environmentResponseSchema = z.union([
-  z.object({ ...environmentResponseBaseSchema, ...environmentV1IdentitySchema }),
-  z.object({ ...environmentResponseBaseSchema, ...environmentV2IdentitySchema }),
 ]);
 
 const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environment.';
@@ -301,27 +181,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
-    .input(
-      z
-        .object({
-          organizationId: z.uuid().optional(),
-          name: environmentNameSchema,
-          /** One repository: a V1 environment. */
-          repository: createRepositorySchema.optional(),
-          /** One or more repositories: a V2 environment. */
-          repositories: environmentRepositoryListSchema.optional(),
-          plainVars: environmentPlainVarsSchema.optional(),
-          secrets: environmentSecretsSchema.optional(),
-          networkSecrets: z
-            .array(networkSecretInputSchema)
-            .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
-            .optional(),
-          commands: environmentCommandsSchema.optional(),
-          startCommands: environmentCommandsSchema.optional(),
-          sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-        })
-        .and(environmentEgressPolicySchema)
-    )
+    .input(createEnvironmentBodySchema.and(z.object({ organizationId: z.uuid().optional() })))
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       if (input.organizationId) {
@@ -382,25 +242,9 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   update: baseProcedure
     .input(
-      z
-        .object({
-          organizationId: z.uuid().optional(),
-          environmentId: z.uuid(),
-          name: environmentNameSchema.optional(),
-          /** Replaces repositories, converting older environments when needed. */
-          repositories: environmentRepositoryListSchema.optional(),
-          plainVars: environmentPlainVarsSchema.optional(),
-          secrets: environmentSecretChangesSchema.optional(),
-          networkSecrets: z
-            .array(networkSecretChangeSchema)
-            .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
-            .optional(),
-          commands: environmentCommandsSchema.optional(),
-          startCommands: environmentCommandsSchema.optional(),
-          sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-          requiredHosts: environmentRequiredHostsSchema.optional(),
-        })
-        .and(environmentEgressPolicySchema)
+      updateEnvironmentBodySchema.and(
+        z.object({ organizationId: z.uuid().optional(), environmentId: z.uuid() })
+      )
     )
     .output(z.object({ success: z.boolean(), configurationRevision: z.number() }))
     .mutation(async ({ ctx, input }) => {

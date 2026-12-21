@@ -57,7 +57,12 @@ describe('internal-read-proxy web client', () => {
     jest.restoreAllMocks();
   });
 
-  it.each([undefined, { ...session, generation: null }, { ...session, reservationLive: true }])(
+  it.each([
+    undefined,
+    { ...session, generation: null },
+    { ...session, reservationLive: true },
+    { ...session, expiresAt: Math.floor(Date.now() / 1000) - 1 },
+  ])(
     'refuses an unavailable browser session before minting either credential',
     async mintSession => {
       await expect(

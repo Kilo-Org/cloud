@@ -179,7 +179,7 @@ export const MAX_PROFILE_ENV_VARS = 50;
  * the same reason as `MAX_PROFILE_ENV_VARS`; `src/reserved-env-vars.test.ts`
  * holds this count equal to that list.
  */
-const PLATFORM_ATTACH_ENV_KEY_COUNT = 13;
+const PLATFORM_ATTACH_ENV_KEY_COUNT = 14;
 
 /**
  * Cap on an attach env once the credential preparation has added its keys. The

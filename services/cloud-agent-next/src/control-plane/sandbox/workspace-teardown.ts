@@ -10,17 +10,16 @@ import { z } from 'zod';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { SANDBOX_INTERACTION_POLICIES } from '../../shared/control-plane-permission.js';
-import {
-  controlPlaneWorktreeDeletionPayloadSchema,
-  type ControlPlaneWrapperFrame,
-} from '../../shared/control-plane-protocol.js';
+import type { ControlPlaneWrapperFrame } from '../../shared/control-plane-protocol.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
+  worktreeDeletePayloadSchema,
   worktreeDeleteResultSchema,
   worktreePrepareDeletionResultSchema,
 } from '../../shared/sandbox-control-protocol.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
+import { worktreeLocationProvider } from '../../sandbox-v1-catalog.js';
 import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
 import type { AllocationState } from './allocation.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
@@ -63,6 +62,8 @@ import {
   type WorktreeDeletionPlan,
 } from './worktree-deletion.js';
 
+const RETAINED_WORKSPACE_LIFECYCLE_KEY = 'retained_workspace_lifecycle';
+/** Legacy split records, still readable until the next state write migrates them. */
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
 const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
@@ -75,16 +76,19 @@ const WORKTREE_DELETION_TARGET_READ_LIMIT = 5;
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
 const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
 const RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS = 5 * 60_000;
+/** Bounded retry of an immediate retained-disk deletion. */
+const RETAINED_WORKSPACE_DELETION_RETRY_MS = 15_000;
+/** The immediate deletion phase of the retained-disk lifecycle. */
 const retainedWorkspaceDeletionSchema = z.object({
   generation: z.string(),
   allocationId: z.string().nullable(),
   retryAt: z.number(),
 });
 /**
- * The unattended release. It is separate from the deletion record so the grace
- * period never blocks a create: a resume before expiry cancels this timer and
- * reuses the retained disk. `allocationId` is the provider's allocation that
- * used the disk, so a newer allocation with the same generation keeps it.
+ * The unattended release phase. The grace period never blocks a create: a
+ * resume before expiry cancels this phase and reuses the retained disk.
+ * `allocationId` is the provider's allocation that used the disk, so a newer
+ * allocation with the same generation keeps it.
  */
 const retainedWorkspaceReleaseSchema = z.object({
   generation: z.string(),
@@ -115,7 +119,39 @@ const retainedWorkspaceReleaseSchema = z.object({
  */
 const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
 type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
+type RetainedWorkspaceDeletion = z.infer<typeof retainedWorkspaceDeletionSchema>;
 type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
+/**
+ * The one retained-disk lifecycle record: a scheduled release or an immediate
+ * deletion, never both.
+ */
+const retainedWorkspaceLifecycleSchema = z.discriminatedUnion('phase', [
+  retainedWorkspaceReleaseSchema.extend({ phase: z.literal('release') }),
+  retainedWorkspaceDeletionSchema.extend({ phase: z.literal('deletion') }),
+]);
+type RetainedWorkspaceLifecycle = z.infer<typeof retainedWorkspaceLifecycleSchema>;
+
+/**
+ * Reads the canonical lifecycle record, falling back to the legacy split
+ * records when it is absent. An in-flight release owns the provider teardown,
+ * so it wins over a legacy deletion; otherwise immediate deletion wins over an
+ * unstarted release.
+ */
+function readRetainedWorkspaceLifecycle(
+  kv: DurableObjectStorage['kv']
+): RetainedWorkspaceLifecycle | undefined {
+  const canonical = kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY);
+  if (canonical !== undefined) return retainedWorkspaceLifecycleSchema.parse(canonical);
+  const release = retainedWorkspaceReleaseSchema
+    .optional()
+    .parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY));
+  const deletion = retainedWorkspaceDeletionSchema
+    .optional()
+    .parse(kv.get(RETAINED_WORKSPACE_DELETION_KEY));
+  if (release?.startedAt !== undefined) return { ...release, phase: 'release' };
+  if (deletion !== undefined) return { ...deletion, phase: 'deletion' };
+  return release === undefined ? undefined : { ...release, phase: 'release' };
+}
 
 /**
  * True when the stored record is still the same release attempt this pass read.
@@ -137,6 +173,23 @@ function isSameRetainedWorkspaceRelease(
   );
 }
 
+/**
+ * True when the stored record is still the same deletion attempt this pass read.
+ * The retry deadline is part of the identity: claiming an attempt moves it
+ * forward, so a concurrent pass that read the due record loses.
+ */
+function isSameRetainedWorkspaceDeletion(
+  current: RetainedWorkspaceDeletion | undefined,
+  expected: RetainedWorkspaceDeletion
+): current is RetainedWorkspaceDeletion {
+  return (
+    current !== undefined &&
+    current.generation === expected.generation &&
+    current.allocationId === expected.allocationId &&
+    current.retryAt === expected.retryAt
+  );
+}
+
 type WorktreeDeletionResult = { deleted: true; sessionIds: string[] };
 
 /**
@@ -146,6 +199,22 @@ type WorktreeDeletionResult = { deleted: true; sessionIds: string[] };
 export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   const flights = new Map<string, Promise<WorktreeDeletionResult>>();
   const nextRetryAt = (): number => Date.now() + ALARM_FAILURE_BACKOFF_MS;
+  const writeLifecycle = (lifecycle: RetainedWorkspaceLifecycle): void => {
+    kv.put(RETAINED_WORKSPACE_LIFECYCLE_KEY, lifecycle);
+    kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+    kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+  };
+  const clearLifecycle = (): void => {
+    kv.delete(RETAINED_WORKSPACE_LIFECYCLE_KEY);
+    kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+    kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+  };
+  const readRelease = (): RetainedWorkspaceRelease | undefined => {
+    const lifecycle = readRetainedWorkspaceLifecycle(kv);
+    if (lifecycle?.phase !== 'release') return undefined;
+    const { phase: _phase, ...release } = lifecycle;
+    return release;
+  };
   return {
     /**
      * Returns the deletion for `worktreeId` in flight or starts `run`. The flight ends when `run`
@@ -184,33 +253,46 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
       if (retryAt !== undefined && retryAt <= Date.now())
         kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, nextRetryAt());
     },
-    /** The retained disk still to destroy. */
-    retained: () =>
-      retainedWorkspaceDeletionSchema.optional().parse(kv.get(RETAINED_WORKSPACE_DELETION_KEY)),
-    retain(deletion: z.infer<typeof retainedWorkspaceDeletionSchema>): void {
-      kv.put(RETAINED_WORKSPACE_DELETION_KEY, deletion);
+    /** The retained disk still to destroy, from the active deletion phase. */
+    retained(): RetainedWorkspaceDeletion | undefined {
+      const lifecycle = readRetainedWorkspaceLifecycle(kv);
+      if (lifecycle?.phase !== 'deletion') return undefined;
+      const { phase: _phase, ...deletion } = lifecycle;
+      return deletion;
+    },
+    retain(deletion: RetainedWorkspaceDeletion): void {
+      const lifecycle = readRetainedWorkspaceLifecycle(kv);
+      // A started release already owns the provider teardown. Keep it instead
+      // of replacing it with a second destroy path; migrate a legacy record so
+      // the next state write leaves one canonical key.
+      if (lifecycle?.phase === 'release' && lifecycle.startedAt !== undefined) {
+        if (kv.get(RETAINED_WORKSPACE_LIFECYCLE_KEY) === undefined) writeLifecycle(lifecycle);
+        return;
+      }
+      // Immediate deletion replaces an unstarted release atomically.
+      writeLifecycle({ ...deletion, phase: 'deletion' });
     },
     forgetRetained(): void {
-      kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+      // Never clear a release phase that took ownership.
+      if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'deletion') return;
+      clearLifecycle();
     },
-    /** The unattended release of a retained disk, or undefined. */
-    release: (): RetainedWorkspaceRelease | undefined =>
-      retainedWorkspaceReleaseSchema.optional().parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY)),
+    /** The unattended release of a retained disk, from the active release phase. */
+    release: readRelease,
     /**
      * True once a release attempt has started. The provider teardown owns the disk, so a create
      * must not reuse it and a wake reports the retryable pending state.
      */
     releaseStarted(): boolean {
-      return (
-        retainedWorkspaceReleaseSchema.optional().parse(kv.get(RETAINED_WORKSPACE_RELEASE_KEY))
-          ?.startedAt !== undefined
-      );
+      return readRelease()?.startedAt !== undefined;
     },
     putRelease(release: RetainedWorkspaceRelease): void {
-      kv.put(RETAINED_WORKSPACE_RELEASE_KEY, release);
+      writeLifecycle({ ...release, phase: 'release' });
     },
     forgetRelease(): void {
-      kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
+      // Never clear a deletion phase that replaced a canceled release.
+      if (readRetainedWorkspaceLifecycle(kv)?.phase !== 'release') return;
+      clearLifecycle();
     },
     /**
      * True once an interactive route attached to this workspace. It survives
@@ -428,8 +510,7 @@ async function finishWorkspaceDeletion(
 function deletionLocation(
   owners: TeardownOwners
 ): 'cloudflare' | 'cloudflare-containers' | 'vercel' | 'aws' {
-  const provider = owners.provider.kind();
-  return provider === 'aws-ec2' ? 'aws' : provider;
+  return worktreeLocationProvider(owners.provider.kind());
 }
 
 /**
@@ -860,7 +941,7 @@ async function forwardWorktreeDeletion(
   sessionIds: readonly string[],
   operation: 'prepareDeletion' | 'delete'
 ): Promise<unknown> {
-  const payload = controlPlaneWorktreeDeletionPayloadSchema.parse({
+  const payload = worktreeDeletePayloadSchema.parse({
     worktreeId,
     directory,
     sessionIds: [...sessionIds],
@@ -939,10 +1020,11 @@ export async function scheduleRetainedWorkspaceDeletion(
   state: AllocationState
 ): Promise<void> {
   if (owners.teardown.retained()) return;
+  // A started release already owns the provider teardown; never replace it.
+  if (owners.teardown.releaseStarted()) return;
   const disk = await owners.provider.adapter().retainedWorkspace?.target();
   if (!disk) return;
-  // The immediate deletion wins over a scheduled release for the same disk.
-  owners.teardown.forgetRelease();
+  // Immediate deletion atomically replaces an unstarted release.
   owners.teardown.retain({
     generation: disk.generation,
     allocationId: state.allocationId,
@@ -1102,7 +1184,6 @@ export async function reconcileRetainedWorkspaceRelease(
           RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
         ),
     };
-    owners.teardown.putRelease(paced);
     if (current.startedAt !== undefined) {
       // A started release does not re-read the target: the provider's teardown
       // fence decides, so a record can never be cancelled after it committed.
@@ -1110,6 +1191,7 @@ export async function reconcileRetainedWorkspaceRelease(
       owners.teardown.putRelease(claimed);
       return { kind: 'claimed' as const, claimed };
     }
+    owners.teardown.putRelease(paced);
     const blocker = await retainedWorkspaceReleaseBlockerFor(db, await owners.allocation.read());
     if (blocker !== undefined) {
       cancel(current, blocker);
@@ -1236,13 +1318,30 @@ async function reconcileRetainedWorkspaceDeletion(
   if (!deletion || deletion.retryAt > Date.now()) return;
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
-  owners.teardown.retain({ ...deletion, retryAt: Date.now() + 15_000 });
-  if ((await provider.destroy({ generation: deletion.generation })) === 'retryable') return;
+  const claimed = await platform.enqueue(async () => {
+    const current = owners.teardown.retained();
+    // The record must still be the one read outside: a concurrent pass may have
+    // claimed this attempt, or an unstarted replacement may own the disk.
+    if (!isSameRetainedWorkspaceDeletion(current, deletion)) return undefined;
+    if (current.retryAt > Date.now()) return undefined;
+    // Persist the next retry deadline before the off-queue provider call, so a
+    // throw leaves a future deadline and another pass cannot claim it again.
+    const next = {
+      ...current,
+      retryAt: Date.now() + RETAINED_WORKSPACE_DELETION_RETRY_MS,
+    };
+    owners.teardown.retain(next);
+    return next;
+  });
+  if (claimed === undefined) return;
+  if ((await provider.destroy({ generation: claimed.generation })) === 'retryable') return;
   await platform.enqueue(async () => {
-    if (owners.teardown.retained()?.generation !== deletion.generation) return;
+    const current = owners.teardown.retained();
+    // A stale completion must not clear a replacement record.
+    if (!isSameRetainedWorkspaceDeletion(current, claimed)) return;
     owners.teardown.forgetRetained();
-    const current = await owners.allocation.read();
-    if (current.kind !== 'stopped' && current.allocationId === deletion.allocationId) {
+    const allocation = await owners.allocation.read();
+    if (allocation.kind !== 'stopped' && allocation.allocationId === claimed.allocationId) {
       await platform.dispatch({ type: 'provider-gone', at: Date.now() });
     }
   });

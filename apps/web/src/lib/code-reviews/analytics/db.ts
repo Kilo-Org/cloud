@@ -22,6 +22,7 @@ import {
 import type { CodeReviewAnalyticsManifestParseResult } from './contracts';
 import { getReviewAnalyticsEnabledFromConfig } from './settings';
 import type { ReviewAnalyticsOwner, ReviewAnalyticsPlatform } from './settings';
+import type { CommittedCodeReviewUsage } from '../db/code-reviews';
 
 export type FinalizeCompletedCodeReviewAnalyticsOutcome =
   | 'applied'
@@ -34,6 +35,7 @@ export type FinalizeCompletedCodeReviewAnalyticsResult = {
   outcome: FinalizeCompletedCodeReviewAnalyticsOutcome;
   currentStatus?: string;
   terminalReason?: string | null;
+  committedUsage?: CommittedCodeReviewUsage;
 };
 
 export async function finalizeCompletedCodeReviewWithAnalytics(input: {
@@ -278,10 +280,17 @@ export async function finalizeCompletedCodeReviewWithAnalytics(input: {
             inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
           )
         )
-        .returning({ id: cloud_agent_code_reviews.id });
+        .returning({
+          cli_session_id: cloud_agent_code_reviews.cli_session_id,
+          completed_at: cloud_agent_code_reviews.completed_at,
+          model: cloud_agent_code_reviews.model,
+          total_tokens_in: cloud_agent_code_reviews.total_tokens_in,
+          total_tokens_out: cloud_agent_code_reviews.total_tokens_out,
+        });
 
-      if (completed.length > 0) {
-        return { outcome: 'applied' };
+      const [committed] = completed;
+      if (committed) {
+        return { outcome: 'applied', committedUsage: committed };
       }
     }
 
@@ -504,7 +513,17 @@ function analyticsDashboardQuery(input: DashboardInput) {
         ) AS logical_rank
       FROM captured_results
     ), latest_logical AS MATERIALIZED (
-      SELECT * FROM logical_ranked WHERE logical_rank = 1
+      SELECT
+        *,
+        CASE
+          WHEN classification_confidence = 'low' THEN 0
+          WHEN impact_level = 'high' THEN 3
+          WHEN impact_level = 'medium' THEN 2
+          WHEN impact_level = 'low' THEN 1
+          ELSE 0 END AS impact_points,
+        (classification_confidence <> 'low' AND impact_level = 'high') AS is_high_impact
+      FROM logical_ranked
+      WHERE logical_rank = 1
     ), coverage_stats AS (
       SELECT
         COUNT(*)::int AS enrolled_completed_reviews,
@@ -539,24 +558,15 @@ function analyticsDashboardQuery(input: DashboardInput) {
     ), logical_summary AS (
       SELECT
         COUNT(*)::int AS tracked_prs,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'high'
-        ))::int AS high_impact_changes,
-        COALESCE(SUM(CASE
-          WHEN classification_confidence = 'low' THEN 0
-          WHEN impact_level = 'high' THEN 3
-          WHEN impact_level = 'medium' THEN 2
-          WHEN impact_level = 'low' THEN 1
-          ELSE 0 END), 0)::int AS estimated_impact_points,
+        (COUNT(*) FILTER (WHERE is_high_impact))::int AS high_impact_changes,
+        COALESCE(SUM(impact_points), 0)::int AS estimated_impact_points,
         (COUNT(*) FILTER (
           WHERE classification_confidence <> 'low' AND impact_level = 'low'
         ))::int AS impact_low,
         (COUNT(*) FILTER (
           WHERE classification_confidence <> 'low' AND impact_level = 'medium'
         ))::int AS impact_medium,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'high'
-        ))::int AS impact_high,
+        (COUNT(*) FILTER (WHERE is_high_impact))::int AS impact_high,
         (COUNT(*) FILTER (WHERE classification_confidence = 'low'))::int AS impact_unclassified
       FROM latest_logical
     ), distribution_rows AS (
@@ -598,15 +608,8 @@ function analyticsDashboardQuery(input: DashboardInput) {
       SELECT
         repository,
         COUNT(*)::int AS tracked_prs,
-        COALESCE(SUM(CASE
-          WHEN classification_confidence = 'low' THEN 0
-          WHEN impact_level = 'high' THEN 3
-          WHEN impact_level = 'medium' THEN 2
-          WHEN impact_level = 'low' THEN 1
-          ELSE 0 END), 0)::int AS estimated_impact_points,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'high'
-        ))::int AS high_impact_changes
+        COALESCE(SUM(impact_points), 0)::int AS estimated_impact_points,
+        (COUNT(*) FILTER (WHERE is_high_impact))::int AS high_impact_changes
       FROM latest_logical
       GROUP BY repository
     ), repository_findings AS (
@@ -659,8 +662,8 @@ function analyticsDashboardQuery(input: DashboardInput) {
         latest_logical.pr_author AS display_name,
         latest_logical.pr_author_github_id IS NULL AS limited_identity,
         latest_logical.finalized_at,
-        latest_logical.classification_confidence,
-        latest_logical.impact_level,
+        latest_logical.impact_points,
+        latest_logical.is_high_impact,
         COALESCE(logical_findings.critical_findings, 0)::int AS critical_findings,
         COALESCE(logical_findings.warning_findings, 0)::int AS warning_findings,
         COALESCE(logical_findings.suggestion_findings, 0)::int AS suggestion_findings
@@ -673,15 +676,8 @@ function analyticsDashboardQuery(input: DashboardInput) {
         (ARRAY_AGG(display_name ORDER BY finalized_at DESC, display_name))[1] AS display_name,
         BOOL_OR(limited_identity) AS limited_identity,
         COUNT(*)::int AS tracked_prs,
-        COALESCE(SUM(CASE
-          WHEN classification_confidence = 'low' THEN 0
-          WHEN impact_level = 'high' THEN 3
-          WHEN impact_level = 'medium' THEN 2
-          WHEN impact_level = 'low' THEN 1
-          ELSE 0 END), 0)::int AS estimated_impact_points,
-        (COUNT(*) FILTER (
-          WHERE classification_confidence <> 'low' AND impact_level = 'high'
-        ))::int AS high_impact_prs,
+        COALESCE(SUM(impact_points), 0)::int AS estimated_impact_points,
+        (COUNT(*) FILTER (WHERE is_high_impact))::int AS high_impact_prs,
         COALESCE(SUM(critical_findings), 0)::int AS critical_findings,
         COALESCE(SUM(warning_findings), 0)::int AS warning_findings,
         COALESCE(SUM(suggestion_findings), 0)::int AS suggestion_findings,

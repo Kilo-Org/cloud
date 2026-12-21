@@ -17,6 +17,7 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
+import { preparedHoldAccountMaskSql } from '../subjects/selected-sso';
 
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
@@ -72,12 +73,7 @@ export function identityStoreGrantsLive(
           const grantIds = sql.param(pairs.map(pair => pair.sid));
           // A prepared authority hold masks an otherwise active account as blocked while a
           // removal is in flight. The grant is still the user's: the hold clears on its own.
-          const accountHeld = sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-            SELECT 1 FROM uts.authority_holds AS h
-            WHERE h.subject = ${accounts.id}
-              AND h.state = 'prepared'
-              AND h.saved_status = 'active'
-          ))`;
+          const accountHeld = preparedHoldAccountMaskSql(accounts.status, accounts.id);
           const rows = await db
             .selectDistinct({
               user_id: refreshGrants.accountId,

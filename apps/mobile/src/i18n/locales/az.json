@@ -420,7 +420,6 @@
       "testIncomplete": "Provayder yoxlamanı bitməzdən əvvəl dayandırdı. Yenidən cəhd et.",
       "testUnsupportedProvider": "Bu provayder artıq dəstəklənmir. Açarı sil.",
       "testUnreadableKey": "Saxlanılan açar deşifrə edilib oxuna bilmədi. Sonra yenidən cəhd et.",
-      "testDeprecatedProvider": "Bu provayder köhnəlmişdir, buna görə də onun açarı yoxlana bilməz.",
       "keyManagedByCodingPlan": "Bu provayderin açarı kodlaşdırma planı tərəfindən idarə olunur və açar yalnız oxumaq üçündür. Öz açarını əlavə etmək üçün kodlaşdırma planını ləğv et.",
       "providerUnavailable": "Bu provayder hələ istifadəyə verilməyib, ona görə də onun üçün açar əlavə edə bilməzsən.",
       "testFailed": "Açar yoxlaması uğursuz oldu. Yenidən cəhd et.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Bütün açar blokunu BEGIN sətrindən END sətrinə qədər yapışdır.",
       "privateKeyEncrypted": "Bu açar bloku parol ifadəsi ilə qorunur. Parol ifadəsi olmayan xidmət hesabı açarını yapışdır.",
       "names": {
-        "codestral": "Yalnız köhnə Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ilə daxil ol)",
         "xiaomi": "Xiaomi (istifadəyə görə ödəniş)",
@@ -5244,5 +5242,24 @@
       "notifications": "bildiriş|xəbərdarlıq",
       "privacy": "analitika|izləmə"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlaşdırma Planları",
+    "profileSubtitle": "Kodlaşdırma Planı abunəliklərinizə baxın",
+    "intro": "Kilo Kreditləri ilə ödənilən provayder planları.",
+    "emptyTitle": "Kodlaşdırma Planı yoxdur",
+    "emptyDescription": "Abunə olduğunuz Kodlaşdırma Planları burada görünəcək.",
+    "sectionLive": "Aktiv planlar",
+    "sectionEnded": "Bitmiş planlar",
+    "statusCanceled": "Ləğv edilib",
+    "priceMonthly": "Ayda {{amount}}",
+    "priceForDays": "{{amount}} hər {{days}} gündən bir",
+    "billingDateEndedAt": "Bitmə tarixi",
+    "billingDateGraceExpires": "Güzəşt müddəti bitir",
+    "billingDateAccessEnds": "Giriş bitir",
+    "billingDateRenewsAt": "Yenilənir",
+    "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
+    "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
   }
 }

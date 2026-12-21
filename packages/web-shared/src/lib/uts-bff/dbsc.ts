@@ -11,6 +11,7 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import { z } from 'zod';
+import { isLoopbackHostname } from '../loopback-host';
 import { cookieValues } from './browser-session-config';
 
 /**
@@ -71,8 +72,7 @@ export function dbscRegistrationEnabled(
 export function dbscOriginSupported(appOrigin: string): boolean {
   const url = new URL(appOrigin);
   return (
-    url.protocol === 'https:' ||
-    (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname))
   );
 }
 

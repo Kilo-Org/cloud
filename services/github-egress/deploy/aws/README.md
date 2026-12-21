@@ -355,15 +355,18 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
 - **Protected listener/ALB changes (manual admin apply):** Changes to `HttpsListener` (such as
   upgrading `SslPolicy` to `ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07`) are
   intentionally blocked by both `stack-policy.json` and `deploy.sh`, and `CiDeployRole` holds only
-  read-only `elasticloadbalancing:Describe*` permissions. Apply listener changes once with an AWS
-  admin role before the next automated CI deploy using a scoped temporary override policy so
-  subsequent CI deploys see zero diff on `HttpsListener`:
+  read-only `elasticloadbalancing:Describe*` permissions. `template.egress.json` on `main` must
+  always match the live `HttpsListener.SslPolicy` (currently `ELBSecurityPolicy-TLS13-1-2-2021-06`)
+  so automated CI deploys see zero diff. To upgrade `SslPolicy`, first apply a local candidate
+  template (`template.egress.candidate.json`) with the new `SslPolicy` using an AWS admin role on
+  account `098250135336`, verify live readback, and only then merge that same `SslPolicy` update to
+  `template.egress.json` (and remove the `PQC-018` waiver in `scripts/pqc-crypto-guard.mjs`):
 
   ```sh
   aws cloudformation update-stack \
     --region us-east-1 \
     --stack-name github-egress \
-    --template-body file://services/github-egress/deploy/aws/template.egress.json \
+    --template-body file://template.egress.candidate.json \
     --no-use-previous-template \
     --capabilities CAPABILITY_IAM \
     --parameters \

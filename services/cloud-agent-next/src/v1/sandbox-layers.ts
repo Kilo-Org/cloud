@@ -31,8 +31,13 @@ import {
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../shared/environment-workspace.js';
 import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
-import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
-import { PROVIDER_SIZES } from './admission.js';
+import {
+  internalProviderOf,
+  placementOfAllocation,
+  type V1Provider,
+  type V1Size,
+} from '../sandbox-v1-catalog.js';
+import type { V1ResolvedPlacement } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
 import {
   aadBoundGcpKmsEnvelopeSchema,
@@ -181,11 +186,8 @@ function placementOfSavedAllocation(
 ): { provider: V1Provider; size: V1Size } | undefined {
   const allocation = sandboxAllocationSchema.safeParse(saved);
   if (allocation.success && isRetiredSandboxAllocation(allocation.data)) return undefined;
-  for (const provider of Object.keys(PROVIDER_SIZES) as V1Provider[]) {
-    for (const [size, allocation] of Object.entries(PROVIDER_SIZES[provider])) {
-      if (allocation === saved) return { provider, size: size as V1Size };
-    }
-  }
+  const placement = placementOfAllocation(saved);
+  if (placement !== null) return placement;
   throw invalid(
     'unsupported_environment_allocation',
     'The environment uses a sandbox allocation this API cannot request; specify provider and size'
@@ -566,7 +568,7 @@ export async function resolveSandboxLayers(
   // The provider stores the final merged secrets: a profile may add a secret or
   // override the environment's representation. Validate before any registration.
   const secretError = networkSecretProviderError(
-    placement.provider === 'kilo-managed' ? 'cloudflare-containers' : 'aws-ec2',
+    internalProviderOf(placement.provider),
     profile?.networkSecrets
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);

@@ -15,7 +15,7 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
 import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
-import type { V1Size } from './admission.js';
+import { sizesForProvider } from '../sandbox-v1-catalog.js';
 import {
   assertBillableBalance,
   assertSandboxV1Enabled,
@@ -23,7 +23,6 @@ import {
   assertWorkspaceInputOwnership,
   entitledProviders,
   loadWorkspaceForOwner,
-  PROVIDER_SIZES,
   resolvePlacement,
   sandboxV1Enabled,
   uncachedRead,
@@ -61,6 +60,8 @@ import {
   fileReadQuerySchema,
   interactionsResponse,
   meSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
   optionsSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
@@ -212,7 +213,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           providers: providers.map(provider => ({
             provider: provider.provider,
             persistence: provider.persistence,
-            sizes: Object.keys(PROVIDER_SIZES[provider.provider]) as V1Size[],
+            sizes: sizesForProvider(provider.provider),
           })),
           defaultProvider: providers[0]?.provider ?? null,
           idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },
@@ -974,7 +975,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       // No balance check: a live answer queues nothing, and the shared answer admission checks
       // the balance before a reply that continues a settled turn.
       await replyInteraction(c.env, auth, chat, iid, body.answers, requestContext(c));
-      return json({ replied: true });
+      return json(replyInteractionResponseSchema.parse({ replied: true }));
     },
 
     'POST /v1/chats/:id/interactions/:iid/reject': async (c, auth) => {
@@ -989,7 +990,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         });
       }
       await rejectInteraction(c.env, auth, chat, iid, requestContext(c));
-      return json({ rejected: true });
+      return json(rejectInteractionResponseSchema.parse({ rejected: true }));
     },
 
     'POST /v1/chats/:id/interrupt': async (c, auth) => {

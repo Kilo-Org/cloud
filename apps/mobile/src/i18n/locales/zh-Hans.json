@@ -419,7 +419,6 @@
       "testIncomplete": "提供商在测试完成前结束了测试。请重试。",
       "testUnsupportedProvider": "此提供商已不再受支持。请移除该密钥。",
       "testUnreadableKey": "无法读取已存储的密钥。请稍后重试。",
-      "testDeprecatedProvider": "此提供商已弃用，因此其密钥无法测试。",
       "keyManagedByCodingPlan": "编程套餐管理着此提供商的密钥，该密钥为只读。要添加你自己的密钥，请先取消编程套餐。",
       "providerUnavailable": "此提供商尚未开放，因此无法为其添加密钥。",
       "testFailed": "密钥测试失败。请重试。",
@@ -436,7 +435,6 @@
       "privateKeyBlockRequired": "请粘贴完整密钥块，从 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此密钥块受口令保护。请粘贴不含口令的服务账号密钥。",
       "names": {
-        "codestral": "旧版仅 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登录）",
         "xiaomi": "Xiaomi（按量付费）",
@@ -5156,5 +5154,24 @@
       "notifications": "提醒|推送|通知",
       "privacy": "数据分析|跟踪|隐私"
     }
+  },
+  "codingPlans": {
+    "title": "编程计划",
+    "profileSubtitle": "查看你的编程计划订阅",
+    "intro": "使用 Kilo Credits 支付的服务商计划。",
+    "emptyTitle": "没有编程计划",
+    "emptyDescription": "你订阅的编程计划将显示在这里。",
+    "sectionLive": "生效中的计划",
+    "sectionEnded": "已结束的计划",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "结束于",
+    "billingDateGraceExpires": "宽限期结束",
+    "billingDateAccessEnds": "访问结束",
+    "billingDateRenewsAt": "续订于",
+    "attentionPastDue": "需在 {{date}} 前恢复付款。",
+    "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
+    "staleRefresh": "无法刷新你的编程计划。"
   }
 }

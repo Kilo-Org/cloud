@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -26,9 +27,9 @@ export type Tier = 'returning' | 'new' | 'invite';
 const callbackAuthErrors = new Set([
   'BLOCKED',
   'DIFFERENT-OAUTH',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
+  PENDING_LINK_FAILURES.accountAlreadyLinked,
+  PENDING_LINK_FAILURES.providerAlreadyLinked,
+  PENDING_LINK_FAILURES.linkingFailed,
   'SIGNUP-RATE-LIMITED',
   'SIGNUP-STEP-UP',
   'SIGNUP-UNAVAILABLE',

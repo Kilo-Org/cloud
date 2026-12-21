@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BITBUCKET_REVIEW_ENV_KEYS,
+  BITBUCKET_REVIEW_INPUT_FILE_NAME,
+  isBitbucketReviewInputPath,
+} from '../shared/bitbucket-review-target.js';
+import {
   bitbucketReviewInputPath,
   bitbucketReviewScratchDirectory,
   buildCommandGuardBashPermissions,
@@ -569,6 +574,23 @@ describe('code-review command guard policy', () => {
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
     }
+  });
+
+  it('derives Bitbucket scratch paths and env keys from the shared contract', () => {
+    const reviewId = '00000000-0000-4000-8000-000000000001';
+    const inputPath = bitbucketReviewInputPath(reviewId);
+    expect(bitbucketReviewScratchDirectory(reviewId)).toBe(`/tmp/bb-${reviewId}`);
+    expect(inputPath).toBe(`/tmp/bb-${reviewId}/${BITBUCKET_REVIEW_INPUT_FILE_NAME}`);
+    expect(isBitbucketReviewInputPath(inputPath)).toBe(true);
+    expect(isBitbucketReviewInputPath(inputPath.toUpperCase())).toBe(true);
+    expect(isBitbucketReviewInputPath('/tmp/bb-other/input.json')).toBe(false);
+    expect(BITBUCKET_REVIEW_ENV_KEYS).toEqual([
+      'BITBUCKET_TOKEN',
+      'KILO_BITBUCKET_WORKSPACE_SLUG',
+      'KILO_BITBUCKET_WORKSPACE_UUID',
+      'KILO_BITBUCKET_REPOSITORY_SLUG',
+      'KILO_BITBUCKET_REPOSITORY_UUID',
+    ]);
   });
 });
 

@@ -3,6 +3,7 @@ import {
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
+import { captureMessage } from '@sentry/nextjs';
 import {
   checkEmailSignInEligibility,
   isSendBudgetRefused,
@@ -10,6 +11,7 @@ import {
 import {
   countAdmissionCondition,
   KeyCollisionError,
+  PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   verifyAdmissionAsync,
 } from '@/lib/auth/native-admission';
@@ -39,6 +41,7 @@ const mockIsSendBudgetRefused = jest.mocked(isSendBudgetRefused);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockCountAdmissionCondition = jest.mocked(countAdmissionCondition);
 const mockReportAttestedKeyCollision = jest.mocked(reportAttestedKeyCollision);
+const mockCaptureMessage = jest.mocked(captureMessage);
 
 const VALID_KEY_ID = 'A'.repeat(43);
 
@@ -237,6 +240,26 @@ describe('POST /api/auth/native/otp', () => {
     expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
     expect(mockCreateSignInCode).not.toHaveBeenCalled();
     expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 when the Play Integrity decode budget is exhausted', async () => {
+    mockVerifyAdmissionAsync.mockRejectedValue(new PlayIntegrityDecodeBudgetExhaustedError(42));
+
+    const response = await POST(
+      createRequest({ email: 'user@example.com', admission: VALID_ADMISSION })
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'ADMISSION_UNAVAILABLE',
+    });
+    expect(mockCheckEmailSignInEligibility).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
+    // Exhausted decode budget is its own retryable fault, not a generic
+    // provider outage reported to Sentry as unavailable.
+    expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_admission_unavailable');
   });
 
   it('keeps the legacy flow and counts it when admission is absent', async () => {

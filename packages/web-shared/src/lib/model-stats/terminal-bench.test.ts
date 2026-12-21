@@ -5,18 +5,18 @@ import {
   summarizeTerminalBench,
   terminalBenchFor,
 } from './terminal-bench';
-import { getModelStatsSnapshot } from './model-stats-cache';
+import { getCatalogModelStatsSnapshot } from './model-stats-cache';
 import type {
-  ModelStatsCacheEntry,
+  ModelStatsCatalogEntry,
+  ModelStatsCatalogSnapshot,
   ModelStatsLoadClient,
-  ModelStatsSnapshot,
 } from './model-stats-cache';
 
 jest.mock('./model-stats-cache', () => ({
-  getModelStatsSnapshot: jest.fn(),
+  getCatalogModelStatsSnapshot: jest.fn(),
 }));
 
-const mockSnapshot = jest.mocked(getModelStatsSnapshot);
+const mockSnapshot = jest.mocked(getCatalogModelStatsSnapshot);
 
 const summary = { overallScore: 0.551, avgAttemptCostUsd: 53.37 };
 
@@ -25,7 +25,6 @@ function benchmarks(
 ) {
   return {
     kiloBench: {
-      overallScore: 0.4,
       evals: {
         'terminal-bench': {
           taskSource: 'terminal-bench',
@@ -51,25 +50,27 @@ function benchmarks(
   };
 }
 
-type RowOverrides = Partial<Omit<ModelStats, 'benchmarks'>> & { benchmarks?: unknown };
+type RowOverrides = Partial<Pick<ModelStats, 'openrouterId' | 'isActive' | 'isStealth'>> & {
+  benchmarks?: unknown;
+};
 
-function row(overrides: RowOverrides = {}): ModelStatsCacheEntry {
+function row(overrides: RowOverrides = {}): ModelStatsCatalogEntry {
+  const value = 'benchmarks' in overrides ? overrides.benchmarks : benchmarks();
   return {
     stat: {
-      openrouterId: 'openai/model',
-      isActive: true,
-      isStealth: false,
-      benchmarks: benchmarks(),
-      ...overrides,
-    } as ModelStats,
+      openrouterId: overrides.openrouterId ?? 'openai/model',
+      isActive: 'isActive' in overrides ? (overrides.isActive ?? null) : true,
+      isStealth: overrides.isStealth ?? false,
+      benchmarks: value as ModelStatsCatalogEntry['stat']['benchmarks'],
+    },
     verification: undefined,
   };
 }
 
 function snapshot(
-  entries: readonly ModelStatsCacheEntry[],
+  entries: readonly ModelStatsCatalogEntry[],
   customLlmIds: ReadonlySet<string> = new Set()
-): ModelStatsSnapshot {
+): ModelStatsCatalogSnapshot {
   return { entries, observedAt: Date.now(), generation: 0, customLlmIds };
 }
 

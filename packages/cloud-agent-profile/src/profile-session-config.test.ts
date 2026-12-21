@@ -433,6 +433,24 @@ describe('the Web and session resolution', () => {
     expect(merged.resolvedProfileId).toBe(PROFILE_ID);
   });
 
+  it('forwards includePersonalDefault false for organization-scoped sessions', async () => {
+    getEffectiveDefaultProfileId.mockResolvedValue(DEFAULT_PROFILE_ID);
+
+    const merged = await mergeProfileConfiguration(fakeDb(), {
+      owner: { type: 'organization', id: 'org-1' },
+      userId: 'user-1',
+      includePersonalDefault: false,
+    });
+
+    expect(getEffectiveDefaultProfileId).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      'org-1',
+      { includePersonalDefault: false }
+    );
+    expect(merged.resolvedProfileId).toBe(DEFAULT_PROFILE_ID);
+  });
+
   it('starts the repository binding and default lookups concurrently', async () => {
     let resolveBinding!: (profileId: string | null) => void;
     const bindingLookup = new Promise<string | null>(resolve => {

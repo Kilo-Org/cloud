@@ -1,4 +1,5 @@
 import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/app-shared/organizations';
+import { jest } from '@jest/globals';
 import {
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_DETECTOR_LIMITS,
@@ -20,6 +21,7 @@ import {
   enforcedEnkryptInputDetectors,
   storableEnkryptInputDetectors,
 } from './detectors';
+import type * as detectorsModule from './detectors';
 
 const rule: EnkryptPolicyRule = {
   id: 'priv-1',
@@ -249,14 +251,39 @@ describe('enforcedEnkryptInputDetectors', () => {
     const enforced = enforcedEnkryptInputDetectors(detectors);
 
     expect(enabledEnkryptDetectorIds(enforced)).toEqual(['injection_attack', 'pii']);
-    expect(enforced.injection_attack).toBe(detectors.injection_attack);
     expect(ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS).toBe(
       APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS
     );
     const configurable: readonly EnkryptDetectorId[] = ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS;
+    for (const id of configurable) {
+      expect(enforced[id]).toBe(detectors[id]);
+    }
     for (const id of ENKRYPT_DETECTOR_IDS.filter(id => !configurable.includes(id))) {
       expect(enforced[id]).toEqual(createDefaultEnkryptInputDetectors()[id]);
       expect(enforced[id].enabled).toBe(false);
+    }
+  });
+
+  it('derives the enforced set from the shared configurable detector constant', async () => {
+    jest.doMock('@kilocode/app-shared/organizations', () => ({
+      ...(jest.requireActual('@kilocode/app-shared/organizations') as object),
+      ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS: ['injection_attack', 'toxicity'],
+    }));
+    try {
+      let reloaded: typeof detectorsModule | undefined;
+      await jest.isolateModulesAsync(async () => {
+        reloaded = await import('./detectors');
+      });
+      if (!reloaded) throw new Error('detectors did not load');
+      const detectors = reloaded.createDefaultEnkryptInputDetectors();
+      detectors.toxicity.enabled = true;
+      detectors.pii.enabled = true;
+      const enforced = reloaded.enforcedEnkryptInputDetectors(detectors);
+
+      expect(enforced.toxicity).toBe(detectors.toxicity);
+      expect(enforced.pii.enabled).toBe(false);
+    } finally {
+      jest.dontMock('@kilocode/app-shared/organizations');
     }
   });
 

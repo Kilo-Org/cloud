@@ -204,9 +204,10 @@ import {
 import {
   backingTokenGrantScope,
   invalidateUtsRuntimeHandleVerificationCache,
-  isUtsRuntimeHandle,
   matchesRuntimeProxyGrantHandle,
+  resolveRuntimeHandleIssuer,
   RUNTIME_PROXY_GRANT_KEY,
+  runtimeHandleVerificationMethod,
   runtimeProxyClaimsMatchFence,
   runtimeProxyGrantSchema,
   sameRuntimeProxyGrantFence,
@@ -216,14 +217,13 @@ import {
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,
-  recordSandboxAttempt,
   sandboxStateAfterStop,
+  sandboxStateForAttempt,
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
   sandboxGrantSelected,
 } from '../../uts-sandbox-grant.js';
-import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import {
   SCOPE_BACKING_DENIED,
@@ -2705,6 +2705,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    // An invalid RUNTIME_HANDLE_ISSUER denies issuance for every runtime kind.
+    if (resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER) === null) return null;
     const delegation = await this.readUtsRuntimeDelegation();
     if (delegation !== undefined) {
       if (this.hasFactoryGrant()) return null;
@@ -2932,12 +2934,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       secret = null;
     }
     const issuer = await this.runtimeHandleIssuer();
+    const method = runtimeHandleVerificationMethod(issuer, handle);
     const claims =
-      issuer === 'uts'
-        ? isUtsRuntimeHandle(handle)
-          ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
-          : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
-        : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle);
+      method === 'uts'
+        ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+        : method === 'legacy'
+          ? verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
+          : null;
     const [storedGrant, authorization, delegation] = await Promise.all([
       this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
       this.runtimeProxyBacking(),
@@ -4518,7 +4521,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * The handle issuer by runtime kind, never as a fallback: the selected UTS issuer serves user
    * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
    */
-  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts'> {
+  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts' | null> {
+    const deployment = resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    // An invalid RUNTIME_HANDLE_ISSUER denies issuance and verification for every runtime kind.
+    if (deployment === null) return null;
     if (await this.isReservedBot()) return 'legacy';
     // Delegated-runtime handles have no sandbox grant yet; verify with the matched Worker issuer.
     if ((await this.readUtsRuntimeDelegation()) !== undefined) return 'legacy';
@@ -4527,7 +4533,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
   private async sandboxGrantSelected(): Promise<boolean> {
-    const issuer = localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    const issuer = resolveRuntimeHandleIssuer(this.env.RUNTIME_HANDLE_ISSUER);
     // An unset or explicit `legacy` issuer keeps the Worker handle; any other value is a
     // misconfiguration and must not silently fall back to a legacy issuance.
     if (issuer === null) throw new Error('RUNTIME_HANDLE_ISSUER has an invalid value');
@@ -9553,10 +9559,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
     }
-    if (view.state !== 'unknown' && (await this.sandboxGrantSelected())) {
-      await recordSandboxAttempt(this.ctx.storage, view.attemptId);
-    }
-    await this.ctx.storage.put(ROUTE_KEY, view);
+    const grant =
+      view.state === 'unknown'
+        ? await sandboxStateForAttempt(this.ctx.storage, null)
+        : (await this.sandboxGrantSelected())
+          ? await sandboxStateForAttempt(this.ctx.storage, view.attemptId)
+          : null;
+    // The route view and the grant attempt it mirrors are one atomic storage write.
+    await this.ctx.storage.put({
+      [ROUTE_KEY]: view,
+      ...(grant === null ? {} : { [grant.key]: grant.value }),
+    });
     this.route = view;
   }
 

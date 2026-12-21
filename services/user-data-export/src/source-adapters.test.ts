@@ -181,6 +181,7 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'impactAdvocateParticipantUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -359,6 +360,7 @@ describe('warehouse availability probe', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -371,6 +373,7 @@ describe('warehouse availability probe', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -426,6 +429,7 @@ describe('source adapters', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -438,6 +442,7 @@ describe('source adapters', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -722,6 +727,114 @@ describe('source adapters', () => {
 
     const sessionIds = page?.records.filter(record => record.field === 'session_id');
     expect(sessionIds?.map(record => record.value)).toEqual(['session-1', 'session-1']);
+  });
+
+  it('exports cloud agent feedback fields and serializes recent messages', async () => {
+    const row = {
+      id: 'feedback-1',
+      cloud_agent_session_id: 'session-1',
+      session_type: 'cloud-agent',
+      model: 'synthetic-model',
+      repository: 'acme/synthetic-repo',
+      is_streaming: true,
+      message_count: 7,
+      feedback_text: 'Synthetic feedback canary',
+      recent_messages: [
+        { role: 'user', text: 'synthetic conversation canary', ts: 1 },
+        { role: 'assistant', text: 'synthetic reply canary', ts: 2 },
+      ],
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'cloud_agent_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('WHERE kilo_user_id = $1'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(page?.records).toEqual([
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'cloud_agent_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'session_type',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'model',
+        value: 'synthetic-model',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'repository',
+        value: 'acme/synthetic-repo',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'is_streaming',
+        value: true,
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'message_count',
+        value: '7',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'recent_messages',
+        value:
+          '[{"role":"user","text":"synthetic conversation canary","ts":1},' +
+          '{"role":"assistant","text":"synthetic reply canary","ts":2}]',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('scopes cloud agent feedback to the organization and pages on its id', async () => {
+    const { adapters, warehouseCalls } = harness([
+      {
+        id: 'feedback-2',
+        cloud_agent_session_id: null,
+        session_type: null,
+        model: null,
+        repository: null,
+        is_streaming: null,
+        message_count: null,
+        feedback_text: 'Synthetic org feedback',
+        recent_messages: null,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_feedback');
+
+    const page = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      cursor: { key: ['feedback-1'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[0]?.values).toEqual(['org-1', 'feedback-1', 1]);
+    expect(page?.nextCursor).toEqual({ key: ['feedback-2'] });
   });
 
   it('feeds a cli session cursor back as both position bounds', async () => {
@@ -2025,6 +2138,104 @@ describe('source adapters', () => {
     const page = await requireAdapter(adapters, 'audiences').readPage?.(READ_PAGE_INPUT);
 
     expect(page?.records).toEqual([{ source: 'audiences', field: 'email', value: null }]);
+  });
+
+  const IMPACT_ADVOCATE_PARTICIPANT_ROW = {
+    id: 'participant-canary-1',
+    program_key: 'kiloclaw',
+    advocate_id: 'advocate-canary-1',
+    advocate_account_id: 'account-canary-1',
+    opaque_referral_identifier: 'referral-canary-opaque',
+    contact_email: 'canary-participant@example.test',
+    locale: 'en-US',
+    country_code: 'US',
+    registration_state: 'registered',
+    last_error_code: 'canary_error',
+    last_error_message: 'canary error message',
+    created_at: '2026-03-04T09:15:00.000Z',
+  };
+
+  it('emits every stored participant field keyed by the participant id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_id',
+        value: 'advocate-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_account_id',
+        value: 'account-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'opaque_referral_identifier',
+        value: 'referral-canary-opaque',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'contact_email',
+        value: 'canary-participant@example.test',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'locale',
+        value: 'en-US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'country_code',
+        value: 'US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'registration_state',
+        value: 'registered',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['participant-canary-1'] });
+  });
+
+  it('scopes the participant read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['participant-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'participant-canary-0', 100]);
+  });
+
+  it('refuses an organization read of participant data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
   });
 
   const ORB_ROW = {

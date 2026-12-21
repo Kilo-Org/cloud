@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { UtsBotKeyLookupResult, UtsPatLookupResult } from '@kilocode/uts-contracts';
+import {
+  PAT_HASH_PATTERN,
+  PatHashSchema,
+  type UtsBotKeyLookupResult,
+  type UtsPatLookupResult,
+  type UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import {
   MAX_LOOKUP_CHAINS,
   PAT_LOOKUP_DEADLINE_MS,
@@ -135,6 +142,32 @@ function botKeyRow(botKeyId = crypto.randomUUID()): BotKeyRow {
     audience: 'kilo-gateway',
     scope: 'kilo-gateway:inference',
     validUntil: new Date(Date.now() + 86_400_000),
+  };
+}
+
+const SSO_ORGANIZATION = 'org_workos_pat';
+const SSO_CONNECTION = 'conn_workos_pat';
+
+function liveSso(connection = SSO_CONNECTION): UtsSsoResolveResponse {
+  return {
+    outcome: 'ok',
+    appOrganizationId: '00000000-0000-4000-8000-000000000001',
+    orgName: 'Org',
+    workosOrganizationId: SSO_ORGANIZATION,
+    workosConnectionIds: [connection],
+    workosConnectionId: connection,
+    verifiedDomains: [],
+    enforcement: 'required',
+  };
+}
+
+function ssoPatRow(overrides: Partial<PatRow> = {}): PatRow {
+  return {
+    ...patRow('pat-sso'),
+    orgId: crypto.randomUUID(),
+    ssoOrg: SSO_ORGANIZATION,
+    ssoConnectionId: SSO_CONNECTION,
+    ...overrides,
   };
 }
 
@@ -861,6 +894,187 @@ describe('the credential hash lookup', () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('requires the original WorkOS connection of an org-bound PAT to be live', async () => {
+    const row = ssoPatRow();
+    let response: UtsSsoResolveResponse = liveSso();
+    const calls: unknown[] = [];
+    const sso: SsoAuthority = async input => {
+      calls.push(input);
+      return response;
+    };
+    const lookup = () =>
+      lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso);
+
+    expect((await lookup()).status).toBe('found');
+    expect(calls).toEqual([{ kind: 'connection', workosConnectionId: SSO_CONNECTION }]);
+
+    response = liveSso('conn_rotated');
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'not_found' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'misconfigured', reason: 'multiple_connections' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+  });
+
+  it('fails closed as unavailable when the SSO authority cannot answer', async () => {
+    const row = ssoPatRow();
+    const retry: SsoAuthority = async () => ({ outcome: 'retry' });
+    const throws: SsoAuthority = async () => {
+      throw new Error('authority down');
+    };
+    for (const sso of [retry, throws]) {
+      expect(
+        await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso)
+      ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    }
+  });
+
+  it('answers unavailable when an SSO PAT has no connection or authority port', async () => {
+    let calls = 0;
+    const sso: SsoAuthority = async () => {
+      calls += 1;
+      return liveSso();
+    };
+    for (const row of [
+      ssoPatRow({ ssoConnectionId: null }),
+      { ...ssoPatRow(), ssoConnectionId: undefined },
+    ]) {
+      expect(
+        await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso)
+      ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+    }
+    expect(calls).toBe(0);
+    expect(
+      await lookupPatHash(HASH, async () => ssoPatRow(), 4, lookupLimiter(), Date.now(), 'target')
+    ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+  });
+
+  it('keeps a timed-out lookup lease until its SSO authority read settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const ssoWork = Promise.withResolvers<UtsSsoResolveResponse>();
+      const sso: SsoAuthority = () => ssoWork.promise;
+      const pending = lookupPatHash(
+        HASH,
+        async () => {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          return ssoPatRow();
+        },
+        1,
+        limiter,
+        now,
+        'target',
+        sso
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(limiter.leases.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS - 2000);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(limiter.inflight.size).toBe(0);
+      expect(
+        await lookupPatHash(
+          HASH,
+          async () => ssoPatRow(),
+          1,
+          limiter,
+          now + PAT_LOOKUP_DEADLINE_MS,
+          'target',
+          sso
+        )
+      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      ssoWork.resolve(liveSso());
+      await ssoWork.promise;
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      expect(limiter.leases.size).toBe(0);
+      expect(
+        await lookupPatHash(
+          HASH,
+          async () => ssoPatRow(),
+          1,
+          limiter,
+          now + PAT_LOOKUP_DEADLINE_MS,
+          'target',
+          sso
+        )
+      ).toEqual(expect.objectContaining({ status: 'found' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a timed-out lookup lease as soon as its store settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const limiter = lookupLimiter();
+      const work = Promise.withResolvers<PatRow | null>();
+      const timedOut = lookupPatHash(HASH, () => work.promise, 1, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await timedOut).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      work.resolve(null);
+      await work.promise;
+      expect(limiter.leases.size).toBe(0);
+      expect(limiter.inflight.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips the SSO authority for personal and non-SSO org PATs', async () => {
+    let calls = 0;
+    const sso: SsoAuthority = async () => {
+      calls += 1;
+      return liveSso();
+    };
+    const personal = patRow();
+    const nonSsoOrg = {
+      ...patRow(),
+      orgId: crypto.randomUUID(),
+      ssoOrg: null,
+      ssoConnectionId: null,
+    };
+    for (const row of [personal, nonSsoOrg]) {
+      expect(
+        (await lookupPatHash(HASH, async () => row, 4, lookupLimiter(), Date.now(), 'target', sso))
+          .status
+      ).toBe('found');
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('accepts exactly the hashes the request contract accepts', async () => {
+    expect(PAT_HASH_PATTERN.test(HASH)).toBe(true);
+    const hashes = [
+      HASH,
+      '0'.repeat(64),
+      'f'.repeat(64),
+      HASH.slice(1),
+      `${HASH}0`,
+      HASH.toUpperCase(),
+      'g'.repeat(64),
+    ];
+    for (const hash of hashes) {
+      let storeCalled = false;
+      const result = await lookupPatHash(
+        hash,
+        async () => {
+          storeCalled = true;
+          return null;
+        },
+        4,
+        lookupLimiter()
+      );
+      const accepted = PatHashSchema.safeParse(hash).success;
+      expect(PAT_HASH_PATTERN.test(hash), hash).toBe(accepted);
+      expect(storeCalled, hash).toBe(accepted);
+      expect(result).toEqual({ status: 'not_found' });
     }
   });
 });

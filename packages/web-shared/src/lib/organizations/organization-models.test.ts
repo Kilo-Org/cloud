@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import type { ModelStats, Organization } from '@kilocode/db/schema';
+import type { Organization } from '@kilocode/db/schema';
 import type { EnkryptBenchmark } from '@kilocode/db/schema-types';
 import type {
   OpenRouterCatalogModel,
@@ -25,8 +25,16 @@ import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/en
 let mockAutoEnabled = false;
 let mockContext: OrganizationGroupPolicyContext;
 let mockCatalog: OpenRouterModelsResponse & { fixtureCatalogMarker: string };
-const mockReadRows = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, []>();
-const mockReplicaRows = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, []>();
+type CatalogRow = {
+  openrouterId: string;
+  isActive: boolean | null;
+  isStealth: boolean;
+  enkrypt: unknown;
+  terminalBench: unknown;
+  verification: unknown;
+};
+const mockReadRows = jest.fn<Promise<CatalogRow[]>, []>();
+const mockReplicaRows = jest.fn<Promise<CatalogRow[]>, []>();
 const mockReplicaSelect = jest.fn(() => ({
   from: () => ({ orderBy: mockReplicaRows, leftJoin: () => ({ orderBy: mockReplicaRows }) }),
 }));
@@ -112,6 +120,28 @@ const mockAvailability = jest.fn(
 );
 const mockTagChatGpt = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
 const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
+type MockChatGptEligibility =
+  | { kind: 'inactive' }
+  | {
+      kind: 'active';
+      servedModelIds: (ids: readonly string[]) => Promise<Set<string>>;
+      tagModels: (models: OpenRouterCatalogModel[]) => Promise<OpenRouterCatalogModel[]>;
+    };
+type MockClaudeEligibility =
+  | { kind: 'inactive' }
+  | {
+      kind: 'active';
+      tagModels: (models: OpenRouterCatalogModel[]) => Promise<OpenRouterCatalogModel[]>;
+    };
+const mockPrepareChatGpt = jest.fn<Promise<MockChatGptEligibility>, [unknown]>(async owner => ({
+  kind: 'active',
+  servedModelIds: async () => new Set<string>(),
+  tagModels: async (models: OpenRouterCatalogModel[]) => mockTagChatGpt(owner, models),
+}));
+const mockPrepareClaude = jest.fn<Promise<MockClaudeEligibility>, [unknown]>(async owner => ({
+  kind: 'active',
+  tagModels: async (models: OpenRouterCatalogModel[]) => mockTagClaude(owner, models),
+}));
 let mockKiloRouteIneligible: string[] = [];
 let mockVercelModelIds: ReadonlySet<string> = new Set(['vendor/model']);
 const mockVercelLanguageModelIds = jest.fn(async () => mockVercelModelIds);
@@ -178,9 +208,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   hasInferenceProviderUserByokForModel: mockInferenceProviderUserByok,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
+  prepareOpenAiChatGptByokEligibility: mockPrepareChatGpt,
   tagOpenAiChatGptByokModels: mockTagChatGpt,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
+  prepareClaudeBillingByokEligibility: mockPrepareClaude,
   tagClaudeBillingByokModels: mockTagClaude,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
@@ -242,15 +274,13 @@ function entry(
   score = benchmark,
   check: unknown = verification,
   isStealth = false
-): Cache.ModelStatsCacheEntry {
+): CatalogRow {
   return {
-    stat: {
-      openrouterId: id,
-      isActive: true,
-      isStealth,
-      benchmarks: { enkrypt: score },
-      openrouterData: {},
-    } as ModelStats,
+    openrouterId: id,
+    isActive: true,
+    isStealth,
+    enkrypt: score,
+    terminalBench: undefined,
     verification: check,
   };
 }
@@ -593,6 +623,109 @@ describe('organization model producer publication', () => {
 
     expect(startedBeforeCatalog).toBe(true);
   });
+
+  it('starts both connection eligibility reads while the catalog fetch is pending', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const catalog = Promise.withResolvers<typeof mockCatalog>();
+    getEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+
+    let response: Promise<OpenRouterModelsResponse> | undefined;
+    let startedBeforeCatalog = false;
+    try {
+      response = resultFor();
+      for (
+        let i = 0;
+        i < 50 &&
+        (mockPrepareChatGpt.mock.calls.length === 0 || mockPrepareClaude.mock.calls.length === 0);
+        i++
+      ) {
+        await Promise.resolve();
+      }
+      startedBeforeCatalog =
+        mockPrepareChatGpt.mock.calls.length === 1 && mockPrepareClaude.mock.calls.length === 1;
+    } finally {
+      catalog.resolve(mockCatalog);
+    }
+    if (response === undefined) throw new Error('Expected the catalog request to have started');
+    const result = await response;
+
+    expect(startedBeforeCatalog).toBe(true);
+    expect(mockPrepareChatGpt).toHaveBeenCalledWith({
+      kiloUserId: 'fixture-user',
+      organizationId: 'fixture-org',
+    });
+    expect(mockPrepareClaude).toHaveBeenCalledWith({
+      kind: 'organization',
+      organizationId: 'fixture-org',
+    });
+    expect(mockGetContext.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPrepareChatGpt.mock.invocationCallOrder[0]
+    );
+    expect(mockGetContext.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPrepareClaude.mock.invocationCallOrder[0]
+    );
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/private',
+      'kilo-internal/private',
+    ]);
+  });
+
+  it('starts no connection eligibility read when the policy context denies the subject', async () => {
+    const denied = new Error('Not an organization member');
+    mockGetContext.mockRejectedValueOnce(denied);
+
+    await expect(
+      producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+        countryCode: null,
+      })
+    ).rejects.toBe(denied);
+
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).not.toHaveBeenCalled();
+    expect(mockTagChatGpt).not.toHaveBeenCalled();
+    expect(mockTagClaude).not.toHaveBeenCalled();
+  });
+
+  it('does not prepare ChatGPT eligibility without an owner but still prepares Claude', async () => {
+    await resultFor({ type: 'defaultAccess' });
+
+    expect(mockPrepareChatGpt).not.toHaveBeenCalled();
+    expect(mockPrepareClaude).toHaveBeenCalledWith({
+      kind: 'organization',
+      organizationId: 'fixture-org',
+    });
+  });
+
+  it('returns the same serialized catalog when both connections are inactive', async () => {
+    mockPrepareChatGpt.mockResolvedValueOnce({ kind: 'inactive' });
+    mockPrepareClaude.mockResolvedValueOnce({ kind: 'inactive' });
+
+    const inactive = await resultFor();
+
+    expect(mockTagChatGpt).not.toHaveBeenCalled();
+    expect(mockTagClaude).not.toHaveBeenCalled();
+    const activeNoop = await resultFor();
+    expect(JSON.stringify(inactive)).toBe(JSON.stringify(activeNoop));
+  });
+
+  it.each(['chatgpt', 'claude'] as const)(
+    'propagates a %s eligibility lookup failure instead of returning a catalog',
+    async which => {
+      const failure = new Error(`${which} eligibility lookup failed`);
+      if (which === 'chatgpt') mockPrepareChatGpt.mockRejectedValueOnce(failure);
+      else mockPrepareClaude.mockRejectedValueOnce(failure);
+
+      await expect(
+        producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+          countryCode: null,
+        })
+      ).rejects.toBe(failure);
+    }
+  );
 
   it('builds the public and private custom LLM lists for the requester country', async () => {
     await producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {

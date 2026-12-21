@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
@@ -148,6 +149,7 @@ type Repository = {
 
 type NewSessionPanelProps = {
   organizationId?: string;
+  userId?: string;
 };
 
 type ContextualTipProps = {
@@ -157,7 +159,7 @@ type ContextualTipProps = {
   onDismiss: () => void;
 };
 
-export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
+export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps) {
   const router = useRouter();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -501,12 +503,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   });
 
   const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
-  const { data: recentRepoData } = useQuery(
-    trpc.cliSessionsV2.recentRepositories.queryOptions({
-      organizationId: organizationId ?? null,
-      updatedSince: repoUpdatedSince,
-    })
-  );
+  const recentRepositoriesOptions = trpc.cliSessionsV2.recentRepositories.queryOptions({
+    organizationId: organizationId ?? null,
+    updatedSince: repoUpdatedSince,
+  });
+  const { data: recentRepoData } = useQuery({
+    ...recentRepositoriesOptions,
+    queryKey: sidebarUserQueryKey(recentRepositoriesOptions.queryKey, userId),
+  });
 
   const isLoadingRepos =
     isLoadingGitHubRepos && isLoadingGitLabRepos && (!organizationId || isLoadingBitbucketRepos);

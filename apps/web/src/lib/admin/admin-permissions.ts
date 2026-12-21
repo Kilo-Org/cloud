@@ -2,6 +2,7 @@ import 'server-only';
 
 import { eq } from 'drizzle-orm';
 import { kilocode_users, type User } from '@kilocode/db/schema';
+import type { InternalReadProxyEligibilityResponse } from '@kilocode/sts-contracts';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
@@ -23,10 +24,6 @@ export function userCanUseInternalReadProxy(
   return user.is_admin && user.can_use_internal_read_proxy;
 }
 
-export type InternalReadProxyEligibilityResult =
-  | { status: 'eligible'; permissionGeneration: number }
-  | { status: 'denied'; reason: 'not_found' | 'blocked' | 'not_admin' | 'permission_missing' };
-
 export function evaluateInternalReadProxyEligibility(
   user: Pick<
     User,
@@ -36,7 +33,7 @@ export function evaluateInternalReadProxyEligibility(
     | 'blocked_reason'
     | 'internal_read_proxy_generation'
   > | null
-): InternalReadProxyEligibilityResult {
+): InternalReadProxyEligibilityResponse {
   if (!user) return { status: 'denied', reason: 'not_found' };
   if (isBlockedAccount(user)) return { status: 'denied', reason: 'blocked' };
   if (userCanUseInternalReadProxy(user)) {

@@ -420,7 +420,6 @@
       "testIncomplete": "Bixiyaha wuxuu joojiyay tijaabada ka hor inta aanay dhammaan. Isku day mar kale.",
       "testUnsupportedProvider": "Bixiyahan mar dambe lama taageero. Saar furaha.",
       "testUnreadableKey": "Furaha la kaydiyay lama akhrin karin. Mar dambe isku day.",
-      "testDeprecatedProvider": "Bixiyahan waa duugoobay, markaa furahiisa lama tijaabin karo.",
       "keyManagedByCodingPlan": "Qorshaha koodhka ayaa maamula furaha bixiyahan, furahana waa wax-akhris kaliya. Jooji qorshaha koodhka si aad u darto furahaaga.",
       "providerUnavailable": "Bixiyahan wali lama heli karo, sidaas darteed furaha lama dari karo.",
       "testFailed": "Tijaabada furaha waa guuldareysatay. Isku day mar kale.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Ku dheji block-ka furaha oo dhan, laga bilaabo safka BEGIN ilaa safka END.",
       "privateKeyEncrypted": "Block-kan furaha ah waxaa lagu ilaaliyaa weedh sirta ah. Ku dheji furaha service account oo aan lahayn weedh sirta ah.",
       "names": {
-        "codestral": "Codestral duugoobay kaliya",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ku soo gal ChatGPT)",
         "xiaomi": "Xiaomi (bixi inta aad isticmaalayso)",
@@ -5244,5 +5242,24 @@
       "notifications": "digniino|ogeysiisyo",
       "privacy": "asturnaan|falanqayn|dabagal"
     }
+  },
+  "codingPlans": {
+    "title": "Qorshayaasha Koodhaynta",
+    "profileSubtitle": "Eeg is-diiwaangelintaada Qorshayaasha Koodhaynta",
+    "intro": "Qorshayaasha bixiyeyaasha ee lagu bixiyo Kilo Credits.",
+    "emptyTitle": "Qorshayaal Koodhayn ah ma jiraan",
+    "emptyDescription": "Qorshayaasha Koodhaynta ee aad isku diiwaangeliso halkan ayay ka soo muuqan doonaan.",
+    "sectionLive": "Qorshayaasha firfircoon",
+    "sectionEnded": "Qorshayaasha dhammaaday",
+    "statusCanceled": "La joojiyay",
+    "priceMonthly": "{{amount}} bishii",
+    "priceForDays": "{{amount}} {{days}} maalmood kasta",
+    "billingDateEndedAt": "Dhammaaday",
+    "billingDateGraceExpires": "Muddada fasaxa way dhammaanaysaa",
+    "billingDateAccessEnds": "Helitaanku wuu dhammaanayaa",
+    "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
+    "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
+    "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
   }
 }

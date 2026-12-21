@@ -148,6 +148,7 @@ it('mints one tenant scope and sends exactly one unbatched GET without legacy cr
     webSessionId: sid,
     target: { scope, org: organizationId },
     setup: expect.objectContaining({ environment: 'development' }),
+    signal: expect.any(AbortSignal),
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyOptions).not.toHaveBeenCalled();

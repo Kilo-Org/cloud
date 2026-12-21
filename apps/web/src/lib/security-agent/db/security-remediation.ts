@@ -7,29 +7,19 @@ import {
 } from '@kilocode/db/schema';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
+  ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
+  AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
+  PR_OPENED_REMEDIATION_STATUS,
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
   computeSecurityRemediationAnalysisFingerprint,
   decideSecurityRemediationEligibility,
+  getEffectiveRemediationStatus,
+  isActiveRemediationStatus,
   type SecurityRemediationCapabilityReason,
   type SecurityRemediationConfig,
   type SecurityRemediationFinding,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import type { SecurityAgentConfig } from '../core/types';
-
-const ACTIVE_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
-const AUTOMATIC_DEDUPE_STATUSES = [
-  'queued',
-  'launching',
-  'running',
-  'pr_opened',
-  'blocked',
-  'no_changes_needed',
-] as const;
-const RETRYABLE_TERMINAL_STATUSES = [
-  'failed',
-  'blocked',
-  'no_changes_needed',
-  'cancelled',
-] as const;
 
 type RemediationAttemptSummary = {
   id: string;
@@ -257,7 +247,7 @@ function buildAutomaticTerminalPredicate(
     fingerprintMatches.length === 1
       ? (fingerprintMatches[0] ?? sql`false`)
       : sql`(${sql.join(fingerprintMatches, sql` OR `)})`;
-  return sql`${fingerprintPredicate} AND ${attemptStatusInPredicate(AUTOMATIC_DEDUPE_STATUSES)}`;
+  return sql`${fingerprintPredicate} AND ${attemptStatusInPredicate(AUTOMATIC_REMEDIATION_DEDUPE_STATUSES)}`;
 }
 
 async function getRemediationBlockStates<T extends SecurityRemediationFinding>(
@@ -286,10 +276,10 @@ async function getRemediationBlockStates<T extends SecurityRemediationFinding>(
   const rows = await db
     .select({
       findingId: security_remediation_attempts.finding_id,
-      hasActiveAttempt: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(ACTIVE_ATTEMPT_STATUSES)}), false)`,
-      hasPrOpened: sql<boolean>`coalesce(bool_or(${security_remediation_attempts.status} = 'pr_opened'), false)`,
+      hasActiveAttempt: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(ACTIVE_REMEDIATION_ATTEMPT_STATUSES)}), false)`,
+      hasPrOpened: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate([PR_OPENED_REMEDIATION_STATUS])}), false)`,
       hasAutomaticTerminalForFingerprint: sql<boolean>`coalesce(bool_or(${automaticTerminalPredicate}), false)`,
-      hasRetryableTerminalForFinding: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(RETRYABLE_TERMINAL_STATUSES)}), false)`,
+      hasRetryableTerminalForFinding: sql<boolean>`coalesce(bool_or(${attemptStatusInPredicate(RETRYABLE_REMEDIATION_TERMINAL_STATUSES)}), false)`,
     })
     .from(security_remediation_attempts)
     .where(inArray(security_remediation_attempts.finding_id, findingIds))
@@ -367,10 +357,10 @@ export async function decorateFindingsWithRemediation<
       allowManualRetry: true,
     });
     const summary = summaries.get(finding.id) ?? null;
-    const canCancelStatus =
-      summary?.latestAttempt?.status === 'queued' ||
-      summary?.latestAttempt?.status === 'launching' ||
-      summary?.latestAttempt?.status === 'running';
+    const canCancelStatus = isActiveRemediationStatus(getEffectiveRemediationStatus(summary));
+    const cancelAttemptId = canCancelStatus
+      ? (summary?.latestAttempt?.id ?? summary?.latestAttemptId ?? null)
+      : null;
 
     return {
       ...finding,
@@ -380,8 +370,8 @@ export async function decorateFindingsWithRemediation<
         startReason: startDecision.reason,
         canRetry: retryDecision.eligible && blockState.hasRetryableTerminalForFinding,
         retryReason: retryDecision.reason,
-        canCancel: Boolean(canCancelStatus && summary?.latestAttempt?.id),
-        cancelAttemptId: canCancelStatus ? (summary?.latestAttempt?.id ?? null) : null,
+        canCancel: Boolean(cancelAttemptId),
+        cancelAttemptId,
       },
     };
   });

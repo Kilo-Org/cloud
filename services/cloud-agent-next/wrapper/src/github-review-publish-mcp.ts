@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 import { z } from 'zod';
 import { createInterface } from 'node:readline';
+import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 import {
   GITHUB_REVIEW_API_BASE_ENV,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
   GITHUB_REVIEW_SUMMARY_MARKER,
+  GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
   GITHUB_REVIEW_TARGET_ENV,
   GITHUB_REVIEW_TOOL_NAME,
   parseGitHubReviewTarget,
@@ -26,7 +28,6 @@ const COUNCIL_BLOCK_PATTERN =
   /<!-- kilo-council-verdict:start -->[\s\S]*?<!-- kilo-council-verdict:end -->/g;
 const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
 const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
-const REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
 const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
 const MAX_SANITIZE_PASSES = 16;
@@ -42,7 +43,7 @@ const COUNCIL_BLOCK_DELIMITERS = [
 const INNER_MARKERS = [
   GITHUB_REVIEW_SUMMARY_MARKER,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
-  REVIEW_SUMMARY_MISSING_MARKER,
+  GITHUB_REVIEW_SUMMARY_MISSING_MARKER,
   '<!-- kilo-review-history-entry -->',
   USAGE_FOOTER_MARKER,
   GUIDANCE_FOOTER_MARKER,
@@ -66,14 +67,7 @@ function stripFooter(value: string): string {
   return footer ? value.slice(0, footer.start) : value;
 }
 
-export type GitHubReviewPublishErrorCode =
-  | 'locked'
-  | 'rate_limited'
-  | 'scan_limit'
-  | 'forbidden'
-  | 'misconfigured'
-  | 'rejected_body'
-  | 'unverified';
+export type GitHubReviewPublishErrorCode = CodeReviewPublicationErrorCode;
 
 export class GitHubReviewPublishError extends Error {
   readonly code: GitHubReviewPublishErrorCode;

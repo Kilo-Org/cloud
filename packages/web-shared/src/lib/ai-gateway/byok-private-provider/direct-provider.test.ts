@@ -475,7 +475,10 @@ describe('createByokPrivateProviderDirectProvider', () => {
         apiKey: 'vertex-access-token',
         apiKeyHeader: null,
       });
-      expect(getGoogleServiceAccountAccessToken).toHaveBeenCalledWith(SERVICE_ACCOUNT);
+      expect(getGoogleServiceAccountAccessToken).toHaveBeenCalledWith({
+        client_email: SERVICE_ACCOUNT.client_email,
+        private_key: SERVICE_ACCOUNT.private_key,
+      });
     });
 
     it('refuses AWS access keys for a connection that is not Amazon Bedrock', async () => {

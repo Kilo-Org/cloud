@@ -1,11 +1,9 @@
 import 'server-only';
 
 import { createHash } from 'node:crypto';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   agent_configs,
   bitbucket_code_review_grants,
-  organization_memberships,
   platform_integrations,
 } from '@kilocode/db/schema';
 import {
@@ -32,6 +30,7 @@ import {
   settleBitbucketAutoEnrollMint,
   type BitbucketGrantRetirementIntent,
 } from './bitbucket/auto-enroll-orphans';
+import { loadDirectManagerOrganizationIds } from './bitbucket/workspace-access-token-organization-authorization';
 
 /** One connection's outcome on one surface. */
 export type GitForgeAutoEnrollCounts = {
@@ -261,27 +260,6 @@ export async function scheduleGitForgeAutoEnroll(ctx: {
 }
 
 /**
- * The organizations where the user holds a manager role **directly**. The token broker requires
- * a direct membership row for the owning organization, so an owner who only inherits the role
- * from a parent organization must not be enrolled here.
- */
-async function loadDirectManagerOrganizationIds(userId: string): Promise<string[]> {
-  const rows = await db
-    .select({
-      organizationId: organization_memberships.organization_id,
-      role: organization_memberships.role,
-    })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, userId),
-        inArray(organization_memberships.role, [...ORGANIZATION_BILLING_ROLES])
-      )
-    );
-  return [...new Set(rows.map(row => row.organizationId))];
-}
-
-/**
  * Enrolls the Bitbucket connections of `userId` that never carried a grant, using the consent of
  * the browser session `headers` name. Each surface and each connection is isolated, so one
  * refusal never stops its sibling.
@@ -305,7 +283,7 @@ export async function enrollUnenrolledGitForgeGrants(input: {
 
   let managerOrganizationIds: string[] = [];
   try {
-    managerOrganizationIds = await loadDirectManagerOrganizationIds(input.userId);
+    managerOrganizationIds = await loadDirectManagerOrganizationIds(db, input.userId);
   } catch (error) {
     logItemError('membership', 'memberships', error);
   }

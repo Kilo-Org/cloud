@@ -19,7 +19,7 @@ import {
   loadModelsDevCatalog,
   normalizeRawModel,
   toRawModel,
-  ModalitySchema,
+  ModelsDevModelSchema,
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
   type ModelsDevModel,
@@ -298,38 +298,15 @@ function parseProvider(entry: unknown): ModelsDevProvider | null {
 
 /**
  * The fields of a provider summary need only shallow validation: pricing and reasoning options
- * are never read, so their expensive schemas and transforms are skipped.
+ * are never read, so their expensive schemas and transforms are skipped. Every other field is
+ * derived from the canonical schemas so catalog additions are not silently dropped.
  */
-const ModelsDevSummaryModelSchema = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  reasoning: z.boolean().optional(),
-  status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),
-  limit: z
-    .object({
-      context: z.number().optional(),
-      output: z.number().optional(),
-    })
-    .optional(),
-  modalities: z
-    .object({
-      input: z.array(ModalitySchema).optional(),
-      output: z.array(ModalitySchema).optional(),
-    })
-    .optional(),
-  tool_call: z.boolean().optional(),
-  provider: z
-    .object({ npm: z.string().optional(), api: z.string().optional() })
-    .optional()
-    .catch(undefined),
-  canonical_model_id: z.string().optional().catch(undefined),
+const ModelsDevSummaryModelSchema = ModelsDevModelSchema.omit({
+  cost: true,
+  reasoning_options: true,
 });
 
-const ModelsDevSummaryProviderSchema = z.object({
-  name: z.string().optional().catch(undefined),
-  npm: z.string().optional().catch(undefined),
-  api: z.string().optional().catch(undefined),
-  env: z.array(z.string()).optional().catch(undefined),
+const ModelsDevSummaryProviderSchema = ModelsDevProviderSchema.extend({
   models: z.record(z.string(), ModelsDevSummaryModelSchema),
 });
 
@@ -418,28 +395,72 @@ export async function loadModelsDevCatalogForPrivateProvider(
   }
 }
 
-export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
-export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
-
-type ProviderSummariesCacheEntry = {
-  summaries: ModelsDevProviderSummary[];
+type CatalogKeyedCacheEntry<T> = {
+  value: T;
   expiresAt: number;
-};
-
-type ProviderSummaryCacheEntry = ProviderSummariesCacheEntry & {
   catalogRef: WeakRef<ModelsDevCatalog>;
 };
 
-// Keyed weakly by catalog so catalogs are collected once their caller drops them, and ordered
-// oldest to newest so the cache stays bounded to MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES.
-let providerSummaryCache = new WeakMap<ModelsDevCatalog, ProviderSummaryCacheEntry>();
-const providerSummaryCacheOrder = new Set<ProviderSummaryCacheEntry>();
-let providerSummariesGeneration = 0;
-let loadedProviderSummaryCache: ProviderSummariesCacheEntry | null = null;
-let loadedProviderSummaryInFlight: {
-  generation: number;
-  promise: Promise<ModelsDevProviderSummary[]>;
-} | null = null;
+/**
+ * A cache of values derived from a models.dev catalog. Keyed weakly by catalog so catalogs are
+ * collected once their caller drops them, and ordered oldest to newest so the cache stays bounded.
+ */
+function createCatalogKeyedCache<T>(maxEntries: number, ttlMs: number) {
+  let cache = new WeakMap<ModelsDevCatalog, CatalogKeyedCacheEntry<T>>();
+  const order = new Set<CatalogKeyedCacheEntry<T>>();
+
+  return {
+    get(catalog: ModelsDevCatalog, create: () => T): T {
+      const now = Date.now();
+      const cached = cache.get(catalog);
+      if (cached) {
+        if (cached.expiresAt > now) {
+          // Refresh recency for LRU eviction.
+          order.delete(cached);
+          order.add(cached);
+          return cached.value;
+        }
+        cache.delete(catalog);
+        order.delete(cached);
+      }
+      const value = create();
+      for (const entry of order) {
+        if (entry.expiresAt > now) continue;
+        order.delete(entry);
+        const expiredCatalog = entry.catalogRef.deref();
+        if (expiredCatalog) cache.delete(expiredCatalog);
+      }
+      if (order.size >= maxEntries) {
+        const oldest = order.values().next().value;
+        if (oldest) {
+          order.delete(oldest);
+          const oldestCatalog = oldest.catalogRef.deref();
+          if (oldestCatalog) cache.delete(oldestCatalog);
+        }
+      }
+      const entry: CatalogKeyedCacheEntry<T> = {
+        value,
+        expiresAt: now + ttlMs,
+        catalogRef: new WeakRef(catalog),
+      };
+      cache.set(catalog, entry);
+      order.add(entry);
+      return value;
+    },
+    clear() {
+      cache = new WeakMap();
+      order.clear();
+    },
+  };
+}
+
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES = 16;
+export const MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS = 5 * 60_000;
+
+const providerSummaryCache = createCatalogKeyedCache<ModelsDevProviderSummary[]>(
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES,
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS
+);
 
 function cloneSummaries(
   summaries: ReadonlyArray<ModelsDevProviderSummary>
@@ -447,62 +468,16 @@ function cloneSummaries(
   return summaries.map(summary => ({ ...summary }));
 }
 
-function touchProviderSummaryCacheEntry(entry: ProviderSummaryCacheEntry) {
-  providerSummaryCacheOrder.delete(entry);
-  providerSummaryCacheOrder.add(entry);
-}
-
-function pruneExpiredProviderSummaryCacheEntries(now: number) {
-  for (const entry of providerSummaryCacheOrder) {
-    if (entry.expiresAt > now) continue;
-    providerSummaryCacheOrder.delete(entry);
-    const catalog = entry.catalogRef.deref();
-    if (catalog) providerSummaryCache.delete(catalog);
-  }
-}
-
-/** Drops every cached models.dev provider summary, including any in-flight load's result. */
+/** Drops every cached models.dev provider summary. */
 export function invalidateModelsDevProviderSummariesCache() {
-  providerSummariesGeneration += 1;
-  providerSummaryCache = new WeakMap();
-  providerSummaryCacheOrder.clear();
-  loadedProviderSummaryCache = null;
-  loadedProviderSummaryInFlight = null;
+  providerSummaryCache.clear();
 }
 
 /** The models.dev providers that a private provider can be proposed from, by name. */
 export function listModelsDevProvidersForPrivateProvider(
   catalog: ModelsDevCatalog
 ): ModelsDevProviderSummary[] {
-  const now = Date.now();
-  const cached = providerSummaryCache.get(catalog);
-  if (cached) {
-    if (cached.expiresAt > now) {
-      // Refresh recency for LRU eviction.
-      touchProviderSummaryCacheEntry(cached);
-      return cloneSummaries(cached.summaries);
-    }
-    providerSummaryCache.delete(catalog);
-    providerSummaryCacheOrder.delete(cached);
-  }
-  const summaries = computeProviderSummaries(catalog);
-  pruneExpiredProviderSummaryCacheEntries(now);
-  if (providerSummaryCacheOrder.size >= MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES) {
-    const oldest = providerSummaryCacheOrder.values().next().value;
-    if (oldest) {
-      providerSummaryCacheOrder.delete(oldest);
-      const oldestCatalog = oldest.catalogRef.deref();
-      if (oldestCatalog) providerSummaryCache.delete(oldestCatalog);
-    }
-  }
-  const entry: ProviderSummaryCacheEntry = {
-    summaries,
-    expiresAt: now + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
-    catalogRef: new WeakRef(catalog),
-  };
-  providerSummaryCache.set(catalog, entry);
-  providerSummaryCacheOrder.add(entry);
-  return cloneSummaries(summaries);
+  return cloneSummaries(providerSummaryCache.get(catalog, () => computeProviderSummaries(catalog)));
 }
 
 /**
@@ -510,102 +485,27 @@ export function listModelsDevProvidersForPrivateProvider(
  * Concurrent loads share one catalog read, and rejected loads are not cached.
  */
 export async function loadModelsDevProvidersForPrivateProvider(
-  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalogForPrivateProvider
+  loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
 ): Promise<ModelsDevProviderSummary[]> {
-  const now = Date.now();
-  if (loadedProviderSummaryCache) {
-    if (loadedProviderSummaryCache.expiresAt > now) {
-      return cloneSummaries(loadedProviderSummaryCache.summaries);
-    }
-    loadedProviderSummaryCache = null;
-  }
-  const generation = providerSummariesGeneration;
-  const inFlight = loadedProviderSummaryInFlight;
-  if (inFlight && inFlight.generation === generation) {
-    return cloneSummaries(await inFlight.promise);
-  }
-  const promise = loadCatalog().then(computeProviderSummaries);
-  const inFlightEntry = { generation, promise };
-  loadedProviderSummaryInFlight = inFlightEntry;
-  try {
-    const summaries = await promise;
-    if (generation === providerSummariesGeneration) {
-      loadedProviderSummaryCache = {
-        summaries,
-        expiresAt: Date.now() + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
-      };
-    }
-    return cloneSummaries(summaries);
-  } finally {
-    if (loadedProviderSummaryInFlight === inFlightEntry) {
-      loadedProviderSummaryInFlight = null;
-    }
-  }
+  const catalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+  return listModelsDevProvidersForPrivateProvider(catalog);
 }
 
 export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES = 16;
 export const MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS = 5 * 60_000;
 
-type CanonicalIdIndexCacheEntry = {
-  index: ReadonlyMap<string, string>;
-  expiresAt: number;
-  catalogRef: WeakRef<ModelsDevCatalog>;
-};
-
-// Keyed weakly by catalog so catalogs are collected once their caller drops them, and ordered
-// oldest to newest so the cache stays bounded to MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES.
-let canonicalIdIndexCache = new WeakMap<ModelsDevCatalog, CanonicalIdIndexCacheEntry>();
-const canonicalIdIndexCacheOrder = new Set<CanonicalIdIndexCacheEntry>();
-
-function touchCanonicalIdIndexCacheEntry(entry: CanonicalIdIndexCacheEntry) {
-  canonicalIdIndexCacheOrder.delete(entry);
-  canonicalIdIndexCacheOrder.add(entry);
-}
-
-function pruneExpiredCanonicalIdIndexCacheEntries(now: number) {
-  for (const entry of canonicalIdIndexCacheOrder) {
-    if (entry.expiresAt > now) continue;
-    canonicalIdIndexCacheOrder.delete(entry);
-    const catalog = entry.catalogRef.deref();
-    if (catalog) canonicalIdIndexCache.delete(catalog);
-  }
-}
+const canonicalIdIndexCache = createCatalogKeyedCache<ReadonlyMap<string, string>>(
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS
+);
 
 /** Drops every cached models.dev canonical ID index. */
 export function invalidateModelsDevCanonicalIdIndexCache() {
-  canonicalIdIndexCache = new WeakMap();
-  canonicalIdIndexCacheOrder.clear();
+  canonicalIdIndexCache.clear();
 }
 
 function catalogModelIdsByCanonicalId(catalog: ModelsDevCatalog): ReadonlyMap<string, string> {
-  const now = Date.now();
-  const cached = canonicalIdIndexCache.get(catalog);
-  if (cached) {
-    if (cached.expiresAt > now) {
-      touchCanonicalIdIndexCacheEntry(cached);
-      return cached.index;
-    }
-    canonicalIdIndexCache.delete(catalog);
-    canonicalIdIndexCacheOrder.delete(cached);
-  }
-  const index = indexCatalogModelIdsByCanonicalId(catalog);
-  pruneExpiredCanonicalIdIndexCacheEntries(now);
-  if (canonicalIdIndexCacheOrder.size >= MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES) {
-    const oldest = canonicalIdIndexCacheOrder.values().next().value;
-    if (oldest) {
-      canonicalIdIndexCacheOrder.delete(oldest);
-      const oldestCatalog = oldest.catalogRef.deref();
-      if (oldestCatalog) canonicalIdIndexCache.delete(oldestCatalog);
-    }
-  }
-  const entry: CanonicalIdIndexCacheEntry = {
-    index,
-    expiresAt: now + MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
-    catalogRef: new WeakRef(catalog),
-  };
-  canonicalIdIndexCache.set(catalog, entry);
-  canonicalIdIndexCacheOrder.add(entry);
-  return index;
+  return canonicalIdIndexCache.get(catalog, () => indexCatalogModelIdsByCanonicalId(catalog));
 }
 
 /**

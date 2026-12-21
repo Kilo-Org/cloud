@@ -54,39 +54,39 @@ update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb" -o "$work/glab.deb"
 echo "${GLAB_SHA256}  $work/glab.deb" | sha256sum -c -
 dpkg -i "$work/glab.deb"
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" -o "$work/gh.tar.gz"
 echo "${GH_SHA256}  $work/gh.tar.gz" | sha256sum -c -
 tar -xzf "$work/gh.tar.gz" -C "$work"
 install -m 0755 "$work/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-amd64" -o "$work/gh-stack"
 echo "${GH_STACK_SHA256}  $work/gh-stack" | sha256sum -c -
 install -D -m 0755 "$work/gh-stack" /usr/local/lib/gh-extensions/gh-stack/gh-stack
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o "$work/node.tar.xz"
 echo "${NODE_SHA256}  $work/node.tar.xz" | sha256sum -c -
 tar -xJf "$work/node.tar.xz" -C /usr/local --strip-components=1
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$work/bun.zip"
 echo "${BUN_SHA256}  $work/bun.zip" | sha256sum -c -
 unzip -o "$work/bun.zip" -d "$work/bun"
 install -m 0755 "$work/bun/bun-linux-x64/bun" /usr/local/bin/bun
 
-curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.3 \
 	--retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz" -o "$work/pnpm.tgz"
 echo "${PNPM_SHA256}  $work/pnpm.tgz" | sha256sum -c -

@@ -179,6 +179,10 @@ describe('passkey', () => {
       expect(options.challenge).toHaveLength(43);
       expect(options.rp).toEqual({ id: rpId, name: 'Kilo Code' });
       expect(options.user.name).toBe(userEmail);
+      expect(options.pubKeyCredParams).toEqual([
+        { type: 'public-key', alg: -35 },
+        { type: 'public-key', alg: -7 },
+      ]);
       expect(options.user.id).toBe(
         isoBase64URL.fromBuffer(createHash('sha256').update(userId).digest())
       );
@@ -550,6 +554,30 @@ describe('passkey', () => {
   });
 
   describe('verifyAuthentication', () => {
+    it('signs in with a newly registered ES384 passkey', async () => {
+      const authenticator = createTestAuthenticator(rpId, 'ES384');
+      const registration = await createRegistrationOptions(userId, userEmail);
+      const enrolled = await verifyRegistration(
+        userId,
+        registration.challengeId,
+        buildRegistrationResponse(authenticator, { challenge: registration.options.challenge }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+      expect(enrolled.credential_id).toBe(authenticator.credentialId);
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const { ticket } = await verifyAuthentication(
+        challengeId,
+        buildAuthenticationResponse(authenticator, {
+          challenge: options.challenge,
+          counter: 1,
+          userHandle: isoBase64URL.toBuffer(registration.options.user.id),
+        })
+      );
+      expect((await consumeSignInTicket(ticket))?.kilo_user_id).toBe(userId);
+    });
+
     it('returns a ticket and advances the stored counter', async () => {
       const authenticator = createTestAuthenticator();
       await insertCredential(authenticator, { signCount: 1 });

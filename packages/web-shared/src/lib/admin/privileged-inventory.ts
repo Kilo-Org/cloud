@@ -5,7 +5,7 @@ import type {
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { SUPPORT_WRITE_MAX_DURATION_SECONDS } from '@kilocode/web-shared/lib/admin/support-access';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
 
@@ -635,6 +635,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'user',
   },
   {
+    id: 'rest.cliSessionBlobUpload',
+    surface: 'rest',
+    route: '/api/upload-cli-session-blob-v2',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.integrations',
     surface: 'rest',
     route: '/api/integrations*',
@@ -1195,7 +1202,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'is_admin:primaryAdmission.is_admin', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
     ],
   },
@@ -1315,6 +1321,15 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     route: '/api/organizations/[id]/user-tokens',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
+  },
+  {
+    route: '/api/upload-cli-session-blob-v2',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'session ownership requires cli_sessions.kilo_user_id to equal the caller; the organization guard validates live membership and SSO only',
+    },
   },
   {
     route: '/payments/topup',
@@ -1725,10 +1740,9 @@ function provisionCiBotsDigest(input: unknown): string | null {
 
 /**
  * The target an emergency-issue proof names: the organization and the exact
- * window the grant writes (`${organizationId}/duration/${seconds}s`), where
- * the effective duration is the input clamped to the write maximum, defaulting
- * to that maximum — the same derivation the resolver's step-up port applies,
- * so a proof minted for one duration never issues another.
+ * effective window the grant writes, formatted by the same shared helper the
+ * resolver's step-up port uses, so middleware-bound and resolver-bound proofs
+ * agree.
  */
 function emergencyIssueScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
@@ -1742,11 +1756,7 @@ function emergencyIssueScope(input: unknown): string | null {
   ) {
     return null;
   }
-  const effective =
-    requested === undefined
-      ? SUPPORT_WRITE_MAX_DURATION_SECONDS
-      : Math.min(requested, SUPPORT_WRITE_MAX_DURATION_SECONDS);
-  return `${organizationId}/duration/${effective}s`;
+  return supportEmergencyIssueTargetId(organizationId, requested);
 }
 
 /**

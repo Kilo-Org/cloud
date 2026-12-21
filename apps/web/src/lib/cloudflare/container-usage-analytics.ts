@@ -4,11 +4,17 @@ import * as z from 'zod';
 
 import { CLOUDFLARE_ACCOUNT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
-const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
+import {
+  CloudflareGraphqlErrorsSchema,
+  DEFAULT_CLOUDFLARE_ANALYTICS_TIMEOUT_MS,
+  cloudflareSettingsQuery,
+  cloudflareSettingsResponseSchema,
+  postCloudflareAnalyticsGraphql,
+  type CloudflareDatasetSettings,
+} from './analytics-graphql';
+
 const DATASET = 'containersUsageAdaptiveGroups' as const;
-const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RAW_RESPONSE_BYTES = 1024 * 1024;
 const MAX_RETAINED_RAW_BYTES = 4 * 1024 * 1024;
 const MAX_PROVIDER_QUERY_PLANS = 100;
@@ -33,14 +39,7 @@ export type ContainerUsageAnalyticsOptions = {
   now?: () => Date;
 };
 
-export type ContainerDatasetSettings = {
-  enabled: boolean;
-  availableFields: string[];
-  maxPageSize: number;
-  maxNumberOfFields: number;
-  notOlderThan: number;
-  maxDuration: number;
-};
+export type ContainerDatasetSettings = CloudflareDatasetSettings;
 
 export type ContainerUsageAnalyticsRawResponse = {
   dataset: typeof DATASET | 'settings';
@@ -86,46 +85,7 @@ export class ContainerUsageAnalyticsError extends Error {
   }
 }
 
-const DatasetSettingsSchema = z.object({
-  enabled: z.boolean(),
-  availableFields: z.array(z.string()),
-  maxPageSize: z.number().int().positive(),
-  maxNumberOfFields: z.number().int().positive(),
-  notOlderThan: z.number().int().nonnegative(),
-  maxDuration: z.number().int().positive(),
-});
-
-const GraphqlErrorsSchema = z
-  .array(
-    z
-      .object({
-        message: z.string().optional(),
-        path: z.array(z.union([z.string(), z.number()])).optional(),
-      })
-      .passthrough()
-  )
-  .nullish();
-
-const SettingsResponseSchema = z.object({
-  data: z
-    .object({
-      viewer: z
-        .object({
-          accounts: z
-            .array(
-              z.object({
-                settings: z
-                  .object({ containersUsageAdaptiveGroups: DatasetSettingsSchema.optional() })
-                  .optional(),
-              })
-            )
-            .optional(),
-        })
-        .optional(),
-    })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
-});
+const SettingsResponseSchema = cloudflareSettingsResponseSchema(DATASET);
 
 const UsageGroupSchema = z.object({
   dimensions: z.object({ applicationId: z.string(), instanceId: z.string() }),
@@ -149,26 +109,10 @@ const UsageResponseSchema = z.object({
         .optional(),
     })
     .nullish(),
-  errors: GraphqlErrorsSchema,
+  errors: CloudflareGraphqlErrorsSchema,
 });
 
-const SETTINGS_QUERY = `
-query ContainerUsageAnalyticsSettings($accountTag: String!) {
-  viewer {
-    accounts(filter: { accountTag: $accountTag }) {
-      settings {
-        containersUsageAdaptiveGroups {
-          enabled
-          availableFields
-          maxPageSize
-          maxNumberOfFields
-          notOlderThan
-          maxDuration
-        }
-      }
-    }
-  }
-}`;
+const SETTINGS_QUERY = cloudflareSettingsQuery(DATASET, 'ContainerUsageAnalyticsSettings');
 
 type UsageGroup = z.infer<typeof UsageGroupSchema>;
 
@@ -251,77 +195,17 @@ function batches<T>(items: T[], size: number): T[][] {
   return result;
 }
 
-async function postGraphql(args: {
-  fetchImpl: typeof fetch;
-  token: string;
-  timeoutMs: number;
-  query: string;
-  variables: Record<string, unknown>;
-  retainedBytes: { value: number };
-}): Promise<unknown> {
-  // Error messages must never include the bearer token, response body, or request headers.
-  let response: Response;
-  try {
-    response = await args.fetchImpl(GRAPHQL_URL, {
-      method: 'POST',
-      headers: {
-        authorization: providerApiKeyHeaderValue(args.token, 'bearer'),
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ query: args.query, variables: args.variables }),
-      signal: AbortSignal.timeout(args.timeoutMs),
-    });
-  } catch (error) {
-    const timedOut =
-      error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
-    throw new ContainerUsageAnalyticsError(
-      timedOut ? 'timeout' : 'network_error',
-      timedOut
-        ? `Cloudflare Analytics request timed out after ${args.timeoutMs}ms.`
-        : 'Cloudflare Analytics request failed before receiving a response.'
-    );
-  }
+const RESPONSE_SIZE_LIMIT = {
+  maxBytes: MAX_RAW_RESPONSE_BYTES,
+  code: 'raw_response_too_large',
+  message: `Cloudflare Analytics response exceeded the ${MAX_RAW_RESPONSE_BYTES}-byte safety limit.`,
+};
 
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new ContainerUsageAnalyticsError(
-      'http_error',
-      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
-    );
-  }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    throw new ContainerUsageAnalyticsError(
-      'network_error',
-      'Cloudflare Analytics response could not be read.'
-    );
-  }
-  const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > MAX_RAW_RESPONSE_BYTES) {
-    throw new ContainerUsageAnalyticsError(
-      'raw_response_too_large',
-      `Cloudflare Analytics response exceeded the ${MAX_RAW_RESPONSE_BYTES}-byte safety limit.`
-    );
-  }
-  args.retainedBytes.value += bytes;
-  if (args.retainedBytes.value > MAX_RETAINED_RAW_BYTES) {
-    throw new ContainerUsageAnalyticsError(
-      'raw_response_too_large',
-      `Cloudflare Analytics responses exceeded the ${MAX_RETAINED_RAW_BYTES}-byte retained-data limit.`
-    );
-  }
-
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new ContainerUsageAnalyticsError(
-      'invalid_json',
-      'Cloudflare Analytics returned a non-JSON response.'
-    );
-  }
-}
+const RETAINED_RESPONSE_SIZE_LIMIT = {
+  maxBytes: MAX_RETAINED_RAW_BYTES,
+  code: 'raw_response_too_large',
+  message: `Cloudflare Analytics responses exceeded the ${MAX_RETAINED_RAW_BYTES}-byte retained-data limit.`,
+};
 
 function validateSettings(settings: ContainerDatasetSettings | undefined) {
   if (!settings) {
@@ -400,20 +284,22 @@ export async function queryContainerUsageAnalytics(
     return { ...run, startMs, endMs };
   });
   const fetchImpl = options.fetch ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLOUDFLARE_ANALYTICS_TIMEOUT_MS;
   const retainedBytes = { value: 0 };
   const rawResponses: ContainerUsageAnalyticsRawResponse[] = [];
   const issues: string[] = [];
   const partialIds = new Set<string>();
   const unavailableRuns: ContainerUsageAnalyticsResult['usageUnavailableRuns'] = [];
 
-  const settingsBody = await postGraphql({
+  const settingsBody = await postCloudflareAnalyticsGraphql({
     fetchImpl,
     token,
     timeoutMs,
     query: SETTINGS_QUERY,
     variables: { accountTag: accountId },
-    retainedBytes,
+    ErrorClass: ContainerUsageAnalyticsError,
+    responseSizeLimit: RESPONSE_SIZE_LIMIT,
+    retainedSizeLimit: { retainedBytes, ...RETAINED_RESPONSE_SIZE_LIMIT },
   });
   const settingsResponse = SettingsResponseSchema.safeParse(settingsBody);
   if (!settingsResponse.success) {
@@ -514,13 +400,15 @@ export async function queryContainerUsageAnalytics(
       variables[`datetimeEnd${index}`] = plan.window.end;
       variables[`instanceIds${index}`] = [plan.run.instanceId];
     }
-    const body = await postGraphql({
+    const body = await postCloudflareAnalyticsGraphql({
       fetchImpl,
       token,
       timeoutMs,
       query: usageQuery(settings.maxPageSize, batch),
       variables,
-      retainedBytes,
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: RESPONSE_SIZE_LIMIT,
+      retainedSizeLimit: { retainedBytes, ...RETAINED_RESPONSE_SIZE_LIMIT },
     });
     const response = UsageResponseSchema.safeParse(body);
     if (!response.success) {

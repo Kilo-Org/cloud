@@ -420,7 +420,6 @@
       "testIncomplete": "পরীক্ষা শেষ হওয়ার আগেই প্রোভাইডার তা বন্ধ করে দিয়েছে। আবার চেষ্টা করুন।",
       "testUnsupportedProvider": "এই প্রোভাইডার আর সমর্থিত নয়। কী-টি সরান।",
       "testUnreadableKey": "সংরক্ষিত কী-টি পড়া যায়নি। পরে আবার চেষ্টা করুন।",
-      "testDeprecatedProvider": "এই প্রোভাইডারটি অপ্রচলিত, তাই এর কী পরীক্ষা করা যায় না।",
       "keyManagedByCodingPlan": "একটি কোডিং প্ল্যান এই প্রোভাইডারের কী পরিচালনা করে এবং কী-টি শুধুমাত্র পড়ার জন্য। নিজের কী যোগ করতে কোডিং প্ল্যানটি বাতিল করুন।",
       "providerUnavailable": "এই প্রোভাইডারটি এখনও উপলব্ধ নয়, তাই এটির জন্য কোনো কী যোগ করা যাবে না।",
       "testFailed": "কী পরীক্ষা ব্যর্থ হয়েছে। আবার চেষ্টা করুন।",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "BEGIN লাইন থেকে END লাইন পর্যন্ত সম্পূর্ণ কী ব্লকটি পেস্ট করুন।",
       "privateKeyEncrypted": "এই কী ব্লকটি পাসফ্রেজ দিয়ে সুরক্ষিত। পাসফ্রেজবিহীন একটি সার্ভিস অ্যাকাউন্টের কী পেস্ট করুন।",
       "names": {
-        "codestral": "শুধু পুরোনো Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT দিয়ে সাইন-ইন করুন)",
         "xiaomi": "Xiaomi (ব্যবহার অনুযায়ী পেমেন্ট)",
@@ -5244,5 +5242,24 @@
       "notifications": "সতর্কতা|পুশ বিজ্ঞপ্তি",
       "privacy": "বিশ্লেষণ|ট্র্যাকিং|গোপনীয়তা"
     }
+  },
+  "codingPlans": {
+    "title": "কোডিং প্ল্যান",
+    "profileSubtitle": "আপনার কোডিং প্ল্যান সাবস্ক্রিপশন দেখুন",
+    "intro": "Kilo Credits দিয়ে পরিশোধিত প্রোভাইডার প্ল্যান।",
+    "emptyTitle": "কোনো কোডিং প্ল্যান নেই",
+    "emptyDescription": "আপনি যে কোডিং প্ল্যানে সাবস্ক্রাইব করবেন তা এখানে দেখা যাবে।",
+    "sectionLive": "সক্রিয় প্ল্যান",
+    "sectionEnded": "সমাপ্ত প্ল্যান",
+    "statusCanceled": "বাতিল",
+    "priceMonthly": "প্রতি মাসে {{amount}}",
+    "priceForDays": "প্রতি {{days}} দিনে {{amount}}",
+    "billingDateEndedAt": "সমাপ্ত হয়েছে",
+    "billingDateGraceExpires": "গ্রেসের মেয়াদ শেষ",
+    "billingDateAccessEnds": "অ্যাক্সেস শেষ হবে",
+    "billingDateRenewsAt": "নবায়ন হবে",
+    "attentionPastDue": "{{date}}-এর আগে পেমেন্ট পুনরুদ্ধার প্রয়োজন।",
+    "attentionPendingCancellation": "{{date}} পর্যন্ত অ্যাক্সেস সক্রিয় থাকবে।",
+    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।"
   }
 }

@@ -2968,6 +2968,19 @@ describe('SandboxControlV2 pending alarm', () => {
         .update(routesTable)
         .set({ grant: '{"legacy":true}' })
         .where(eq(routesTable.session_id, 'waiting'));
+      // Keep the stop alarm in the future so the runtime does not deliver it while the test
+      // observes a routine re-arm; an already-due alarm is clamped to a new instant when armed.
+      const current = await instance.getAllocationState();
+      const stopAt = Date.now() + TIMERS.providerStopAttemptMs;
+      seedAllocation(state, {
+        ...initialAllocationState(),
+        kind: 'stopping',
+        allocationId: current.allocationId,
+        providerRef: current.providerRef,
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt,
+      });
       await state.storage.setAlarm(later);
       const fresh = await restart(instance, state, next =>
         installFakeProvider(next, provider.adapter)

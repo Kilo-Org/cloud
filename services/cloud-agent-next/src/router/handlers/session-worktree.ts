@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { creationInProgress, operationConflict } from '../../session/session-conflict.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -22,6 +23,9 @@ import {
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_UNAVAILABLE,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl, sha256Hex } from '@kilocode/worker-utils';
@@ -254,19 +258,11 @@ const WORKTREE_CREATE_LEDGER_LEASE_SECONDS = 120;
 const WORKTREE_DELETING_INGEST_CODE = 'worktree_deleting';
 
 function sourceRejected(): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message: 'worktree_source_not_eligible' });
-}
-
-function operationConflict(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
-}
-
-function creationInProgress(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
+  return new TRPCError({ code: 'BAD_REQUEST', message: WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE });
 }
 
 function creationFailed(): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message: 'worktree_chat_creation_failed' });
+  return new TRPCError({ code: 'BAD_REQUEST', message: WORKTREE_CHAT_CREATION_FAILED_MESSAGE });
 }
 
 async function findOwnershipRow(
@@ -1292,7 +1288,7 @@ async function registerWorktreeSession(
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: 'worktree_chat_registration_failed',
+      message: WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
     });
   }
 

@@ -27,8 +27,8 @@ import type { UtsFeedDO } from './UtsFeedDO';
 export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
 
 /**
- * Total budget for minting the DO RPC bundle plus calling the head object, kept under the feed
- * Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so a cold 500 ms mint cannot overrun it.
+ * Total budget for admission, minting the DO RPC bundle, and calling the head object, kept under
+ * the feed Worker's 1.4 s head timeout (`FEED_HEAD_TIMEOUT_MS`) so cold prep cannot overrun it.
  */
 export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
 
@@ -36,6 +36,13 @@ export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = 1_350;
 export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
+
+type Prepared =
+  | { kind: 'call'; auth: string; feedIndex: number }
+  | {
+      kind: 'answer';
+      answer: Refused | { status: 'misconfigured' } | { status: 'unavailable' };
+    };
 
 const BUCKET_MS = 30_000;
 const AUTH_CACHE_MAX_ENTRIES = 64;
@@ -229,15 +236,17 @@ export async function feedCall<
         )
       : null;
   if (mintPromise !== null) void mintPromise.catch(() => undefined);
-  const admission = await admissionPromise;
-  if (admission.status !== 'admitted') return admission;
-  if (!index.success) return { status: 'misconfigured' };
-  if (admissionKey !== null && cachedAdmission !== true) {
-    feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt), admissionGeneration);
-  }
-  try {
-    const headTotalDeadlineAt =
-      method === 'head' ? Date.now() + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
+  const headDeadlineAt =
+    method === 'head' ? startedAt + FEED_HEAD_TOTAL_CALL_DEADLINE_MS : undefined;
+  const prepare = async (signal?: AbortSignal): Promise<Prepared> => {
+    const admission = await admissionPromise;
+    if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
+    if (admission.status !== 'admitted') return { kind: 'answer', answer: admission };
+    if (!index.success) return { kind: 'answer', answer: { status: 'misconfigured' } };
+    if (admissionKey !== null && cachedAdmission !== true) {
+      feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt), admissionGeneration);
+    }
+    if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
     const tokenPromise =
       mintPromise ??
       mintDoRpcToken(
@@ -253,18 +262,28 @@ export async function feedCall<
         tokenGeneration
       );
     const auth = await tokenPromise;
-    if (auth === 'unavailable') return { status: 'unavailable' };
+    if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
+    if (auth === 'unavailable') return { kind: 'answer', answer: { status: 'unavailable' } };
+    return { kind: 'call', auth, feedIndex: index.data };
+  };
+  try {
+    const prepared =
+      headDeadlineAt === undefined
+        ? await prepare()
+        : await withCallScope({ deadlineAt: headDeadlineAt }, signal => prepare(signal));
+    if (prepared.kind === 'answer') return prepared.answer;
     const now = Date.now();
     const deadlineAt =
-      headTotalDeadlineAt !== undefined
-        ? Math.min(now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS, headTotalDeadlineAt)
+      headDeadlineAt !== undefined
+        ? Math.min(headDeadlineAt, now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS)
         : now + FEED_OBJECT_CALL_DEADLINE_MS;
     if (deadlineAt <= now) return { status: 'unavailable' };
-    return await withCallScope({ deadlineAt }, async () => {
-      const stub = getFeedStub(env, config, index.data, {
+    return await withCallScope({ deadlineAt }, async signal => {
+      if (signal.aborted) throw signal.reason;
+      const stub = getFeedStub(env, config, prepared.feedIndex, {
         retry: stubRetryForDeadline(deadlineAt),
       });
-      const result = await call(stub, auth);
+      const result = await call(stub, prepared.auth);
       return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {

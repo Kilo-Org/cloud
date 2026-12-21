@@ -220,31 +220,28 @@ it('uses the payer joined by grant validation instead of a separate user lookup'
 it('runs the independent read-only admission checks concurrently', async () => {
   const gate = Promise.withResolvers<void>();
   let started = 0;
-  const timer = setTimeout(() => gate.reject(new Error('admission checks did not overlap')), 250);
+  // The fourth arrival is the overlap signal; a wall-clock deadline here would
+  // flake under load. The Jest test timeout bounds a sequential implementation.
   const arrive = async <T>(value: T): Promise<T> => {
     started += 1;
     if (started === 4) gate.resolve();
     await gate.promise;
     return value;
   };
-  try {
-    jest
-      .mocked(validateBotGrantPayer)
-      .mockImplementationOnce(() =>
-        arrive({ id: subject } as NonNullable<Awaited<ReturnType<typeof validateBotGrantPayer>>>)
-      );
-    jest
-      .mocked(queryAccessibleCloudAgentSession)
-      .mockImplementationOnce(() => arrive({ kiloSessionId: sessionId, organizationId: null }));
-    jest.mocked(isGatewayModelAvailable).mockImplementationOnce(() => arrive(true));
-    jest
-      .mocked(computeCloudAgentNextBalanceCheckEligibility)
-      .mockImplementationOnce(() => arrive({ isFree: true, hasUserByokAvailable: false }));
-    expect(await check({ phase: 'initiate' })).toBe(204);
-    expect(started).toBe(4);
-  } finally {
-    clearTimeout(timer);
-  }
+  jest
+    .mocked(validateBotGrantPayer)
+    .mockImplementationOnce(() =>
+      arrive({ id: subject } as NonNullable<Awaited<ReturnType<typeof validateBotGrantPayer>>>)
+    );
+  jest
+    .mocked(queryAccessibleCloudAgentSession)
+    .mockImplementationOnce(() => arrive({ kiloSessionId: sessionId, organizationId: null }));
+  jest.mocked(isGatewayModelAvailable).mockImplementationOnce(() => arrive(true));
+  jest
+    .mocked(computeCloudAgentNextBalanceCheckEligibility)
+    .mockImplementationOnce(() => arrive({ isFree: true, hasUserByokAvailable: false }));
+  expect(await check({ phase: 'initiate' })).toBe(204);
+  expect(started).toBe(4);
 });
 
 it('keeps earlier authorization refusals ahead of later dependency failures', async () => {

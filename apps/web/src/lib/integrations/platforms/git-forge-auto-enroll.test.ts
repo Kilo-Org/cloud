@@ -40,6 +40,10 @@ import {
   scheduleGitForgeAutoEnroll,
   type GitForgeAutoEnrollCounts,
 } from './git-forge-auto-enroll';
+import {
+  isDirectOrganizationManagerRole,
+  loadDirectManagerOrganizationIds,
+} from './bitbucket/workspace-access-token-organization-authorization';
 
 const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
@@ -591,10 +595,12 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   });
 
   it('refuses a bearer request, which carries no browser consent', async () => {
+    const { manager } = await workspaceFixture();
+
     await expect(
       enrollUnenrolledGitForgeGrants({
-        userId: 'test-user',
-        headers: new Headers({ authorization: 'Bearer fixture' }),
+        userId: manager.id,
+        headers: new Headers({ cookie: SESSION_A, authorization: 'Bearer fixture' }),
         webSessionId,
       })
     ).resolves.toEqual({ bitbucketWorkspace: EMPTY, bitbucketCodeReview: EMPTY });
@@ -658,6 +664,28 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       );
     }
   );
+
+  it('never enrolls a child organization where the user is only a direct member', async () => {
+    const manager = await insertTestUser();
+    const child = await createOrganization('Auto enroll direct member');
+    await addUserToOrganization(child.id, manager.id, 'member');
+    const { integrationId } = await workspaceFixture({
+      ownerUserId: manager.id,
+      organizationId: child.id,
+    });
+
+    const summary = await enrollUnenrolledGitForgeGrants({
+      userId: manager.id,
+      headers: headers(),
+      webSessionId,
+    });
+
+    expect(summary.bitbucketWorkspace).toEqual(EMPTY);
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
+      BITBUCKET_WORKSPACE_GRANT_ID_KEY
+    );
+  });
 
   it('never enrolls a parent-organization owner who only inherits the child role', async () => {
     const manager = await insertTestUser();
@@ -1378,5 +1406,34 @@ describe('Bitbucket Code Reviewer enrollment during disconnect', () => {
         { grantId: colliding, revokedAt: expect.any(String) },
       ])
     );
+  });
+});
+
+describe('shared direct organization manager membership rule', () => {
+  it('admits owner, admin, and billing_manager and rejects plain members', () => {
+    expect(isDirectOrganizationManagerRole('owner')).toBe(true);
+    expect(isDirectOrganizationManagerRole('admin')).toBe(true);
+    expect(isDirectOrganizationManagerRole('billing_manager')).toBe(true);
+    expect(isDirectOrganizationManagerRole('member')).toBe(false);
+  });
+
+  it('loads only direct manager organizations, excluding direct members and inherited parent roles', async () => {
+    const manager = await insertTestUser();
+    const parent = await createTestOrganization('Direct manager parent', manager.id, 0);
+    const inheritedChild = await createOrganization('Direct manager inherited child');
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, inheritedChild.id));
+    const directMemberChild = await createOrganization('Direct manager plain member child');
+    await addUserToOrganization(directMemberChild.id, manager.id, 'member');
+    const directManagerChild = await createOrganization('Direct manager billing child');
+    await addUserToOrganization(directManagerChild.id, manager.id, 'billing_manager');
+
+    const organizationIds = await loadDirectManagerOrganizationIds(db, manager.id);
+
+    expect(organizationIds).toEqual(expect.arrayContaining([parent.id, directManagerChild.id]));
+    expect(organizationIds).not.toContain(inheritedChild.id);
+    expect(organizationIds).not.toContain(directMemberChild.id);
   });
 });

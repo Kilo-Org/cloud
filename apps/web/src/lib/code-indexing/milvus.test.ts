@@ -43,6 +43,38 @@ describe('getMilvusClient', () => {
     );
   });
 
+  test('creates all collection indexes in a single request before loading', async () => {
+    const { ensureCollectionExists } = await import('./milvus');
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      Response.json({
+        code: 0,
+        data: String(input).endsWith('/collections/has') ? { has: false } : {},
+      })
+    );
+
+    await ensureCollectionExists('synthetic-collection', 256);
+
+    const calls = fetchSpy.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+    }));
+    const indexCalls = calls.filter(call => call.url.endsWith('/v2/vectordb/indexes/create'));
+    expect(indexCalls).toHaveLength(1);
+    expect(indexCalls[0].body).toEqual({
+      collectionName: 'synthetic-collection',
+      indexParams: [
+        { fieldName: 'vector', indexType: 'AUTOINDEX', metricType: 'COSINE' },
+        { fieldName: 'organization_id', indexType: 'INVERTED' },
+        { fieldName: 'project_id', indexType: 'INVERTED' },
+        { fieldName: 'git_branch', indexType: 'INVERTED' },
+        { fieldName: 'file_path', indexType: 'INVERTED' },
+      ],
+    });
+    expect(calls.map(call => call.url)).toContain(
+      'https://milvus.invalid/v2/vectordb/collections/load'
+    );
+  });
+
   test.each(['', ' \t '])(
     'rejects a blank selected token before constructing the client (%j)',
     async value => {

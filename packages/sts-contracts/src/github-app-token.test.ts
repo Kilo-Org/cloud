@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   GITHUB_APP_JWT_BACKDATE_SECONDS,
   GITHUB_APP_JWT_LIFETIME_SECONDS,
+  GITHUB_APP_ORGANIZATION_PERMISSION_NAMES,
+  GITHUB_APP_PERMISSION_NAMES,
   GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  isOrganizationOnlyGithubAppPermissions,
   stsGithubAppRelayInstallationByClientId,
 } from './github-app-token';
 
@@ -22,6 +25,33 @@ describe('GitHub App token timing contracts', () => {
   it('pins the installation-token expiry tolerance alongside the one-hour cap', () => {
     expect(GITHUB_APP_TOKEN_MAX_TTL_SECONDS).toBe(3600);
     expect(GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS).toBe(120);
+  });
+});
+
+describe('organization-only GitHub App permission classification', () => {
+  it('keeps organization-only permissions a strict subset of allowed permission names without metadata', () => {
+    const all = new Set<string>(GITHUB_APP_PERMISSION_NAMES);
+    for (const name of GITHUB_APP_ORGANIZATION_PERMISSION_NAMES) {
+      expect(all.has(name)).toBe(true);
+    }
+    expect(GITHUB_APP_ORGANIZATION_PERMISSION_NAMES).not.toContain('metadata');
+    expect(GITHUB_APP_ORGANIZATION_PERMISSION_NAMES).not.toContain('contents');
+    expect(GITHUB_APP_ORGANIZATION_PERMISSION_NAMES).not.toContain('pull_requests');
+  });
+
+  it('returns true only when every requested permission is organization-only', () => {
+    expect(isOrganizationOnlyGithubAppPermissions({ members: 'read' })).toBe(true);
+    expect(
+      isOrganizationOnlyGithubAppPermissions({ members: 'read', organization_plan: 'read' })
+    ).toBe(true);
+    expect(isOrganizationOnlyGithubAppPermissions({})).toBe(false);
+    expect(isOrganizationOnlyGithubAppPermissions({ metadata: 'read' })).toBe(false);
+    expect(isOrganizationOnlyGithubAppPermissions({ members: 'read', metadata: 'read' })).toBe(
+      false
+    );
+    expect(isOrganizationOnlyGithubAppPermissions({ members: 'read', pull_requests: 'read' })).toBe(
+      false
+    );
   });
 });
 

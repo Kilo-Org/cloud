@@ -78,7 +78,10 @@ import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-b
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
-import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+import {
+  getChatReasoningEffort,
+  getReasoningEffort,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
@@ -104,7 +107,10 @@ import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  customLlmMayTrainOnPrompts,
+  isFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
@@ -421,7 +427,10 @@ async function resolveCustomLlmAuth(
     case 'service_account':
       return {
         type: 'api_key',
-        apiKey: await getGoogleServiceAccountAccessToken(credentials),
+        apiKey: await getGoogleServiceAccountAccessToken({
+          client_email: credentials.client_email,
+          private_key: credentials.private_key,
+        }),
         apiKeyHeader: null,
       };
     case 'secure_proxy':
@@ -511,7 +520,8 @@ function withoutPaidServerFeatures(provider: Provider): Provider {
 function providerSettingsAllowPartner(
   partner: PartnerCustomLlm,
   provider: OpenRouterProviderConfig | undefined,
-  allowedProviders: ReadonlySet<string> | undefined
+  allowedProviders: ReadonlySet<string> | undefined,
+  isFree: boolean
 ): boolean {
   // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
   const slug = partner.definition.partner.inference_provider;
@@ -528,7 +538,10 @@ function providerSettingsAllowPartner(
   if (provider.max_price) return false;
   // Kilo does not vouch for zero data retention on any custom LLM, partners included.
   if (provider.zdr === true) return false;
-  if (provider.data_collection === 'deny' && partner.definition.may_train_on_prompts !== false) {
+  if (
+    provider.data_collection === 'deny' &&
+    customLlmMayTrainOnPrompts(partner.definition, isFree)
+  ) {
     return false;
   }
   return true;
@@ -551,7 +564,7 @@ function getUpstreamReasoningEffort(
     transform === ReasoningDetailsTransform.ReasoningContent ||
     transform === ReasoningDetailsTransform.Reasoning;
   if (replacesReasoningObject && request.kind === 'chat_completions') {
-    const effort = request.body.reasoning_effort ?? request.body.reasoning?.effort;
+    const effort = getChatReasoningEffort(request.body);
     if (effort) return effort;
     // The transform drops the reasoning object, so a disable inside it never reaches the upstream.
     const disabledOutsideReasoningObject =
@@ -607,7 +620,14 @@ async function resolvePartnerRoute(
     await input.getRoutingProviderConfig(),
     input.kiloIgnoredProviders ?? []
   );
-  if (!providerSettingsAllowPartner(partner, providerConfig, await input.getAllowedProviders())) {
+  if (
+    !providerSettingsAllowPartner(
+      partner,
+      providerConfig,
+      await input.getAllowedProviders(),
+      isFree
+    )
+  ) {
     return 'provider-settings';
   }
   // The partner would answer 400, and the failover would cost a wasted round trip.

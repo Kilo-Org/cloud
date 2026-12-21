@@ -3,7 +3,10 @@ import {
   assistantReportsNoActionableOutput,
 } from '../../src/shared/assistant-failure.js';
 import { isBitbucketCodeReviewSummaryBody } from '../../src/shared/bitbucket-review-summary.js';
-import type { BitbucketReviewTarget } from '../../src/shared/bitbucket-review-target.js';
+import {
+  isBitbucketReviewInputPath,
+  type BitbucketReviewTarget,
+} from '../../src/shared/bitbucket-review-target.js';
 import { GITHUB_REVIEW_TOOL_PERMISSION_KEY } from '../../src/shared/github-review-target.js';
 import {
   CODE_REVIEW_PUBLICATION_ERROR_CODES,
@@ -33,14 +36,6 @@ export const GITLAB_PUBLICATION_RECOVERY_PROMPT =
 export const BITBUCKET_PUBLICATION_RECOVERY_PROMPT =
   'The turn ended before the review summary was published. Continue from the current repository state; do not repeat completed analysis or answer with a plan. Follow the skill again, post the verified inline findings, then run the instructed summary command exactly once.';
 
-const NO_PROMPT_ERROR_CODES = new Set([
-  'locked',
-  'rate_limited',
-  'scan_limit',
-  'forbidden',
-  'misconfigured',
-]);
-
 export type PublicationRecoverySignal =
   | { kind: 'verified'; commentId: number }
   | { kind: 'verified-gitlab' }
@@ -48,6 +43,32 @@ export type PublicationRecoverySignal =
   | { kind: 'error'; code: string };
 
 export type PublicationRecoveryDecision = 'seal' | 'prompt';
+
+/**
+ * Exhaustive recovery policy for every canonical publication error code. A
+ * `seal` result never prompts; a `prompt` result uses the remaining recovery
+ * budget. Typing the map by the canonical union makes an added or removed code
+ * a compile error instead of a silent misclassification.
+ */
+const PUBLICATION_ERROR_RECOVERY: Record<
+  CodeReviewPublicationErrorCode,
+  PublicationRecoveryDecision
+> = {
+  locked: 'seal',
+  rate_limited: 'seal',
+  scan_limit: 'seal',
+  forbidden: 'seal',
+  misconfigured: 'seal',
+  rejected_body: 'prompt',
+  unverified: 'prompt',
+};
+
+/** Whether raw publish tool error text is one of the canonical terminal codes. */
+export function isCodeReviewPublicationErrorCode(
+  code: string
+): code is CodeReviewPublicationErrorCode {
+  return (CODE_REVIEW_PUBLICATION_ERROR_CODES as readonly string[]).includes(code);
+}
 
 /** Whether a signal proves the summary reached the provider. */
 export function isVerifiedPublicationSignal(signal: PublicationRecoverySignal | null): boolean {
@@ -88,11 +109,7 @@ export function publicationSignalClass(
       ? { signal: 'error', code: 'unverified' }
       : { signal: 'absent' };
   if (signal.kind !== 'error') return { signal: 'verified' };
-  const code = CODE_REVIEW_PUBLICATION_ERROR_CODES.includes(
-    signal.code as CodeReviewPublicationErrorCode
-  )
-    ? (signal.code as CodeReviewPublicationErrorCode)
-    : 'unverified';
+  const code = isCodeReviewPublicationErrorCode(signal.code) ? signal.code : 'unverified';
   return { signal: 'error', code };
 }
 
@@ -115,7 +132,12 @@ export function decidePublicationRecovery(input: {
   if (!input.configured) return 'seal';
   if (input.turnFailed) return 'seal';
   if (isVerifiedPublicationSignal(input.signal)) return 'seal';
-  if (input.signal?.kind === 'error' && NO_PROMPT_ERROR_CODES.has(input.signal.code)) return 'seal';
+  if (
+    input.signal?.kind === 'error' &&
+    isCodeReviewPublicationErrorCode(input.signal.code) &&
+    PUBLICATION_ERROR_RECOVERY[input.signal.code] === 'seal'
+  )
+    return 'seal';
   if (input.budgetUsed) return 'seal';
   return 'prompt';
 }
@@ -325,14 +347,6 @@ function projectPathOf(project: string): string {
 
 /** The shell tools Kilo uses for a direct command, by native harness version. */
 const BITBUCKET_PUBLICATION_SHELL_TOOLS = new Set(['bash', 'shell']);
-
-/**
- * The scratch JSON path the Bitbucket review cue hands the agent. The skill
- * requires the summary write to use that exact path, so a write that names
- * another file is not credited here.
- */
-const BITBUCKET_SUMMARY_INPUT_PATH =
-  /^\/tmp\/bb-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/input\.json$/i;
 
 /**
  * How a Bitbucket summary write command ended, as far as the turn observed it.
@@ -561,7 +575,7 @@ function matchesBitbucketSummaryCommand(
     tokens[index] === '--input' &&
     tokens[index + 1] === '-' &&
     tokens[index + 2] === '<' &&
-    BITBUCKET_SUMMARY_INPUT_PATH.test(tokens[index + 3] ?? '');
+    isBitbucketReviewInputPath(tokens[index + 3] ?? '');
   if (tokens[2] === 'create' && trustedPullRequest && tokens.length === 8 && redirection(4))
     return { kind: 'create', inputPath: tokens[7] ?? '' };
   if (

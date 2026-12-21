@@ -5,6 +5,6 @@
 
 /**
  * The longest `Authorization` value the verifier parses. A longer one is refused before any
- * split, base64 decode or JSON parse; every Kilo credential is far shorter.
+ * split, base64 decode or JSON parse. An ML-DSA-87 signature alone takes 6,170 characters.
  */
-export const MAX_AUTHORIZATION_LENGTH = 8_192;
+export const MAX_AUTHORIZATION_LENGTH = 16_384;

@@ -6,6 +6,21 @@ import {
   type SecuritySeverityRank,
 } from './security-severity';
 
+export {
+  ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
+  AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
+  PR_OPENED_REMEDIATION_STATUS,
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
+  getEffectiveRemediationStatus,
+  isActiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isPrOpenedRemediationStatus,
+  isRetryableRemediationTerminalStatus,
+  type ActiveRemediationAttemptStatus,
+  type AutomaticRemediationDedupeStatus,
+  type RetryableRemediationTerminalStatus,
+} from '@kilocode/app-shared/security-agent';
+
 export type SecurityRemediationOrigin = 'auto_policy' | 'bulk_existing' | 'manual';
 export type SecurityRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
 export type SecurityRemediationSeverityRank = SecuritySeverityRank;

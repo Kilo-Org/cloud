@@ -1,4 +1,9 @@
-import { encodeAuditBatch, type AuditBatch, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  decodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
+  type AuditBatch,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -13,6 +18,7 @@ import {
   relayShard,
   type AuditOutbox,
   type OutboxRead,
+  type RelayBatch,
 } from '../../src/audit/relay';
 import {
   IdentityStore,
@@ -59,13 +65,13 @@ function archive(stream: string) {
   return {
     events,
     batches,
-    async send(batch: AuditBatch): Promise<void> {
-      await encodeAuditBatch(batch);
-      expect(batch.stream).toBe(stream);
-      expect(batch.fromSeq).toBeLessThanOrEqual(events.length + 1);
-      batches.push(batch);
-      batch.events.forEach((item, offset) => {
-        const seq = batch.fromSeq + offset;
+    async send(batch: RelayBatch): Promise<void> {
+      const decoded = await decodeAuditBatch(await encodePrevalidatedAuditBatchJson(batch));
+      expect(decoded.stream).toBe(stream);
+      expect(decoded.fromSeq).toBeLessThanOrEqual(events.length + 1);
+      batches.push(decoded);
+      decoded.events.forEach((item, offset) => {
+        const seq = decoded.fromSeq + offset;
         if (seq <= events.length) expect(item.id).toBe(events[seq - 1]);
         else events.push(item.id);
       });
@@ -73,11 +79,15 @@ function archive(stream: string) {
   };
 }
 
+function eventOf(row: { event: string }): AuditEvent {
+  return JSON.parse(row.event) as AuditEvent;
+}
+
 /** Relays one shard until a run finds nothing eligible; other test files' writes can hold the horizon. */
 async function relayUntilIdle(
   outbox: AuditOutbox,
   shard: number,
-  send: (batch: AuditBatch) => Promise<void>
+  send: (batch: RelayBatch) => Promise<void>
 ) {
   const stream = auditStreamName('development', shard);
   for (;;) {
@@ -495,7 +505,9 @@ describe('the single-statement relay advanceAndRead', () => {
       throw new Error('expected advanceAndRead to return the next rows');
     }
     expect(read.watermarkSeq).toBe(1n);
-    expect(read.rows.map(row => ({ txid: row.txid, id: row.id, eventId: row.event.id }))).toEqual(
+    expect(
+      read.rows.map(row => ({ txid: row.txid, id: row.id, eventId: eventOf(row).id }))
+    ).toEqual(
       rows.slice(1).map(row => ({
         txid: row.txid,
         id: row.id,
@@ -610,7 +622,7 @@ describe('the single-statement relay advanceAndRead', () => {
       await vi.waitFor(
         async () => {
           const next = await relayOutbox.read(shard, 500);
-          expect(next.status === 'rows' ? next.rows.map(row => row.event.id) : []).toEqual([
+          expect(next.status === 'rows' ? next.rows.map(row => eventOf(row).id) : []).toEqual([
             later[0].event.id,
           ]);
         },
@@ -670,7 +682,7 @@ describe('the single-statement relay advanceAndRead', () => {
 
     const target = { txid: rows[0].txid, id: rows[0].id, seq: 1n };
     await islandOwner.query('BEGIN');
-    const attempts: Promise<unknown>[] = [];
+    const attempts: Promise<OutboxRead | false>[] = [];
     try {
       await islandOwner.query(
         'SELECT shard FROM uts.audit_relay_watermarks WHERE shard = $1 FOR UPDATE',
@@ -684,17 +696,15 @@ describe('the single-statement relay advanceAndRead', () => {
       await islandOwner.query('ROLLBACK');
     }
     const [firstResult, secondResult] = await Promise.all(attempts);
-    expect(firstResult).toEqual({
+    expect(firstResult).toMatchObject({
       status: 'rows',
       watermarkSeq: 1n,
-      rows: [
-        {
-          txid: rows[1].txid,
-          id: rows[1].id,
-          event: expect.objectContaining({ id: rows[1].event.id }),
-        },
-      ],
+      rows: [{ txid: rows[1].txid, id: rows[1].id }],
     });
+    if (firstResult === false || firstResult.status !== 'rows') {
+      throw new Error('expected advanceAndRead to return rows');
+    }
+    expect(firstResult.rows.map(row => eventOf(row).id)).toEqual([rows[1].event.id]);
     expect(secondResult).toBe(false);
     expect(await watermarkSeq(shard)).toBe(1n);
   }, 35_000);

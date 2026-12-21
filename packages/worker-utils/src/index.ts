@@ -25,7 +25,7 @@ export { formatError } from './format-error.js';
 
 export { extractBearerToken } from './extract-bearer-token.js';
 
-export { sha256Hex } from './sha256.js';
+export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
 export { createErrorHandler } from './error-handler.js';
 
@@ -90,6 +90,7 @@ export {
 export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
 export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -103,11 +104,13 @@ export {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
+  buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketWorkspaceAccessTokenAad,
   hasBitbucketAccessTokenFamilyPrefix,
   hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export type {
@@ -117,6 +120,11 @@ export type {
   BitbucketWorkspaceAccessTokenRequiredScope,
   BitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
+export {
+  BITBUCKET_LEGACY_SUMMARY_MARKER,
+  BITBUCKET_SUMMARY_HEADING,
+  isBitbucketCodeReviewSummaryBody,
+} from './bitbucket-review-summary.js';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
@@ -198,13 +206,27 @@ export { redactSensitiveHeaders } from './redact-headers.js';
 export { getVercelExecutionRegion } from './vercel-execution-region.js';
 export type { VercelExecutionRegion } from './vercel-execution-region.js';
 
+export {
+  classifyGitHubAccessDenialPhrase,
+  classifyGitHubRateLimitPhrase,
+  isGitHubRateLimitPhrase,
+} from './github-error-signals.js';
+export type {
+  GitHubAccessDenialPhraseSignal,
+  GitHubRateLimitPhraseSignal,
+} from './github-error-signals.js';
+
 export { normalizeGitUrl } from './normalize-git-url.js';
 
 export { chunkArray } from './chunk-array.js';
 
 export { webUrlHost } from './web-url-host.js';
 
-export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+export {
+  deriveCallbackToken,
+  deriveCallbackTokenV2,
+  verifyCallbackToken,
+} from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
 export {

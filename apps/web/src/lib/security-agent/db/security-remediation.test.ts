@@ -403,9 +403,18 @@ describe('getRemediationBlockStates', () => {
     expect(compileSql(selection.hasRetryableTerminalForFinding!).sql).toContain(
       'coalesce(bool_or('
     );
-    expect(compileSql(selection.hasRetryableTerminalForFinding!).params).toEqual(
-      expect.arrayContaining(['failed', 'blocked', 'no_changes_needed', 'cancelled'])
-    );
+    expect(compileSql(selection.hasActiveAttempt!).params).toEqual([
+      'queued',
+      'launching',
+      'running',
+    ]);
+    expect(compileSql(selection.hasPrOpened!).params).toEqual(['pr_opened']);
+    expect(compileSql(selection.hasRetryableTerminalForFinding!).params).toEqual([
+      'failed',
+      'blocked',
+      'no_changes_needed',
+      'cancelled',
+    ]);
 
     expect(decorated[0]?.remediationCapability).toMatchObject({
       canStart: false,
@@ -476,6 +485,58 @@ describe('getRemediationBlockStates', () => {
 });
 
 describe('decorateFindingsWithRemediation', () => {
+  it('falls back to the summary status for cancel capability when no attempt row is present', async () => {
+    mockSelect
+      .mockImplementationOnce(() =>
+        createSelectChain([
+          {
+            findingId: 'finding-1',
+            remediation: { ...makeRemediationRow(), status: 'running' },
+            attempt: null,
+          },
+        ])
+      )
+      .mockImplementationOnce(() => createSelectChain([]));
+
+    const decorated = await decorateFindingsWithRemediation({
+      findings: [makeFinding()],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    expect(decorated[0]?.remediationCapability).toMatchObject({
+      canCancel: true,
+      cancelAttemptId: 'attempt-1',
+    });
+  });
+
+  it('uses the latest attempt status over the summary status for cancel capability', async () => {
+    mockSelect
+      .mockImplementationOnce(() =>
+        createSelectChain([
+          {
+            findingId: 'finding-1',
+            remediation: { ...makeRemediationRow(), status: 'pr_opened' },
+            attempt: { ...makeAttemptRow(), status: 'queued' },
+          },
+        ])
+      )
+      .mockImplementationOnce(() => createSelectChain([]));
+
+    const decorated = await decorateFindingsWithRemediation({
+      findings: [makeFinding()],
+      config,
+      isAgentEnabled: false,
+      repoFullNamesInScope: [],
+    });
+
+    expect(decorated[0]?.remediationCapability).toMatchObject({
+      canCancel: true,
+      cancelAttemptId: 'attempt-1',
+    });
+  });
+
   it('dispatches summary and block-state queries concurrently', async () => {
     const deferreds = [createDeferredSelectChain(), createDeferredSelectChain()];
     let call = 0;

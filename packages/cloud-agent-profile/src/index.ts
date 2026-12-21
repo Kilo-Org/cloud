@@ -79,6 +79,39 @@ export {
   combinedProfilesResultSchema,
 } from './contracts/profiles';
 
+// Canonical environment and profile transport contracts
+export {
+  environmentEgressPolicySchema,
+  environmentNameSchema,
+  environmentKeySchema,
+  environmentPlainVarsSchema,
+  environmentSecretsSchema,
+  environmentCommandsSchema,
+  environmentSecretChangesSchema,
+  environmentSandboxAllocationSchema,
+  environmentRequiredHostsSchema,
+  environmentRepositorySelectionSchema,
+  environmentRepositorySelectionListSchema,
+  createEnvironmentBodySchema,
+  updateEnvironmentBodySchema,
+  environmentSummarySchema,
+  environmentResponseSchema,
+  environmentListResponseSchema,
+  createEnvironmentResponseSchema,
+  updateEnvironmentResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  environmentBuildLogsQuerySchema,
+  profileNameSchema,
+  profileDescriptionSchema,
+  profileVarInputSchema,
+  profileCommandsInputSchema,
+  createProfileBodySchema,
+  updateProfileBodySchema,
+  profileListResponseSchema,
+  successResponseSchema,
+  createProfileResponseSchema,
+} from './contracts/config-schemas';
+
 // Profile CRUD + lookups
 export {
   createProfile,
@@ -94,6 +127,8 @@ export {
   clearDefaultProfile,
   getDefaultProfile,
   getEffectiveDefaultProfileId,
+  resolveEffectiveDefaultProfileId,
+  type EffectiveDefaultProfileInput,
 } from './profile-service';
 
 // Composite profile creation (profile + vars + commands + default in one transaction)

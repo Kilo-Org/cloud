@@ -58,6 +58,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
   isBrowserSessionBindingCurrent: (binding: string, current: string) => binding === current,
   utsBrowserSessionServingEnvironment: () => mockServingEnvironment,
 }));
@@ -281,11 +282,9 @@ async function fixture() {
     });
     return response;
   });
-  const resign = (payload: JWTPayload, typ = 'kilo-git-user+jwt') =>
-    new SignJWT(payload)
-      .setProtectedHeader({ alg: 'EdDSA', typ, kid: key.kid })
-      .sign(signer.privateKey);
-  return { env, sent, nextAuthGet, mint, resign, getEnsureRequest: () => ensureRequest };
+  const resign = (payload: JWTPayload, typ = 'kilo-git-user+jwt', kid = key.kid) =>
+    new SignJWT(payload).setProtectedHeader({ alg: 'EdDSA', typ, kid }).sign(signer.privateKey);
+  return { env, key, sent, nextAuthGet, mint, resign, getEnsureRequest: () => ensureRequest };
 }
 
 // One UTS fixture for the whole file: the receiver gate caches its verifier (and its feed
@@ -757,6 +756,66 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual(listing);
   expect(mockList).toHaveBeenCalledWith(expect.anything(), org, undefined, undefined);
   expect(sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(true);
+});
+
+it('binds each Git assertion to its own algorithm and key during rotation', async () => {
+  process.env.STS_URL = 'http://localhost:8825';
+  const { env, key, sent, resign } = await fixture();
+  const pair = await generateKeyPair('ES384', { extractable: true });
+  const next = { ...(await exportJWK(pair.publicKey)), alg: 'ES384', kid: 'next', use: 'sig' };
+  env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = JSON.stringify({ keys: [key, next] });
+  mockDisconnect.mockResolvedValue(undefined);
+  await disconnectStoredGitHubUserAuthorization(userId, expected);
+  const captured = sent[0]?.headers;
+  const legacy = captured?.get(GIT_TOKEN_USER_ASSERTION_HEADER);
+  if (!captured || !legacy) throw new Error('Expected the signed disconnect request');
+  const payload = decodeJwt(legacy);
+  const typ = 'kilo-git-user+jwt';
+  const send = async (assertion: string) => {
+    const headers = new Headers(captured);
+    headers.set(GIT_TOKEN_USER_ASSERTION_HEADER, assertion);
+    const request = new Request(`${origin}${disconnect}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(expected),
+    });
+    return worker.fetch(request, env);
+  };
+
+  const valid = await new SignJWT(payload)
+    .setProtectedHeader({ alg: 'ES384', typ, kid: next.kid })
+    .sign(pair.privateKey);
+  expect((await send(valid)).ok).toBe(true);
+  expect(mockDisconnect.mock.calls).toEqual([
+    [userId, expected],
+    [userId, expected],
+  ]);
+  mockDisconnect.mockClear();
+  for (const assertion of [
+    await new SignJWT(payload)
+      .setProtectedHeader({ alg: 'ES384', typ, kid: key.kid })
+      .sign(pair.privateKey),
+    await resign(payload, typ, next.kid),
+    valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+  ]) {
+    expect((await send(assertion)).status).toBe(401);
+  }
+
+  const p256 = await generateKeyPair('ES256');
+  for (const invalid of [
+    { ...next, ...(await exportJWK(p256.publicKey)) },
+    { ...next, alg: 'EdDSA' },
+    { ...next, alg: undefined },
+    { ...key, kid: next.kid, alg: 'ES384' },
+    { ...next, d: (await exportJWK(pair.privateKey)).d },
+    { ...next, x: 'A'.repeat(63) },
+    { ...next, y: `${'A'.repeat(63)}=` },
+    { ...next, kid: key.kid },
+  ]) {
+    env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = JSON.stringify({ keys: [key, invalid] });
+    expect((await send(legacy)).status).toBe(503);
+  }
+  expect(mockDisconnect).not.toHaveBeenCalled();
 });
 
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {

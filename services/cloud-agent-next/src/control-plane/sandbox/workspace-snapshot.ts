@@ -14,6 +14,7 @@ import {
 } from '../../sandbox-control/snapshots.js';
 export { workspaceSnapshotIdentitySchema, type WorkspaceSnapshotIdentity };
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { runtimeImageSchema, startupModeSchema } from '../../sandbox-control/startup-selection.js';
 import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
 import { SandboxWorkspaceSnapshotSchema } from '../../shared/sandbox-status.js';
 import type { AllocationState } from './allocation.js';
@@ -89,10 +90,7 @@ const allocationSchema = z.object({
     })
     .optional(),
 });
-const runtimeIdentitySchema = z.object({
-  mode: z.enum(['preinstalled', 'downloaded']),
-  image: z.enum(['all-in-one', 'runtime-free']),
-});
+const runtimeIdentitySchema = z.object({ mode: startupModeSchema, image: runtimeImageSchema });
 export type WorkspaceSnapshotDescriptor = z.infer<typeof descriptorSchema>;
 export type WorkspaceSnapshotAllocation = z.infer<typeof allocationSchema>;
 

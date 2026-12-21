@@ -421,7 +421,6 @@
       "testIncomplete": "Furnizorul a încheiat testul înainte de a se termina. Încearcă din nou.",
       "testUnsupportedProvider": "Acest furnizor nu mai este acceptat. Elimină cheia.",
       "testUnreadableKey": "Cheia stocată nu a putut fi citită. Încearcă din nou mai târziu.",
-      "testDeprecatedProvider": "Acest furnizor este învechit, așa că cheia sa nu poate fi testată.",
       "keyManagedByCodingPlan": "Un plan de coding gestionează cheia acestui furnizor, iar cheia este doar în citire. Anulează planul de coding pentru a adăuga propria cheie.",
       "providerUnavailable": "Acest furnizor nu este încă disponibil, așa că nu poți adăuga o cheie pentru el.",
       "testFailed": "Testul cheii a eșuat. Încearcă din nou.",
@@ -438,7 +437,6 @@
       "privateKeyBlockRequired": "Lipește întregul bloc de cheie, de la linia BEGIN până la linia END.",
       "privateKeyEncrypted": "Acest bloc de cheie este protejat cu o frază de acces. Lipește o cheie de cont de serviciu fără frază de acces.",
       "names": {
-        "codestral": "Doar Codestral vechi",
         "openai": "API OpenAI",
         "openaiChatgpt": "OpenAI (Autentifică-te cu ChatGPT)",
         "xiaomi": "Xiaomi (plata pe utilizare)",
@@ -5338,5 +5336,24 @@
       "notifications": "alerte|notificări",
       "privacy": "statistici|urmărire"
     }
+  },
+  "codingPlans": {
+    "title": "Planuri de codare",
+    "profileSubtitle": "Vizualizați abonamentele la planurile de codare",
+    "intro": "Planuri ale furnizorilor plătite cu Kilo Credits.",
+    "emptyTitle": "Niciun plan de codare",
+    "emptyDescription": "Planurile de codare la care vă abonați vor apărea aici.",
+    "sectionLive": "Planuri active",
+    "sectionEnded": "Planuri încheiate",
+    "statusCanceled": "Anulat",
+    "priceMonthly": "{{amount}} pe lună",
+    "priceForDays": "{{amount}} la fiecare {{days}} zile",
+    "billingDateEndedAt": "Încheiat pe",
+    "billingDateGraceExpires": "Perioada de grație expiră",
+    "billingDateAccessEnds": "Accesul se încheie",
+    "billingDateRenewsAt": "Se reînnoiește pe",
+    "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
+    "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
+    "staleRefresh": "Nu am putut actualiza planurile de codare."
   }
 }

@@ -193,6 +193,11 @@ vi.mock('@kilocode/app-shared/code-review', () => ({
     statusHelpers.retriggerable && review.terminal_reason !== 'superseded',
   isInFlightReviewStatus: (status: string) =>
     status === 'pending' || status === 'queued' || status === 'running',
+  isTerminalReviewStatus: (status: string) =>
+    status === 'completed' ||
+    status === 'failed' ||
+    status === 'cancelled' ||
+    status === 'interrupted',
 }));
 vi.mock('@kilocode/app-shared/utils', () => ({
   fromMicrodollars: (value: unknown) => value,

@@ -67,6 +67,9 @@ export const UTS_TICKETS_PATH = '/tickets';
 /** Design 5.3: a one-time ticket lives 60 seconds and is consumed by its first redemption. */
 export const UTS_TICKET_LIFETIME_SECONDS = 60;
 
+/** Prefer ES384, with ES256 for authenticators that only support P-256. */
+export const PASSKEY_REGISTRATION_ALGORITHMS = [-35, -7];
+
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
 
@@ -155,16 +158,22 @@ export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping
   );
 }
 
-/**
- * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
- * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,
- * so a ticket for another session or PTY redeems nothing.
- */
-export function cloudAgentEntryTicketResource(
-  target:
-    | { purpose: 'stream'; cloudAgentSessionId: string }
-    | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string }
-): string {
+/** The Cloud Agent entry-ticket target; the Web app mints and the Worker redeems it. */
+export type CloudAgentEntryTicketTarget =
+  | { purpose: 'stream'; cloudAgentSessionId: string }
+  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
+
+export function cloudAgentEntryTicketScopeAndAudience(
+  purpose: CloudAgentEntryTicketTarget['purpose']
+): { scope: string; audience: string } {
+  const scope = `cloud-agent-next:${purpose}`;
+  const mapping = ticketMappingOfScope(scope);
+  if (mapping === null) throw new Error(`No ticket mapping for ${scope}`);
+  return { scope, audience: mapping.audience };
+}
+
+/** The exact Cloud Agent object an entry ticket opens: one session stream, or one PTY of it. */
+export function cloudAgentEntryTicketResource(target: CloudAgentEntryTicketTarget): string {
   return target.purpose === 'stream'
     ? `stream:${target.cloudAgentSessionId}`
     : `terminal:${target.cloudAgentSessionId}:${target.ptyId}`;

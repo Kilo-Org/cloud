@@ -9,6 +9,7 @@ import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 const IMPACT_REVERSAL_DISPOSITION_CODE = 'REJECTED';
 
 const IMPACT_BASE_URL = 'https://api.impact.com';
+const IMPACT_REQUEST_TIMEOUT_MS = 30_000;
 export const IMPACT_ORDER_ID_MACRO = 'IR_AN_64_TS';
 
 export const IMPACT_ACTION_TRACKER_IDS = {
@@ -523,6 +524,7 @@ async function sendImpactRequest(params: {
         Accept: 'application/json',
         ...(params.contentType ? { 'Content-Type': params.contentType } : {}),
       },
+      signal: AbortSignal.timeout(IMPACT_REQUEST_TIMEOUT_MS),
       ...(params.body ? { body: params.body } : {}),
     });
 
@@ -539,10 +541,19 @@ async function sendImpactRequest(params: {
       responseBody,
     };
   } catch (error) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'object' &&
+            error !== null &&
+            'message' in error &&
+            typeof error.message === 'string'
+          ? error.message
+          : String(error);
     return {
       ok: false,
       failureKind: 'network',
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage,
     };
   }
 }

@@ -125,7 +125,7 @@ const BROWSER_SESSION_READ = `
 const CASES: [string, () => Promise<string>, Record<string, string>][] = [
   [
     'a PAT lookup',
-    () => functionBody('uts.lookup_pat_v2(bytea)'),
+    () => functionBody('uts.lookup_pat_v3(bytea)'),
     { personal_access_tokens: 'personal_access_tokens_token_hash_key', accounts: 'accounts_pkey' },
   ],
   [

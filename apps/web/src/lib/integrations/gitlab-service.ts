@@ -12,6 +12,10 @@ import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants
 import { eq, and, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
+  buildGitLabBotTokenGroupPlanMessage,
+  buildGitLabBotTokenMaintainerRoleMessage,
+} from '@kilocode/app-shared/code-review';
+import {
   GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE,
   matchCachedGitLabProject,
 } from '@/lib/integrations/platforms/gitlab/project-scope';
@@ -1890,8 +1894,8 @@ async function provisionGitLabProjectAccessToken(
         code: 'FORBIDDEN',
         message:
           error.statusCode === 400
-            ? `Cannot create bot token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
-            : `Cannot create bot token for project ${projectId}. You need Maintainer role or higher.`,
+            ? buildGitLabBotTokenGroupPlanMessage(projectId)
+            : buildGitLabBotTokenMaintainerRoleMessage(projectId),
         cause: error,
       });
     }

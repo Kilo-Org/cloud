@@ -3,7 +3,6 @@ import {
   actorsFromRows,
   approverSubs,
   collectRequestActorSubs,
-  formatRequestActors,
   formatSecretActor,
 } from './request-actors';
 
@@ -110,29 +109,5 @@ describe('formatSecretActor', () => {
   it('falls back to the raw subject for prototype-named subjects', () => {
     expect(formatSecretActor('toString', {})).toBe('toString');
     expect(formatSecretActor('constructor', {})).toBe('constructor');
-  });
-});
-
-describe('formatRequestActors', () => {
-  it('always names the requester and names approvers when present', () => {
-    const actors = {
-      'user-1': { email: 'one@example.com', name: 'One Person' },
-      'user-2': { email: 'two@example.com', name: 'Two Person' },
-    };
-    expect(
-      formatRequestActors(
-        { requesterSub: 'user-1', approver1Sub: 'user-2', approver2Sub: null },
-        actors
-      )
-    ).toBe('Requested by One Person (one@example.com) · Approved by Two Person (two@example.com)');
-  });
-
-  it('omits the approver fragment before any approval and falls back to raw subs', () => {
-    expect(
-      formatRequestActors(
-        { requesterSub: 'oauth/google:legacy', approver1Sub: null, approver2Sub: null },
-        {}
-      )
-    ).toBe('Requested by oauth/google:legacy');
   });
 });

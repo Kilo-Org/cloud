@@ -420,7 +420,6 @@
       "testIncomplete": "Dhiyeessaan qorannoo osoo hin xumuramiin dhaabe. Irra deebi'ii yaali.",
       "testUnsupportedProvider": "Dhiyeessaan kun amma hin deeggaramu. Furtuu haqi.",
       "testUnreadableKey": "Furtuun kuufame dubbifamuu hin dandeenye. Booda irra deebi'ii yaali.",
-      "testDeprecatedProvider": "Dhiyeessaan kun fayyadama irraa baheera, kanaaf furtuun isaa qoramuu hin danda'u.",
       "keyManagedByCodingPlan": "Furtuun dhiyeessii kanaa karoora koodiin bulfama. Furtuun kun dubbisuu qofa waan ta'eef, furtuu kee dabaluuf karoora koodii haqi.",
       "providerUnavailable": "Dhiyeessiin kun amma hin jiru, kanaaf furtuu isaaf dabaluu hin dandeessu.",
       "testFailed": "Qorannoon furtuu hin milkaa'ne. Irra deebi'ii yaali.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Boolloo furtuu guutuu, sarara BEGIN irraa hanga sarara END tti maxxansi.",
       "privateKeyEncrypted": "Boolloon furtuu kun jecha darbiitiin eegamaa jira. Furtuu herrega tajaajilaa jecha darbii hin qabne maxxansi.",
       "names": {
-        "codestral": "Codestral qofa kan duraa",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT fayyadamuun seeni)",
         "xiaomi": "Xiaomi (akka fayyadamaatti kaffaluu)",
@@ -5244,5 +5242,24 @@
       "notifications": "beeksisa|akeekkachiisa",
       "privacy": "iccitii|xiinxala|hordoffii"
     }
+  },
+  "codingPlans": {
+    "title": "Karoorawwan Koodingii",
+    "profileSubtitle": "Galbiiwwan Karoora Koodingii kee ilaali",
+    "intro": "Karoora dhiyeessitootaa Kilo Credits tiin kaffalaman.",
+    "emptyTitle": "Karoorawwan Koodingii Hin Jiru",
+    "emptyDescription": "Karoorawwan Koodingii ati galmattu asitti mul'atu.",
+    "sectionLive": "Karoorawwan Hojii Irra Jiran",
+    "sectionEnded": "Karoorawwan Xumuraman",
+    "statusCanceled": "Haqame",
+    "priceMonthly": "{{amount}} ji'a tokkoof",
+    "priceForDays": "{{amount}} guyyaa {{days}} keessatti",
+    "billingDateEndedAt": "Xumurame",
+    "billingDateGraceExpires": "Eeyyamni Xumurama",
+    "billingDateAccessEnds": "Arganni Xumurama",
+    "billingDateRenewsAt": "Haaromsama",
+    "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
+    "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
   }
 }

@@ -20,10 +20,12 @@ export type ExportRecord = {
  * view's copy of their address, and which identity providers they signed in with.
  * `orb_customer` has none either — it is a billing record from Orb, which has no notion of
  * a Kilo organization and reaches a person only through a derived user id.
+ * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
+ * referral and contact details that person supplied to the advocate program.
  *
- * All four are declared here rather than left to the probe, which would report their
- * tables as unavailable on every organization export and make an inapplicable source look
- * like a missing one.
+ * All are declared here rather than left to the probe, which would report their tables as
+ * unavailable on every organization export and make an inapplicable source look like a
+ * missing one.
  */
 export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'kilocode_users',
@@ -31,6 +33,7 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
   'audiences',
   'user_auth_provider',
   'orb_customer',
+  'impact_advocate_participants',
 ]);
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
@@ -221,9 +224,10 @@ LIMIT 1`;
  * scopes still read it, and the column the scope does not pin becomes a cursor column and
  * an exported field.
  *
- * `enrichment_data`, `audiences` and `orb_customer` are absent from that table because they
- * have neither reading: none carries an organization column, so all three are user-only and
- * an organization export never asks for them. See `USER_ONLY_SOURCES`.
+ * `enrichment_data`, `audiences`, `orb_customer` and `impact_advocate_participants` are
+ * absent from that table because they have neither reading: none carries an organization
+ * column, so all are user-only and an organization export never asks for them. See
+ * `USER_ONLY_SOURCES`.
  *
  * `code_indexing_search` and `source_embeddings` are the entries whose 0 is a schema
  * guarantee rather than a count: both owner columns are `notNull()` on each table, so no
@@ -388,6 +392,36 @@ const cliSessionQueries = compositePositionQueries({
 const cloudAgentCodeReviewQueries = compositePositionQueries({
   table: 'cloud_agent_code_reviews',
   columns: 'payload_id, repo_full_name, pr_url, pr_title, base_ref, previous_summary_body',
+});
+
+/**
+ * Feedback a person submitted on a Cloud Agent session, including the recent
+ * conversation messages attached to the submission.
+ *
+ * The row is exported in two subject variants. A personal export is scoped to
+ * `kilo_user_id` and includes feedback submitted in personal and organization
+ * workspaces; an organization export is scoped to `organization_id`. The owner
+ * columns are not returned, consistent with every other owned-row source.
+ */
+const CLOUD_AGENT_FEEDBACK_FIELDS: Record<
+  string,
+  (value: unknown) => string | number | boolean | null
+> = {
+  cloud_agent_session_id: warehouseText,
+  session_type: warehouseText,
+  model: warehouseText,
+  repository: warehouseText,
+  is_streaming: warehouseBoolean,
+  message_count: warehouseIntegerText,
+  feedback_text: warehouseText,
+  recent_messages: jsonValue,
+};
+
+const CLOUD_AGENT_FEEDBACK_COLUMNS = ['id', ...Object.keys(CLOUD_AGENT_FEEDBACK_FIELDS)];
+
+const cloudAgentFeedbackQueries = subjectPageQueries({
+  table: 'cloud_agent_feedback',
+  columns: CLOUD_AGENT_FEEDBACK_COLUMNS.join(', '),
 });
 
 /**
@@ -671,6 +705,45 @@ WHERE ${SCOPE_COLUMNS.user} = $1
   AND ($2::text IS NULL OR (provider, provider_account_id) > ($2::text, $3::text))
 ORDER BY provider, provider_account_id
 LIMIT $4`;
+
+/**
+ * Every exported field of an impact advocate program participant, paired with the reader
+ * for its column. The owner column `kilo_user_id`, timestamps and registration error
+ * bookkeeping are deliberately omitted: the subject already implies the owner, and the
+ * rest is operational state rather than the person's stored data.
+ *
+ * Derived from one declaration so the SELECT list, the probe's column requirements and
+ * the emitted records cannot drift apart.
+ */
+const IMPACT_ADVOCATE_PARTICIPANT_FIELDS: Record<string, (value: unknown) => string | null> = {
+  program_key: warehouseText,
+  advocate_id: warehouseText,
+  advocate_account_id: warehouseText,
+  opaque_referral_identifier: warehouseText,
+  contact_email: warehouseText,
+  locale: warehouseText,
+  country_code: warehouseText,
+  registration_state: warehouseText,
+};
+
+/** Cursor first, then the declared fields. */
+const IMPACT_ADVOCATE_PARTICIPANT_COLUMNS = [
+  'id',
+  ...Object.keys(IMPACT_ADVOCATE_PARTICIPANT_FIELDS),
+];
+
+/**
+ * The participant's stored contact and referral details for the advocate program.
+ *
+ * User-only: the table carries no organization column, so an organization export never
+ * asks for it. See `USER_ONLY_SOURCES`. Keyset-paginated by `id` like every other
+ * single-key source.
+ */
+const impactAdvocateParticipantQuery = singleKeyPageQuery({
+  table: 'impact_advocate_participants',
+  columns: IMPACT_ADVOCATE_PARTICIPANT_COLUMNS.join(', '),
+  scope: 'user',
+});
 
 /**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
@@ -1205,6 +1278,10 @@ type CloudAgentCodeReviewRow = {
   most_significant_position: string;
   least_significant_position: string;
 };
+type CloudAgentFeedbackRow = {
+  id: string;
+  fields: { field: string; value: string | number | boolean | null }[];
+};
 type CliSessionRow = {
   session_id: string | null;
   title: string | null;
@@ -1275,6 +1352,10 @@ type OrbCustomerRow = {
   id: string;
   fields: { field: string; value: string | null }[];
 };
+type ImpactAdvocateParticipantRow = {
+  id: string;
+  fields: { field: string; value: string | null }[];
+};
 type DeploymentEventRow = {
   build_id: string;
   event_id: string;
@@ -1321,6 +1402,10 @@ function nullableString(value: unknown, field: string): string | null {
  */
 function warehouseText(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function warehouseBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
 }
 
 /** A PostgreSQL integer transported as text, number, or bigint by the active type parser. */
@@ -1614,6 +1699,36 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             row.most_significant_position,
             row.least_significant_position,
           ]),
+        };
+      },
+    },
+    {
+      name: 'cloud_agent_feedback',
+      warehouseTable: 'cloud_agent_feedback',
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: CloudAgentFeedbackRow[] = await warehouseQuery(
+          cloudAgentFeedbackQueries[input.subject.type],
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(CLOUD_AGENT_FEEDBACK_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'cloud_agent_feedback',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },
     },
@@ -2101,6 +2216,42 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      name: 'impact_advocate_participants',
+      warehouseTable: 'impact_advocate_participants',
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A throw rather than an empty page, as with the other
+        // user-only sources: this table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('impact_advocate_participants has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ImpactAdvocateParticipantRow[] = await warehouseQuery(
+          impactAdvocateParticipantQuery,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            fields: Object.entries(IMPACT_ADVOCATE_PARTICIPANT_FIELDS).map(([field, read]) => ({
+              field,
+              value: read(row[field]),
+            })),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            row.fields.map(({ field, value }) => ({
+              source: 'impact_advocate_participants',
+              id: row.id,
+              field,
+              value,
+            }))
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       name: 'orb_customer',
       warehouseTable: 'orb_customer',
       async readPage(input): Promise<SourcePage> {
@@ -2347,6 +2498,14 @@ const warehouseSourceDefinitions = {
     query: cloudAgentCodeReviewQueries.organization,
     scope: 'organization_id = $1',
   },
+  cloudAgentFeedbackUserQuery: {
+    query: cloudAgentFeedbackQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  cloudAgentFeedbackOrgQuery: {
+    query: cloudAgentFeedbackQueries.organization,
+    scope: 'organization_id = $1',
+  },
   systemPromptUserQuery: { query: systemPromptQueries.user, scope: 'kilo_user_id = $1' },
   systemPromptOrgQuery: { query: systemPromptQueries.organization, scope: 'organization_id = $1' },
   userPromptUserQuery: { query: userPromptQueries.user, scope: 'kilo_user_id = $1' },
@@ -2377,6 +2536,12 @@ const warehouseSourceDefinitions = {
   },
   // No org counterpart: Orb has no notion of a Kilo organization.
   orbCustomerUserQuery: { query: orbCustomerQuery, scope: 'kilo_user_id = $1' },
+  // No org counterpart, deliberately. See `impactAdvocateParticipantQuery` and
+  // `USER_ONLY_SOURCES`.
+  impactAdvocateParticipantUserQuery: {
+    query: impactAdvocateParticipantQuery,
+    scope: 'kilo_user_id = $1',
+  },
   microdollarJournalUserQuery: {
     query: microdollarJournalQueries.user,
     scope: 'kilo_user_id = $1',
@@ -2534,6 +2699,7 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
     'most_significant_position',
     'least_significant_position',
   ],
+  cloud_agent_feedback: CLOUD_AGENT_FEEDBACK_COLUMNS,
   system_prompt_prefix: ['system_prompt_prefix_id', 'system_prompt_prefix'],
   microdollar_usage_metadata: ['id', 'user_prompt_prefix'],
   // Every column the query reads, and only those. The two owner columns are covered by
@@ -2552,6 +2718,9 @@ export const WAREHOUSE_SOURCE_COLUMNS: Record<string, readonly string[]> = {
   // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
   // column the query started reading.
   orb_customer: ORB_CUSTOMER_COLUMNS,
+  // Derived from the same constant the SELECT list is, so the probe cannot fall behind a
+  // column the query started reading.
+  impact_advocate_participants: IMPACT_ADVOCATE_PARTICIPANT_COLUMNS,
   // The position pair is declared because the query orders and pages on it. A column only
   // filtered or ordered on still has to be probed: a table the probe calls present must
   // not then fail at read time on a missing column.

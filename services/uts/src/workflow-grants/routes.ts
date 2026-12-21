@@ -600,7 +600,7 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
       'user_id, one to eight scopes, authorized_at, idempotency_key and one optional organization are required'
     );
   }
-  const orgId = body.data.org ?? null;
+  const orgId = body.data.org?.toLowerCase() ?? null;
   if (
     !isCanonicalGitForgeGrantScopeSet(body.data.scopes, orgId) ||
     workflowGrantScopeRefusal(body.data.scopes, orgId, deps.scopes) !== null
@@ -689,15 +689,16 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   };
   const revocation =
     'grant_id' in data
-      ? { ...base, grantId: data.grant_id }
+      ? { ...base, grantId: data.grant_id.toLowerCase() }
       : (() => {
           const scopes = [...data.scopes].sort();
-          return isCanonicalGitForgeGrantScopeSet(scopes, data.org ?? null)
+          const org = data.org?.toLowerCase() ?? null;
+          return isCanonicalGitForgeGrantScopeSet(scopes, org)
             ? {
                 ...base,
                 idempotencyKey: data.idempotency_key,
                 scopes,
-                org: data.org ?? null,
+                org,
               }
             : null;
         })();

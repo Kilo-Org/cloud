@@ -42,9 +42,6 @@ function organizationColumns() {
     id: organizations.id,
     external_org_id: organizations.external_org_id,
     directory_id: organizations.directory_id,
-    domains: sql<
-      string[]
-    >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
     deleted_at: organizations.deleted_at,
   };
 }

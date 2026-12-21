@@ -1,9 +1,8 @@
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
-import { type Effort } from '@kilocode/harness-sdk';
+import { type Effort, EFFORTS as SDK_EFFORTS } from '@kilocode/harness-sdk';
 import { z } from 'zod';
 
 /** Every effort the SDK takes, for checking a string from the catalog or the store. */
-export const EFFORTS = REASONING_EFFORTS satisfies readonly Effort[];
+export const EFFORTS = SDK_EFFORTS satisfies readonly Effort[];
 
 /** The efforts a custom backend offers when its model is marked as reasoning. */
 export const BACKEND_EFFORT_VARIANTS: readonly Effort[] = ['low', 'medium', 'high'];

@@ -420,7 +420,6 @@
       "testIncomplete": "Notapahin'ny mpamatsy ny andrana talohan'ny nifaranany. Andramo indray.",
       "testUnsupportedProvider": "Tsy tohana intsony ity mpamatsy ity. Esory ny lakile.",
       "testUnreadableKey": "Tsy azo novakiana ny lakile voatahiry. Andramo indray aoriana.",
-      "testDeprecatedProvider": "Lany andro ity mpamatsy ity, ka tsy azo andramana ny lakile.",
       "keyManagedByCodingPlan": "Tantanan'ny drafitra fandaharana ny lakilen'ity mpamatsy ity, ary tsy azo ovaina izy. Foano ny drafitra fandaharana mba hanampianao ny lakilenao manokana.",
       "providerUnavailable": "Tsy mbola misy ity mpamatsy ity, ka tsy azo ampiana lakile ho azy.",
       "testFailed": "Tsy nahomby ny andramana lakile. Andramo indray.",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "Apetaho ny lakile manontolo, manomboka amin'ny andalana BEGIN ka hatramin'ny andalana END.",
       "privateKeyEncrypted": "Ity lakile manontolo ity dia voaro amin'ny andian-teny miafina. Apetaho ny lakile manokan'ny service account tsy misy andian-teny miafina.",
       "names": {
-        "codestral": "Codestral taloha ihany",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Midira amin'ny ChatGPT)",
         "xiaomi": "Xiaomi (fandoavana araka ny fampiasana)",
@@ -5244,5 +5242,24 @@
       "notifications": "fampandrenesana|fanairana",
       "privacy": "fanadihadiana|fanarahana"
     }
+  },
+  "codingPlans": {
+    "title": "Drafitra Fandaharana",
+    "profileSubtitle": "Jereo ny famandrihana Drafitra Fandaharana anao",
+    "intro": "Drafitra avy amin'ny mpamatsy aloa amin'ny Kilo Credits.",
+    "emptyTitle": "Tsy misy Drafitra Fandaharana",
+    "emptyDescription": "Hiseho eto ny Drafitra Fandaharana amandrihanao.",
+    "sectionLive": "Drafitra mavitrika",
+    "sectionEnded": "Drafitra nifarana",
+    "statusCanceled": "Nofoanana",
+    "priceMonthly": "{{amount}} isam-bolana",
+    "priceForDays": "{{amount}} isaky ny {{days}} andro",
+    "billingDateEndedAt": "Nifarana tamin'ny",
+    "billingDateGraceExpires": "Mifarana ny fotoana fanampiny",
+    "billingDateAccessEnds": "Mifarana ny fidirana",
+    "billingDateRenewsAt": "Havaozina amin'ny",
+    "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
+    "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
   }
 }

@@ -50,6 +50,7 @@ import {
   findPreviousCompletedReview,
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminalForCompletion,
   backfillCodeReviewUsage,
   resetCodeReviewForRetry,
   failReservedQueuedReview,
@@ -1115,6 +1116,10 @@ describe('review identity', () => {
       },
       is_enabled: true,
       created_by: firstUser.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'byok_invalid_key' },
+        keep_me: { preserved: true },
+      },
     });
     const reviewId = await createCodeReview({
       owner: { type: 'org', id: organizationId, userId: firstUser.id },
@@ -1139,7 +1144,7 @@ describe('review identity', () => {
     });
 
     const [config] = await db
-      .select({ isEnabled: agent_configs.is_enabled })
+      .select({ isEnabled: agent_configs.is_enabled, runtimeState: agent_configs.runtime_state })
       .from(agent_configs)
       .where(
         and(
@@ -1164,6 +1169,7 @@ describe('review identity', () => {
       }),
     ]);
     expect(config?.isEnabled).toBe(false);
+    expect(config?.runtimeState).toEqual({ keep_me: { preserved: true } });
     expect(review?.status).toBe('cancelled');
     expect(storedAttempt?.status).toBe('cancelled');
 
@@ -3913,6 +3919,35 @@ describe('code review status writes', () => {
     expect(stored.total_cost_musd).toBe(30);
     expect(stored.started_at).toBeNull();
     expect(stored.completed_at).not.toBeNull();
+  });
+
+  it('returns the committed usage fields from the completion status update', async () => {
+    const reviewId = await insertReview();
+
+    const result = await updateCodeReviewStatusIfNonTerminalForCompletion(reviewId, 'completed', {
+      cliSessionId: 'ses_completion_usage',
+      model: 'openai/gpt-5',
+      totalTokensIn: 10,
+      totalTokensOut: 20,
+    });
+
+    const stored = await readReview(reviewId);
+    expect(result).toEqual({
+      updated: true,
+      committedUsage: {
+        cli_session_id: stored.cli_session_id,
+        completed_at: stored.completed_at,
+        model: stored.model,
+        total_tokens_in: stored.total_tokens_in,
+        total_tokens_out: stored.total_tokens_out,
+      },
+    });
+    expect(result.updated && result.committedUsage.cli_session_id).toBe('ses_completion_usage');
+    expect(result.updated && result.committedUsage.completed_at).not.toBeNull();
+
+    await expect(
+      updateCodeReviewStatusIfNonTerminalForCompletion(reviewId, 'completed')
+    ).resolves.toEqual({ updated: false });
   });
 
   it('keeps caller-supplied timestamps and refuses a write past a terminal status', async () => {

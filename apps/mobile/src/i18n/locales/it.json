@@ -421,7 +421,6 @@
       "testIncomplete": "Il provider ha terminato il test prima che fosse completato. Riprova.",
       "testUnsupportedProvider": "Questo provider non è più supportato. Rimuovi la chiave.",
       "testUnreadableKey": "Non è stato possibile leggere la chiave salvata. Riprova più tardi.",
-      "testDeprecatedProvider": "Questo provider è deprecato, quindi la sua chiave non può essere verificata.",
       "keyManagedByCodingPlan": "Il tuo piano di coding gestisce la chiave di questo provider, che è di sola lettura. Annulla il piano di coding per aggiungere la tua.",
       "providerUnavailable": "Questo provider non è ancora disponibile, quindi non puoi aggiungere una chiave.",
       "testFailed": "La verifica della chiave non è riuscita. Riprova.",
@@ -438,7 +437,6 @@
       "privateKeyBlockRequired": "Incolla l'intero blocco della chiave, dalla riga BEGIN alla riga END.",
       "privateKeyEncrypted": "Questo blocco della chiave è protetto da passphrase. Incolla una chiave dell'account di servizio senza passphrase.",
       "names": {
-        "codestral": "Solo Codestral obsoleto",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Accedi con ChatGPT)",
         "xiaomi": "Xiaomi (a consumo)",
@@ -5338,5 +5336,24 @@
       "notifications": "avvisi|notifiche push",
       "privacy": "analisi|tracciamento"
     }
+  },
+  "codingPlans": {
+    "title": "Piani Coding",
+    "profileSubtitle": "Visualizza i tuoi abbonamenti ai Piani Coding",
+    "intro": "Piani dei provider pagati con Kilo Credits.",
+    "emptyTitle": "Nessun Piano Coding",
+    "emptyDescription": "I Piani Coding a cui ti abboni appariranno qui.",
+    "sectionLive": "Piani attivi",
+    "sectionEnded": "Piani terminati",
+    "statusCanceled": "Annullato",
+    "priceMonthly": "{{amount}} al mese",
+    "priceForDays": "{{amount}} ogni {{days}} giorni",
+    "billingDateEndedAt": "Terminato il",
+    "billingDateGraceExpires": "Scadenza periodo di tolleranza",
+    "billingDateAccessEnds": "Accesso termina",
+    "billingDateRenewsAt": "Rinnovo il",
+    "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
+    "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
   }
 }

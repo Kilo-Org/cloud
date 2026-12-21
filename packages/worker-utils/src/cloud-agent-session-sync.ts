@@ -1,6 +1,10 @@
-import { decodeJwt } from 'jose';
+import { decodeJwt, SignJWT } from 'jose';
 import { z } from 'zod';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './internal-service-token-audiences';
+import {
+  resolveRuntimeEnvironment,
+  type RuntimeEnvironment,
+} from './runtime-authorization-contract';
 import { sha256Hex } from './sha256';
 
 export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io';
@@ -30,6 +34,56 @@ export type SessionTranscriptClaims = {
   iat: number;
   exp: number;
 };
+
+export type SessionTranscriptIdentity = {
+  userId: string;
+  sessionId: string;
+  organizationId: string | null;
+};
+
+/**
+ * The environment claim Session Sync compares with its deployed ENVIRONMENT. Only an explicit
+ * development value selects development; every other deployment target is production.
+ */
+export function normalizeSessionTranscriptEnvironment(
+  value: string | undefined
+): RuntimeEnvironment {
+  return resolveRuntimeEnvironment(value);
+}
+
+/** The single claim shape shared by the legacy JWT and the STS claims header. */
+export function createSessionTranscriptClaims(
+  identity: SessionTranscriptIdentity & { environment: string | undefined; now: number }
+): SessionTranscriptClaims {
+  return {
+    sub: identity.userId,
+    sessionID: identity.sessionId,
+    ...(identity.organizationId !== null ? { organizationID: identity.organizationId } : {}),
+    env: normalizeSessionTranscriptEnvironment(identity.environment),
+    iat: identity.now,
+    exp: identity.now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  };
+}
+
+/** Sign the legacy HS256 credential from claims built by `createSessionTranscriptClaims`. */
+export async function signSessionTranscriptToken(
+  claims: SessionTranscriptClaims,
+  secret: string | Uint8Array
+): Promise<string> {
+  const key = typeof secret === 'string' ? new TextEncoder().encode(secret) : secret;
+  return new SignJWT({
+    sessionID: claims.sessionID,
+    ...(claims.organizationID !== undefined ? { organizationID: claims.organizationID } : {}),
+    env: claims.env,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
+    .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
+    .setSubject(claims.sub)
+    .setIssuedAt(claims.iat)
+    .setExpirationTime(claims.exp)
+    .sign(key);
+}
 
 /** The claims header value for one transcript read; the receiver re-validates every field. */
 export function encodeSessionTranscriptClaims(claims: SessionTranscriptClaims): string {

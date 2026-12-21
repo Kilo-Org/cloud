@@ -1,4 +1,5 @@
 import 'server-only';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
@@ -8,6 +9,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
 import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
 import { preferredProfileDisplayName } from '@/lib/user/profile-image-url';
+import { TURNSTILE_VERIFICATION_COOKIE_NAME } from '@/lib/auth/turnstile-verification';
 import {
   verifyTurnstileJwtValue,
   type TurnstileJwtPayload,
@@ -57,7 +59,10 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
   getAccountLinkingSession,
@@ -70,6 +75,7 @@ import {
   findUserByEmailCaseInsensitive,
   getUserAuthProviders,
   linkAccountToExistingUser,
+  userMailboxProofStanding,
 } from '@/lib/user';
 import {
   createPendingLink,
@@ -78,9 +84,14 @@ import {
   pendingLinkPageUrl,
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
-import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
-import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
+import {
+  googleEmailIsAuthoritative,
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+} from '@kilocode/uts-contracts';
 import {
   claimOpenAiLink,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -186,7 +197,7 @@ function generateAppleClientSecret(privateKey: string): string {
       iss: APPLE_TEAM_ID,
       iat: now,
       exp: now + sixMonths,
-      aud: 'https://appleid.apple.com',
+      aud: UTS_APPLE_ISSUER,
       sub: APPLE_CLIENT_ID,
     },
     privateKey.replace(/\\n/g, '\n'),
@@ -1159,7 +1170,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         id: 'anaconda',
         name: 'Anaconda',
         type: 'oauth',
-        issuer: 'https://auth.anaconda.com/api/auth',
+        issuer: UTS_ANACONDA_ISSUER,
         wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
         authorization: {
           params: { scope: 'openid profile email' },
@@ -1194,7 +1205,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
       create: clientSecret =>
         DiscordProvider({
           ...parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID),
-          issuer: 'https://discord.com',
+          issuer: UTS_DISCORD_ISSUER,
         }),
       readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),
     },
@@ -1203,7 +1214,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         LinkedInProvider({
           clientSecret: clientSecret ?? '',
           clientId: LINKEDIN_CLIENT_ID,
-          issuer: 'https://www.linkedin.com/oauth',
+          issuer: UTS_LINKEDIN_ISSUER,
           wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
           client: {
             token_endpoint_auth_method: 'client_secret_post',
@@ -1368,6 +1379,10 @@ const authProviders = new Map<string, AuthProviderDefinition>(
   } satisfies Record<string, AuthProviderDefinition>)
 );
 
+const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
+const ACCOUNT_ALREADY_LINKED = PENDING_LINK_FAILURES.accountAlreadyLinked;
+const PROVIDER_ALREADY_LINKED = PENDING_LINK_FAILURES.providerAlreadyLinked;
+
 const baseAuthOptions = {
   ...sessionAuthOptions,
   logger: {
@@ -1423,6 +1438,7 @@ const baseAuthOptions = {
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
+      let linkSsoAuthority: SsoDomainAuthority | null | undefined;
       let connectSession: OpenAiConnectSessionProof | undefined;
       // Every return below sets the decision that the `finally` records.
       let decision: SignInDecision | null = null;
@@ -1521,7 +1537,7 @@ const baseAuthOptions = {
               linkingSession?.targetProvider !== 'openai' ||
               linkingSession.openAiIntent !== openAiLink.kind
             )
-              return redirectUrlForCode('LINKING-FAILED');
+              return redirectUrlForCode(LINKING_FAILED);
           }
         } else {
           linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
@@ -1529,10 +1545,10 @@ const baseAuthOptions = {
             linkingSession && linkingSession.targetProvider === accountInfo.provider;
         }
         if (browserAttempt?.mode === 'link' && !isAccountLinking) {
-          return redirectUrlForCode('LINKING-FAILED');
+          return redirectUrlForCode(LINKING_FAILED);
         }
         if (isAccountLinking && browserAttempt?.mode === 'reauth') {
-          return redirectUrlForCode('LINKING-FAILED');
+          return redirectUrlForCode(LINKING_FAILED);
         }
 
         // Account linking requires the person who started it: the pending link
@@ -1549,11 +1565,16 @@ const baseAuthOptions = {
           // the policy applied, can not add a method SSO forbids.
           const linkTarget = await findUserById(linkingSession.existingUserId);
           auditLinkEmail = linkTarget?.google_user_email ?? null;
-          const linkRefusal: AuthErrorType | null = !linkTarget
-            ? 'LINKING-FAILED'
-            : (await isSignInMethodLinkAllowed(linkTarget, accountInfo.provider))
-              ? null
-              : 'SIGN-IN-METHOD-SSO-REQUIRED';
+          let linkRefusal: AuthErrorType | null = LINKING_FAILED;
+          if (linkTarget) {
+            const authorization = await authorizeSignInMethodChange({
+              user: linkTarget,
+              change: 'link',
+              provider: accountInfo.provider,
+            });
+            linkRefusal = authorization.refusal ? 'SIGN-IN-METHOD-SSO-REQUIRED' : null;
+            linkSsoAuthority = authorization.ssoAuthority;
+          }
           if (linkRefusal) {
             if (account.provider === 'openai' && linkingSession.organizationId) {
               return openAiConnectRefusal(linkingSession.organizationId, linkRefusal);
@@ -1579,11 +1600,11 @@ const baseAuthOptions = {
                 accountInfo.provider_account_id
               );
               if (appleOwnerId && appleOwnerId !== linkingSession.existingUserId) {
-                return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
+                return redirectUrlForCode(ACCOUNT_ALREADY_LINKED);
               }
               const targetProviders = await getUserAuthProviders(linkingSession.existingUserId);
               if (targetProviders.some(p => p.provider === 'apple')) {
-                return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
+                return redirectUrlForCode(PROVIDER_ALREADY_LINKED);
               }
               const handoffId = receiptHandoff;
               const created = await createPendingLink({
@@ -1609,18 +1630,18 @@ const baseAuthOptions = {
             // An organization-scoped connect starts on the organization's BYOK
             // card, which reads `openai_error`.
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
+              return openAiConnectRefusal(linkingSession.organizationId, LINKING_FAILED);
             }
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (!isLinkingWebSession(linkingSession, linkingSessionRead.webSessionId)) {
             warnInSentry('SECURITY: Account link refused: another browser session finished it', {
               extra: { provider: accountInfo.provider },
             });
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
+              return openAiConnectRefusal(linkingSession.organizationId, LINKING_FAILED);
             }
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (openAiLink && browserAttempt) {
             if (isBlockedAccount(linkingPrincipal)) return redirectUrlForCode('BLOCKED');
@@ -1630,13 +1651,13 @@ const baseAuthOptions = {
                 linkingSession.organizationId,
                 linkingSession.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
               ).catch(() => null);
-              if (allowed === null) return redirectUrlForCode('LINKING-FAILED');
+              if (allowed === null) return redirectUrlForCode(LINKING_FAILED);
             }
             if (
               openAiLink.kind === 'link' &&
               !(await claimOpenAiLink(browserAttempt, linkingPrincipal.id))
             )
-              return redirectUrlForCode('LINKING-FAILED');
+              return redirectUrlForCode(LINKING_FAILED);
             if (connectingOpenAi && linkingSessionRead.webSessionPepper !== undefined) {
               connectSession = {
                 webSessionPepper: linkingSessionRead.webSessionPepper,
@@ -1656,7 +1677,7 @@ const baseAuthOptions = {
               organizationId,
               chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
             ).catch(() => null);
-            if (allowed === null) return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
+            if (allowed === null) return openAiConnectRefusal(organizationId, LINKING_FAILED);
           }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
@@ -1702,7 +1723,7 @@ const baseAuthOptions = {
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
             const captcha = await verifyTurnstileJwtValue(
-              (await cookies()).get('turnstile_jwt')?.value,
+              (await cookies()).get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
               attempt.request.headers
             );
             if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
@@ -1729,11 +1750,12 @@ const baseAuthOptions = {
               );
             } else {
               const providers = await getUserAuthProviders(collision.id);
+              const collisionStanding = await userMailboxProofStanding(collision, providers);
               if (
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
-                (providers.length === 0 ||
-                  hasVerifiedPrimaryAddress(collision.google_user_email, providers))
+                ((providers.length === 0 && !collisionStanding.quarantined) ||
+                  collisionStanding.verified)
               ) {
                 githubMailboxProof = await githubCallbackProvesEmail(
                   account,
@@ -1816,7 +1838,7 @@ const baseAuthOptions = {
           ? await findUserIdByAuthProvider(accountInfo.provider, accountInfo.provider_account_id)
           : null;
         if (existingProviderOwnerId && existingProviderOwnerId !== linkingSession?.existingUserId) {
-          return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
+          return redirectUrlForCode(ACCOUNT_ALREADY_LINKED);
         }
         const existingUser = connectingOpenAi
           ? null
@@ -1880,7 +1902,7 @@ const baseAuthOptions = {
           isAccountLinking &&
           (accountInfo.provider === 'workos' || accountInfo.provider === 'passkey')
         ) {
-          return redirectUrlForCode('LINKING-FAILED');
+          return redirectUrlForCode(LINKING_FAILED);
         }
 
         // A redeemed passkey ticket already proved identity, so a passkey skips
@@ -1947,8 +1969,8 @@ const baseAuthOptions = {
         let verifiedToken: TurnstileJwtPayload | null = null;
         if (!isFakeLogin && !isEmailAuth && !isAccountLinking) {
           const userCookies = await cookies();
-          const turnstileJwtCookie = userCookies.get('turnstile_jwt');
-          userCookies.delete('turnstile_jwt');
+          const turnstileJwtCookie = userCookies.get(TURNSTILE_VERIFICATION_COOKIE_NAME);
+          userCookies.delete(TURNSTILE_VERIFICATION_COOKIE_NAME);
 
           const verification = await verifyTurnstileJwtValue(
             turnstileJwtCookie?.value,
@@ -2024,19 +2046,19 @@ const baseAuthOptions = {
         });
         if (connectingOpenAi) {
           if (!linkingSession || !browserAttempt || connectSession === undefined) {
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (!existingProviderOwnerId) {
             const providers = await getUserAuthProviders(linkingSession.existingUserId);
             const linked = providers.find(provider => provider.provider === 'openai');
             if (linked && linked.provider_account_id !== accountInfo.provider_account_id) {
-              return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
+              return redirectUrlForCode(PROVIDER_ALREADY_LINKED);
             }
           }
           if (
             !(await claimOpenAiLink(browserAttempt, linkingSession.existingUserId, connectSession))
           ) {
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
         }
         // For an organization ChatGPT connect, the write-boundary authorization
@@ -2115,6 +2137,8 @@ const baseAuthOptions = {
               },
             }
           : undefined;
+        const linkOptions =
+          linkSsoAuthority === undefined ? undefined : { ssoAuthority: linkSsoAuthority };
         let result;
         try {
           result =
@@ -2124,9 +2148,15 @@ const baseAuthOptions = {
                     ? await linkAccountToExistingUser(
                         linkingSession.existingUserId,
                         accountInfo,
-                        linkTxHooks
+                        linkTxHooks,
+                        linkOptions
                       )
-                    : await linkAccountToExistingUser(linkingSession.existingUserId, accountInfo),
+                    : await linkAccountToExistingUser(
+                        linkingSession.existingUserId,
+                        accountInfo,
+                        undefined,
+                        linkOptions
+                      ),
                   v => ({ ...v, isNew: false })
                 )
               : await createOrUpdateUser(
@@ -2146,8 +2176,8 @@ const baseAuthOptions = {
               warnInSentry('Scoped ChatGPT connection could not be persisted');
             }
             return scopedOpenAi
-              ? redirectUrlForCode('LINKING-FAILED')
-              : openAiConnectRefusal(orgOpenAiConnect.organizationId, 'LINKING-FAILED');
+              ? redirectUrlForCode(LINKING_FAILED)
+              : openAiConnectRefusal(orgOpenAiConnect.organizationId, LINKING_FAILED);
           }
           throw error;
         }
@@ -2180,8 +2210,8 @@ const baseAuthOptions = {
           }
           // Expected user errors that shouldn't be logged to Sentry
           const expectedErrors: AuthErrorType[] = [
-            'ACCOUNT-ALREADY-LINKED',
-            'PROVIDER-ALREADY-LINKED',
+            ACCOUNT_ALREADY_LINKED,
+            PROVIDER_ALREADY_LINKED,
             'DIFFERENT-OAUTH',
             'SIGNUP-RATE-LIMITED',
             'SIGNUP-STEP-UP',
@@ -2252,7 +2282,7 @@ const baseAuthOptions = {
                 );
               } catch (error) {
                 if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
-                  return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
+                  return openAiConnectRefusal(organizationId, LINKING_FAILED);
                 }
                 throw error;
               }
@@ -2272,7 +2302,7 @@ const baseAuthOptions = {
                 );
               } catch (error) {
                 if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
-                  return redirectUrlForCode('LINKING-FAILED');
+                  return redirectUrlForCode(LINKING_FAILED);
                 }
                 throw error;
               }

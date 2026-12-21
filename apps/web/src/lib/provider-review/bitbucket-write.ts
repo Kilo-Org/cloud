@@ -27,6 +27,8 @@ import {
   type BitbucketReviewOwner,
 } from './bitbucket-authorization';
 import {
+  BitbucketPullRequestBaseSchema,
+  BitbucketTaskSchema,
   fetchPage,
   invalidateTaskEvidenceCache,
   requestBitbucketJson,
@@ -76,32 +78,12 @@ export type BitbucketMutationResult = {
   replayed: boolean;
 };
 
-const BitbucketPullRequestWriteSchema = z.object({
-  id: z.number(),
-  state: z.enum(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']),
-  source: z
-    .object({
-      commit: z
-        .object({ hash: z.string().min(1) })
-        .nullable()
-        .optional(),
-    })
-    .nullable()
-    .optional(),
-});
-
 /**
  * The comment fetch is an existence check only: Bitbucket comment payloads
  * carry no task count, so thread resolution never reads one.
  */
 const BitbucketCommentWriteSchema = z.object({
   id: z.number(),
-});
-
-const BitbucketTaskWriteSchema = z.object({
-  id: z.number(),
-  resolved_on: z.string().nullable().optional(),
-  comment: z.object({ id: z.number() }).nullable().optional(),
 });
 
 /** The task collection walk when resolving a thread: bound the page follow. */
@@ -334,14 +316,14 @@ async function findCommentTask(
   access: BitbucketRepositoryAccess,
   prId: number,
   commentId: number,
-  predicate: (task: z.infer<typeof BitbucketTaskWriteSchema>) => boolean,
+  predicate: (task: z.infer<typeof BitbucketTaskSchema>) => boolean,
   firstPageResult?: PromiseSettledResult<Awaited<ReturnType<typeof fetchPage>>>
 ): Promise<{
-  task: z.infer<typeof BitbucketTaskWriteSchema> | null;
+  task: z.infer<typeof BitbucketTaskSchema> | null;
   sawTaskForComment: boolean;
   exhausted: boolean;
 }> {
-  let task: z.infer<typeof BitbucketTaskWriteSchema> | null = null;
+  let task: z.infer<typeof BitbucketTaskSchema> | null = null;
   let sawTaskForComment = false;
   let cursor: string | undefined = undefined;
   let exhausted = true;
@@ -355,7 +337,7 @@ async function findCommentTask(
         page = await fetchCommentTaskPage(access, prId, cursor);
       }
       for (const value of page.values) {
-        const parsed = BitbucketTaskWriteSchema.safeParse(value);
+        const parsed = BitbucketTaskSchema.safeParse(value);
         if (!parsed.success) continue;
         if (parsed.data.comment?.id !== commentId) continue;
         sawTaskForComment = true;
@@ -399,7 +381,7 @@ const THREAD_TASK_MODES: Record<
   ThreadTaskMode,
   {
     /** Which task on the comment the mode mutates; the rest is the replay. */
-    matches: (task: z.infer<typeof BitbucketTaskWriteSchema>) => boolean;
+    matches: (task: z.infer<typeof BitbucketTaskSchema>) => boolean;
     /** The reason a bounded walk could not find that task. */
     tooLargeMessage: string;
     /** The provider enum `PUT .../tasks/{id}` reads. */
@@ -525,7 +507,7 @@ export async function unresolveThread(
  * which `classifyBitbucketStatus` surfaces as `stale_head`.
  */
 function requireHeadShaFence(
-  pr: z.infer<typeof BitbucketPullRequestWriteSchema>,
+  pr: z.infer<typeof BitbucketPullRequestBaseSchema>,
   expectedHeadSha: string
 ): void {
   const currentHead = pr.source?.commit?.hash ?? '';
@@ -553,7 +535,7 @@ export async function mergePullRequest(
 ): Promise<BitbucketMutationResult> {
   const access = await targetAccess(target);
   try {
-    const pr = BitbucketPullRequestWriteSchema.parse(
+    const pr = BitbucketPullRequestBaseSchema.parse(
       await requestBitbucketJson(access, prPath(access, target.prId))
     );
     if (pr.state === 'MERGED') {

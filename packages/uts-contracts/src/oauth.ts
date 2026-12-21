@@ -76,7 +76,7 @@ export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
 
 /** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
-export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;
+export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256', 'ES384'] as const;
 
 /**
  * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names
@@ -171,7 +171,6 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/messages',
   '/api/v1/embeddings',
   '/api/v1/audio/transcriptions',
-  '/api/v1/fim/completions',
   '/api/v1/systemone',
 ] as const;
 

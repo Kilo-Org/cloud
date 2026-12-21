@@ -421,7 +421,6 @@
       "testIncomplete": "Provajder je prekinuo test pre nego što se završio. Pokušaj ponovo.",
       "testUnsupportedProvider": "Ovaj provajder više nije podržan. Ukloni ključ.",
       "testUnreadableKey": "Sačuvani ključ nije mogao da se pročita. Pokušaj ponovo kasnije.",
-      "testDeprecatedProvider": "Ovaj provajder je zastareo, pa njegov ključ ne može da se testira.",
       "keyManagedByCodingPlan": "Plan za kodiranje upravlja ključem ovog provajdera, a ključ je samo za čitanje. Otkaži plan za kodiranje da bi dodao svoj ključ.",
       "providerUnavailable": "Ovaj provajder još uvek nije dostupan, pa ne možeš da mu dodaš ključ.",
       "testFailed": "Testiranje ključa nije uspelo. Pokušaj ponovo.",
@@ -438,7 +437,6 @@
       "privateKeyBlockRequired": "Nalepi ceo blok ključa, od linije BEGIN do linije END.",
       "privateKeyEncrypted": "Ovaj blok ključa zaštićen je pristupnom frazom. Nalepi privatni ključ servisnog naloga koji nema pristupnu frazu.",
       "names": {
-        "codestral": "Samo zastareli Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT naloga)",
         "xiaomi": "Xiaomi (plaćanje po potrošnji)",
@@ -5338,5 +5336,24 @@
       "notifications": "upozorenja|obaveštenja",
       "privacy": "analitika|praćenje"
     }
+  },
+  "codingPlans": {
+    "title": "Planovi za kodiranje",
+    "profileSubtitle": "Pogledajte svoje pretplate na planove za kodiranje",
+    "intro": "Planovi provajdera plaćeni Kilo kreditima.",
+    "emptyTitle": "Nema planova za kodiranje",
+    "emptyDescription": "Planovi za kodiranje na koje se pretplatite pojaviće se ovde.",
+    "sectionLive": "Aktivni planovi",
+    "sectionEnded": "Završeni planovi",
+    "statusCanceled": "Otkazano",
+    "priceMonthly": "{{amount}} mesečno",
+    "priceForDays": "{{amount}} svakih {{days}} dana",
+    "billingDateEndedAt": "Završeno",
+    "billingDateGraceExpires": "Grejs period ističe",
+    "billingDateAccessEnds": "Pristup se završava",
+    "billingDateRenewsAt": "Obnavlja se",
+    "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
+    "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
+    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
   }
 }

@@ -50,6 +50,7 @@ import {
   utsProviderIdForWebProvider,
 } from '@kilocode/web-shared/lib/auth/constants';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { pushRegistrationVersionMatchesSql, pushRegistrationVersionSql } from '@kilocode/db';
 import {
   consumeSignInMethodChangeCode,
   createSignInMethodChangeCode,
@@ -98,6 +99,7 @@ import {
   recordSignInMethodChange,
   type SignInMethodChange,
 } from '@/lib/auth/sign-in-method-change';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
@@ -184,6 +186,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
@@ -200,6 +203,13 @@ import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
+import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from '@/lib/apns-device-token';
+import {
+  canonicalizeStoredActivityTokens,
+  storedActivityTokenDiffers,
+  storedActivityTokenIn,
+  storedActivityTokenMatches,
+} from '@/lib/activity-token-store';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -586,6 +596,11 @@ function isSessionTokenKind(kind: string): boolean {
   return kind === 'ios_session_activity' || kind === 'android_session_ongoing';
 }
 
+/** The iOS activity token kinds whose tokens are APNs device tokens. */
+function isIosActivityTokenKind(kind: string): boolean {
+  return kind === 'ios_push_to_start' || kind === 'ios_activity' || kind === 'ios_session_activity';
+}
+
 function getDeductionKind(
   creditCategory: string | null
 ): z.infer<typeof CreditDeductionKindSchema> {
@@ -704,53 +719,53 @@ async function enrichDeductionsWithInstanceNames(
     }
   }
 
-  // Batch-fetch instance names.
+  // Batch-fetch instance names in one read: direct instances by ID and
+  // settlement instances through their subscription, both restricted to
+  // personal instances the caller owns.
   const nameById = new Map<string, string | null>();
 
-  if (instanceIds.size > 0) {
-    const rows = await db
-      .select({ id: kiloclaw_instances.id, name: kiloclaw_instances.name })
-      .from(kiloclaw_instances)
-      .where(inArray(kiloclaw_instances.id, [...instanceIds]));
-    for (const r of rows) nameById.set(r.id, r.name);
-  }
-
-  // For settlement deductions, resolve Stripe subscription ID → instance ID → name.
-  if (stripeSubIds.size > 0) {
-    const subRows = await db
-      .select({
-        stripe_subscription_id: kiloclaw_subscriptions.stripe_subscription_id,
-        instance_id: kiloclaw_subscriptions.instance_id,
-      })
-      .from(kiloclaw_subscriptions)
-      .where(
-        and(
-          eq(kiloclaw_subscriptions.user_id, userId),
-          inArray(kiloclaw_subscriptions.stripe_subscription_id, [...stripeSubIds])
-        )
-      );
-
-    const missingInstanceIds = new Set<string>();
-    const stripeToInstance = new Map<string, string>();
-    for (const r of subRows) {
-      if (r.stripe_subscription_id && r.instance_id) {
-        stripeToInstance.set(r.stripe_subscription_id, r.instance_id);
-        if (!nameById.has(r.instance_id)) missingInstanceIds.add(r.instance_id);
-      }
-    }
-
-    if (missingInstanceIds.size > 0) {
-      const rows = await db
-        .select({ id: kiloclaw_instances.id, name: kiloclaw_instances.name })
-        .from(kiloclaw_instances)
-        .where(inArray(kiloclaw_instances.id, [...missingInstanceIds]));
-      for (const r of rows) nameById.set(r.id, r.name);
-    }
-
-    // Map stripe sub IDs → instance names
-    for (const [stripeSub, instId] of stripeToInstance) {
-      // Store under the stripe sub key too for easy lookup
-      nameById.set(`stripe:${stripeSub}`, nameById.get(instId) ?? null);
+  if (instanceIds.size > 0 || stripeSubIds.size > 0) {
+    const direct =
+      instanceIds.size > 0
+        ? db
+            .select({
+              lookupKey: sql<string>`${kiloclaw_instances.id}::text`,
+              name: kiloclaw_instances.name,
+            })
+            .from(kiloclaw_instances)
+            .where(
+              and(
+                eq(kiloclaw_instances.user_id, userId),
+                isNull(kiloclaw_instances.organization_id),
+                inArray(kiloclaw_instances.id, [...instanceIds])
+              )
+            )
+        : null;
+    const settlement =
+      stripeSubIds.size > 0
+        ? db
+            .select({
+              lookupKey: sql<string>`'stripe:' || ${kiloclaw_subscriptions.stripe_subscription_id}`,
+              name: kiloclaw_instances.name,
+            })
+            .from(kiloclaw_subscriptions)
+            .innerJoin(
+              kiloclaw_instances,
+              eq(kiloclaw_instances.id, kiloclaw_subscriptions.instance_id)
+            )
+            .where(
+              and(
+                eq(kiloclaw_subscriptions.user_id, userId),
+                eq(kiloclaw_instances.user_id, userId),
+                isNull(kiloclaw_instances.organization_id),
+                inArray(kiloclaw_subscriptions.stripe_subscription_id, [...stripeSubIds])
+              )
+            )
+        : null;
+    const query = direct && settlement ? direct.unionAll(settlement) : (direct ?? settlement);
+    if (query) {
+      const rows = await query;
+      for (const r of rows) nameById.set(r.lookupKey, r.name);
     }
   }
 
@@ -923,7 +938,10 @@ async function signInMethodChangeBinding(
   ctx: TRPCContext,
   change: SignInMethodChange,
   provider: AuthProviderId
-): Promise<SignInMethodChangeCodeBinding> {
+): Promise<{
+  binding: SignInMethodChangeCodeBinding;
+  ssoAuthority: SsoDomainAuthority | null;
+}> {
   if (!isBrowserSessionCredential(ctx.credential)) {
     throw signInMethodChangeRefused('browserSessionRequired');
   }
@@ -948,16 +966,23 @@ async function signInMethodChangeBinding(
   ) {
     throw signInMethodChangeRefused('sessionReauthRequired');
   }
-  const refusal = await authorizeSignInMethodChange({ user: session.user, change, provider });
+  const { refusal, ssoAuthority } = await authorizeSignInMethodChange({
+    user: session.user,
+    change,
+    provider,
+  });
   if (refusal) {
     throw signInMethodChangeRefused(refusal);
   }
   return {
-    userId: session.user.id,
-    email: session.user.google_user_email,
-    change,
-    provider,
-    webSessionId: session.webSessionId,
+    binding: {
+      userId: session.user.id,
+      email: session.user.google_user_email,
+      change,
+      provider,
+      webSessionId: session.webSessionId,
+    },
+    ssoAuthority,
   };
 }
 
@@ -1384,7 +1409,7 @@ export const userRouter = createTRPCRouter({
             });
           }
 
-          const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
+          const { binding } = await signInMethodChangeBinding(ctx, 'link', input.provider);
           await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
 
           // A UTS browser session links through UTS: the issuer opens the Tier A pass of this
@@ -1477,7 +1502,11 @@ export const userRouter = createTRPCRouter({
           skipSuccessRow: true,
         },
         async () => {
-          const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
+          const { binding, ssoAuthority } = await signInMethodChangeBinding(
+            ctx,
+            'unlink',
+            input.provider
+          );
           // A refused unlink must not spend the code.
           assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
           const unlinked = assertNoTrpcError(
@@ -1493,6 +1522,7 @@ export const userRouter = createTRPCRouter({
             change: 'unlink',
             provider: input.provider,
             request: { ip: ctx.ip, route: ctx.trpcPath },
+            ssoAuthority,
           });
           return unlinked;
         }
@@ -1525,7 +1555,7 @@ export const userRouter = createTRPCRouter({
           message: 'This sign-in method cannot be added to an account.',
         });
       }
-      const binding = await signInMethodChangeBinding(ctx, input.change, input.provider);
+      const { binding } = await signInMethodChangeBinding(ctx, input.change, input.provider);
       if (input.change === 'link') {
         await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
       }
@@ -1787,6 +1817,22 @@ export const userRouter = createTRPCRouter({
       const now = new Date();
 
       const transactions = await db.query.credit_transactions.findMany({
+        columns: {
+          id: true,
+          amount_microdollars: true,
+          expiration_baseline_microdollars_used: true,
+          consumed_microdollars: true,
+          retired_microdollars: true,
+          paid_credit_policy: true,
+          credit_source: true,
+          source_transaction_id: true,
+          expiry_date: true,
+          description: true,
+          is_free: true,
+          credit_category: true,
+          original_transaction_id: true,
+          created_at: true,
+        } satisfies Record<keyof CreditTransactionForBlocks, true>,
         where: and(
           eq(credit_transactions.kilo_user_id, ctx.user.id),
           isNull(credit_transactions.organization_id)
@@ -2134,6 +2180,7 @@ export const userRouter = createTRPCRouter({
 
   getAutoTopUpPaymentMethod: baseProcedure.query(async ({ ctx }) => {
     const config = await db.query.auto_top_up_configs.findFirst({
+      columns: { stripe_payment_method_id: true, amount_cents: true },
       where: eq(auto_top_up_configs.owned_by_user_id, ctx.user.id),
     });
     const paymentMethod = await retrievePaymentMethodInfo(config?.stripe_payment_method_id);
@@ -2651,7 +2698,7 @@ export const userRouter = createTRPCRouter({
           })
           .returning({
             id: user_push_tokens.id,
-            updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+            updatedAt: pushRegistrationVersionSql,
           });
       });
 
@@ -2689,7 +2736,7 @@ export const userRouter = createTRPCRouter({
             and(
               eq(user_push_tokens.user_id, ctx.user.id),
               eq(user_push_tokens.id, input.registration.id),
-              sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${input.registration.updatedAt}`
+              pushRegistrationVersionMatchesSql(input.registration.updatedAt)
             )
           )
           .returning({ id: user_push_tokens.id });
@@ -2750,6 +2797,11 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       refuseDelegatedPushAccess(ctx);
+      const iosActivity = isIosActivityTokenKind(input.kind);
+      if (iosActivity && !isApnsDeviceToken(input.token)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid APNs device token' });
+      }
+      const token = canonicalizeApnsDeviceToken(input.token);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2787,7 +2839,7 @@ export const userRouter = createTRPCRouter({
         // Every registration of one token takes this lock before any row
         // changes, and before the scope lock below, so an owner check across
         // all of the token's sessions cannot race another first write.
-        await lockActivityToken(tx, input.token);
+        await lockActivityToken(tx, token);
         // A legacy bearer keeps reassigning another account's row to the caller
         // until legacy retires. A UTS delivery grant crosses accounts only when
         // every other account's row of this token, in any session, as read
@@ -2808,12 +2860,13 @@ export const userRouter = createTRPCRouter({
                   .from(user_activity_tokens)
                   .where(
                     and(
-                      eq(user_activity_tokens.token, input.token),
+                      storedActivityTokenMatches(token),
                       ne(user_activity_tokens.user_id, ctx.user.id)
                     )
                   ),
                 'Activity token'
               );
+        await canonicalizeStoredActivityTokens(tx, token);
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2844,7 +2897,7 @@ export const userRouter = createTRPCRouter({
                 orgPredicate,
                 eq(user_activity_tokens.kind, 'ios_activity'),
                 isNull(user_activity_tokens.superseded_at),
-                ne(user_activity_tokens.token, input.token)
+                storedActivityTokenDiffers(token)
               )
             )
             // The retired tokens are what the notification below must end.
@@ -2856,7 +2909,7 @@ export const userRouter = createTRPCRouter({
           .insert(user_activity_tokens)
           .values({
             user_id: ctx.user.id,
-            token: input.token,
+            token,
             kind: input.kind,
             platform: input.platform,
             organization_id: input.organizationId,
@@ -2970,7 +3023,7 @@ export const userRouter = createTRPCRouter({
                     )
                   )
                 )
-              : eq(user_activity_tokens.token, input.token),
+              : storedActivityTokenMatches(input.token),
             !guarded && input.sessionId !== undefined
               ? eq(user_activity_tokens.session_id, input.sessionId)
               : undefined
@@ -3045,13 +3098,14 @@ export const userRouter = createTRPCRouter({
     )
     .query(async ({ ctx, input }) => {
       const { expoToken, activityTokens } = input;
+      const canonicalActivityTokens = activityTokens?.map(canonicalizeApnsDeviceToken);
       const [expo, activity] = await Promise.all([
         expoToken === undefined
           ? []
           : db
               .select({
                 id: user_push_tokens.id,
-                updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+                updatedAt: pushRegistrationVersionSql,
               })
               .from(user_push_tokens)
               .where(
@@ -3060,7 +3114,7 @@ export const userRouter = createTRPCRouter({
                   eq(user_push_tokens.token, expoToken)
                 )
               ),
-        activityTokens?.length
+        canonicalActivityTokens?.length
           ? db
               .select({
                 id: user_activity_tokens.id,
@@ -3072,7 +3126,7 @@ export const userRouter = createTRPCRouter({
               .where(
                 and(
                   eq(user_activity_tokens.user_id, ctx.user.id),
-                  inArray(user_activity_tokens.token, activityTokens)
+                  storedActivityTokenIn(canonicalActivityTokens ?? [])
                 )
               )
           : [],

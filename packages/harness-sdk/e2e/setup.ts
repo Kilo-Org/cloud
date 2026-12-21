@@ -1,4 +1,4 @@
-import type { ApiKind, ModelFacts } from '../src/core/catalog.js';
+import { apiKinds, type ModelFacts } from '../src/core/catalog.js';
 import { layerKilo, type KiloSetup } from '../src/plugins/kilo.js';
 import { webFetch } from '../src/plugins/fetch/web.js';
 import { kiloToken } from './token.js';
@@ -15,9 +15,6 @@ const baseUrl = process.env['KILO_BASE_URL'] ?? 'https://app.kilo.ai';
 const organizationId = process.env['KILO_ORG_ID'] ?? '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
 const token = await kiloToken();
-
-/** Every shape, best first. A model whose provider refuses one falls back. */
-const everyShape: readonly ApiKind[] = ['messages', 'responses', 'chat_completions'];
 
 /**
  * Every live run takes a list of models and runs its checks once per model.
@@ -89,7 +86,7 @@ const model = models[0] ?? one;
  * already assumes all three.
  */
 const kilo = (
-  facts: ModelFacts = { apiKinds: everyShape },
+  facts: ModelFacts = { apiKinds },
   /** For a run that watches the transport, such as the one that cancels. */
   over: Partial<KiloSetup> = {}
 ): ReturnType<typeof layerKilo> =>
@@ -121,15 +118,4 @@ const cachedSystem = [
   ...Array.from({ length: 200 }, (_, index) => rule(index)),
 ].join('\n');
 
-export {
-  baseUrl,
-  cachedSystem,
-  everyShape,
-  full,
-  kilo,
-  model,
-  models,
-  organizationId,
-  room,
-  token,
-};
+export { baseUrl, cachedSystem, full, kilo, model, models, organizationId, room, token };

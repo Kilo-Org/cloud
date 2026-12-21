@@ -322,11 +322,24 @@ export async function sandboxGrantRetryAt(storage: Storage): Promise<number | nu
   return (await readState(storage)).retryAt;
 }
 
+/**
+ * The grant-state update for making `attemptId` the session's current route attempt, or clearing
+ * it when null. Returns null when the stored attempt already matches, so callers can omit the
+ * write and still record the route view alone.
+ */
+export async function sandboxStateForAttempt(
+  storage: Storage,
+  attemptId: string | null
+): Promise<{ key: string; value: State } | null> {
+  const state = await readState(storage);
+  if (state.attempt === attemptId) return null;
+  return { key: UTS_SANDBOX_GRANT_KEY, value: { ...state, attempt: attemptId } };
+}
+
 /** Makes `attemptId` the session's current route attempt; a new attempt replaces the last. */
 export async function recordSandboxAttempt(storage: Storage, attemptId: string): Promise<void> {
-  const state = await readState(storage);
-  if (state.attempt === attemptId) return;
-  await storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, attempt: attemptId });
+  const update = await sandboxStateForAttempt(storage, attemptId);
+  if (update !== null) await storage.put(update.key, update.value);
 }
 
 /**

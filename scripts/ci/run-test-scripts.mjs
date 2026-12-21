@@ -25,6 +25,8 @@ const SUITES = [
   ['test:kilo-mcp-release', ['pnpm', 'run', 'test:kilo-mcp-release']],
   ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
   ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
+  ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
+  ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
 ];
 

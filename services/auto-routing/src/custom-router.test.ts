@@ -27,6 +27,7 @@ import {
   BUNDLE_REVALIDATE_AFTER_SECONDS,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
 } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
@@ -2834,7 +2835,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('refuses an oversized bearer before decoding its header', async () => {
-    const oversized = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+    const oversized = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
     const before = verifyLegacyCalls.length;
     const decode = vi.spyOn(globalThis, 'atob');
     try {

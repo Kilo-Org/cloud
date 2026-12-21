@@ -67,7 +67,8 @@ function payerSpend(kind: 'personal' | 'organization', ids: string[], start: Dat
       UNION ALL
       SELECT raw.hour, raw.cost, 0, raw.live_rows
       FROM (
-        SELECT lo, hi FROM gaps WHERE p.numeric_id IS NOT NULL
+        SELECT greatest(lo, ${start}) AS lo, hi FROM gaps
+        WHERE p.numeric_id IS NOT NULL AND (hi IS NULL OR hi > ${start})
         UNION ALL
         -- Demo usage is replaced on reset and never included in usage_hourly.
         SELECT ${start}::timestamptz, NULL::timestamptz WHERE p.numeric_id IS NULL
@@ -100,22 +101,41 @@ export async function readSpendTotals(
   {
     includeMonthly = false,
     source = 'sweep',
-  }: { includeMonthly?: boolean; source?: 'sweep' | 'settings' } = {}
+    monthlyScopeKeys = [],
+  }: {
+    includeMonthly?: boolean;
+    source?: 'sweep' | 'settings';
+    monthlyScopeKeys?: string[];
+  } = {}
 ): Promise<Map<string, SpendTotals>> {
+  const monthly = new Set(includeMonthly ? [...scopeKeys, ...monthlyScopeKeys] : monthlyScopeKeys);
+  const standard = new Set(scopeKeys.filter(key => !monthly.has(key)));
   const users: string[] = [];
   const orgs: string[] = [];
-  for (const key of new Set(scopeKeys)) {
+  const monthlyUsers: string[] = [];
+  const monthlyOrgs: string[] = [];
+  for (const key of new Set([...standard, ...monthly])) {
     const scope = parseSpendAlertScopeKey(key);
-    if (scope?.type === 'personal') users.push(scope.userId);
-    if (scope?.type === 'organization') orgs.push(scope.organizationId);
+    if (!scope) continue;
+    if (scope.type === 'personal') {
+      if (monthly.has(key)) monthlyUsers.push(scope.userId);
+      else users.push(scope.userId);
+    } else {
+      if (monthly.has(key)) monthlyOrgs.push(scope.organizationId);
+      else orgs.push(scope.organizationId);
+    }
   }
   const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
   // Thresholds exclude the lower boundary; the p95 includes it at an exact hour.
-  const start = new Date(hour.getTime() - (includeMonthly ? 720 - 1 : BASELINE_HOURS) * HOUR_MS);
+  const hasMonthly = monthlyUsers.length > 0 || monthlyOrgs.length > 0;
+  const start = new Date(hour.getTime() - (hasMonthly ? 720 - 1 : BASELINE_HOURS) * HOUR_MS);
+  const standardStart = new Date(hour.getTime() - BASELINE_HOURS * HOUR_MS);
   const since = (hours: number) => new Date(now.getTime() - hours * HOUR_MS);
   const sources: SQL[] = [];
-  if (users.length) sources.push(payerSpend('personal', users, start, now));
-  if (orgs.length) sources.push(payerSpend('organization', orgs, start, now));
+  if (users.length) sources.push(payerSpend('personal', users, standardStart, now));
+  if (orgs.length) sources.push(payerSpend('organization', orgs, standardStart, now));
+  if (monthlyUsers.length) sources.push(payerSpend('personal', monthlyUsers, start, now));
+  if (monthlyOrgs.length) sources.push(payerSpend('organization', monthlyOrgs, start, now));
   const totals = new Map<string, SpendTotals>();
   if (!sources.length) return totals;
 
@@ -153,9 +173,9 @@ export async function readSpendTotals(
     type: 'spend_alert_read',
     source,
     asOf: now.toISOString(),
-    windowHours: includeMonthly ? 720 : BASELINE_HOURS,
-    users: users.length,
-    organizations: orgs.length,
+    windowHours: hasMonthly ? 720 : BASELINE_HOURS,
+    users: users.length + monthlyUsers.length,
+    organizations: orgs.length + monthlyOrgs.length,
   };
   const startedAt = performance.now();
   let rows: SpendRow[];
@@ -187,7 +207,7 @@ export async function readSpendTotals(
       24: Number(row.window_24),
       168: Number(row.window_168),
     };
-    if (includeMonthly) windows[720] = Number(row.window_720);
+    if (monthly.has(row.scope_key)) windows[720] = Number(row.window_720);
     totals.set(row.scope_key, {
       currentHourMicrodollars: Number(row.current_hour),
       baselineHourlyMicrodollars:

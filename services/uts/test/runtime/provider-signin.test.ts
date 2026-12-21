@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
-import { sealContinuationV2 } from '../../src/signin/continuation-seal';
+import { hkdfSync } from 'node:crypto';
 import {
   approvalSession,
   deviceRenewalReturnTo,
@@ -493,7 +493,7 @@ function cookiePair(setCookie: string): string {
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
-const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48}$/;
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{50}$/;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1072,6 +1072,88 @@ describe('provider routes', () => {
     expect(html).not.toContain('already exists');
     expect(html).toContain('href="/device"');
     expect(calls).toEqual([]);
+  });
+
+  it('renders prefilled SSO continuation when a local Google method hits sso_required with SSO on', async () => {
+    const state = 'T'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/device',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/device',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('value="member@sso.example.test"');
+    expect(html).toContain('href="/device"');
+  });
+
+  it('keeps 403 refusal when WorkOS callback itself returns sso_required', async () => {
+    const state = 'U'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/authorize?client_id=kilo-web',
+        connection: 'conn_expected',
+        organization: 'org_expected',
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/authorize?client_id=kilo-web',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/sso/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'workos',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'prof_wrong',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: 'conn_expected',
+          workosOrganizationId: 'org_expected',
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).not.toContain('action="/signin/sso/start"');
   });
 
   it('resolves a missing local email owner only after finishResolvedEmail reports account_missing', async () => {
@@ -4540,8 +4622,22 @@ describe('email routes', () => {
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
     const key = new Uint8Array(32);
     const sealed = await sealedReturnPath(key, 'BCDFGHJK');
-    const v2 = await sealContinuationV2(key, 'kilo-uts-device-continuation', 'BCDFGHJK');
-    for (const returnTo of [sealed, `/device?continuation=${v2}`]) {
+    const v1Label = Buffer.from('kilo-uts-device-continuation');
+    const v1Key = await crypto.subtle.importKey(
+      'raw',
+      hkdfSync('sha256', key, '', v1Label, 32),
+      'AES-GCM',
+      false,
+      ['encrypt']
+    );
+    const v1Iv = new Uint8Array(12);
+    const v1Ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: v1Iv, additionalData: v1Label },
+      v1Key,
+      Buffer.from('BCDFGHJK')
+    );
+    const legacyV1 = Buffer.concat([v1Iv, new Uint8Array(v1Ct)]).toString('base64url');
+    for (const returnTo of [sealed, `/device?continuation=${legacyV1}`]) {
       const byCode = methodsWith({
         verifyEmailCode: async () => ({
           outcome: 'signed_in',

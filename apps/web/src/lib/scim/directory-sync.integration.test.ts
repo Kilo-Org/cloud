@@ -32,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -129,6 +130,8 @@ const getWorkOsClient = jest.requireMock<{ getWorkOsClient: jest.Mock }>(
   '@/lib/workos'
 ).getWorkOsClient;
 let getWorkOsOrganization: jest.Mock;
+let getWorkOsOrganizationByExternalId: jest.Mock;
+let listWorkOsConnections: jest.Mock;
 
 import {
   addDirectoryMembership,
@@ -183,7 +186,19 @@ beforeEach(() => {
   getWorkOsOrganization = jest
     .fn()
     .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
-  getWorkOsClient.mockResolvedValue({ organizations: { getOrganization: getWorkOsOrganization } });
+  getWorkOsOrganizationByExternalId = jest
+    .fn()
+    .mockRejectedValue(Object.assign(new Error('WorkOS organization not found'), { status: 404 }));
+  listWorkOsConnections = jest.fn().mockResolvedValue({ data: [], listMetadata: { after: null } });
+  getWorkOsClient.mockResolvedValue({
+    organizations: {
+      getOrganization: getWorkOsOrganization,
+      getOrganizationByExternalId: getWorkOsOrganizationByExternalId,
+    },
+    sso: {
+      listConnections: listWorkOsConnections,
+    },
+  });
 });
 
 afterEach(async () => {
@@ -1649,6 +1664,299 @@ describe('upsertDirectoryUser', () => {
     const noticeKeys = await securityNoticeKeys(taken.id);
     expect(noticeKeys).toHaveLength(1);
     expect(noticeKeys[0]).toMatch(/^sign_in_method_linked:/);
+  });
+
+  test('preserves an existing WorkOS SSO method and session when binding external_id', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `sso-only-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `member-${suffix}@${domain}`;
+    const ssoProfileId = `prof_${suffix}`;
+    const liveConnectionId = `conn_${suffix}`;
+    const priorSso = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'SSO Member',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: ssoProfileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorSso.success) throw new Error(`setup failed: ${priorSso.error}`);
+    createdUserIds.push(priorSso.user.id);
+    await db
+      .update(user_auth_provider)
+      .set({
+        uts_import_proof: {
+          provider: 'workos',
+          providerAccountId: ssoProfileId,
+          subject: ssoProfileId,
+          issuer: WORKOS_PROOF_ISSUER,
+          clientId: 'client_test',
+          verifiedEmail: null,
+          observedAt: new Date().toISOString(),
+          sourceEnvironment: 'development',
+          workosConnectionId: liveConnectionId,
+          workosOrganizationId: workOSOrganizationId,
+        },
+      })
+      .where(eq(user_auth_provider.kilo_user_id, priorSso.user.id));
+
+    getWorkOsOrganizationByExternalId.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: organizationId,
+      domains: [{ domain, state: 'verified' }],
+    });
+    listWorkOsConnections.mockResolvedValue({
+      data: [{ id: liveConnectionId, state: 'active', organizationId: workOSOrganizationId }],
+      listMetadata: { after: null },
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    const bound = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: ssoEmail,
+      firstName: 'SSO',
+      lastName: 'Member',
+    });
+
+    expect(bound.id).toBe(priorSso.user.id);
+    expect(bound.created).toBe(false);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, bound.id));
+    expect(row.external_id).toBe(externalId);
+    // Active SSO session must survive directory binding.
+    expect(row.web_session_pepper).toBe(priorSso.user.web_session_pepper);
+
+    // Live interactive WorkOS profile id must not be overwritten with `directory_user_…`.
+    const providers = await db
+      .select({
+        provider: user_auth_provider.provider,
+        providerAccountId: user_auth_provider.provider_account_id,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, bound.id));
+    expect(providers).toEqual([{ provider: 'workos', providerAccountId: ssoProfileId }]);
+
+    // No `workos-relink` outbox event emitted for an already WorkOS-only account.
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, bound.id));
+    expect(outbox).toEqual([]);
+  });
+
+  test('fails closed on WorkOS-only bind when UTS account copy is active and no single WorkOS connection verifies the domain', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `sso-no-conn-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const ssoEmail = `member-${suffix}@${domain}`;
+    const ssoProfileId = `prof_${suffix}`;
+    const priorSso = await createOrUpdateUser(
+      {
+        google_user_email: ssoEmail,
+        google_user_name: 'SSO Member',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'workos',
+        provider_account_id: ssoProfileId,
+      },
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorSso.success) throw new Error(`setup failed: ${priorSso.error}`);
+    createdUserIds.push(priorSso.user.id);
+    await db
+      .update(user_auth_provider)
+      .set({
+        uts_import_proof: {
+          provider: 'workos',
+          providerAccountId: ssoProfileId,
+          subject: ssoProfileId,
+          issuer: WORKOS_PROOF_ISSUER,
+          clientId: 'client_test',
+          verifiedEmail: null,
+          observedAt: new Date().toISOString(),
+          sourceEnvironment: 'development',
+          workosConnectionId: `conn_old_${suffix}`,
+          workosOrganizationId: workOSOrganizationId,
+        },
+      })
+      .where(eq(user_auth_provider.kilo_user_id, priorSso.user.id));
+
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: ssoEmail,
+        firstName: 'SSO',
+        lastName: 'Member',
+      })
+    ).rejects.toThrow(DirectorySyncConflictError);
+
+    const [row] = await db
+      .select({ external_id: kilocode_users.external_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, priorSso.user.id));
+    expect(row.external_id).toBeNull();
+  });
+
+  test('passes the live WorkOS connection id on workos-relink during non-SSO takeover', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `takeover-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const capturedEmail = `google-holder-${suffix}@${domain}`;
+    const priorHolder = await createOrUpdateUser(
+      {
+        google_user_email: capturedEmail,
+        google_user_name: 'Google Holder',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'google',
+        provider_account_id: `google_${suffix}`,
+      },
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorHolder.success) throw new Error(`setup failed: ${priorHolder.error}`);
+    createdUserIds.push(priorHolder.user.id);
+
+    const liveConnectionId = `conn_${suffix}`;
+    getWorkOsOrganizationByExternalId.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: organizationId,
+      domains: [{ domain, state: 'verified' }],
+    });
+    listWorkOsConnections.mockResolvedValue({
+      data: [{ id: liveConnectionId, state: 'active', organizationId: workOSOrganizationId }],
+      listMetadata: { after: null },
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    const taken = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: capturedEmail,
+      firstName: 'Google',
+      lastName: 'Holder',
+    });
+    expect(taken.id).toBe(priorHolder.user.id);
+
+    const relinkRows = await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.subject, taken.id),
+          eq(uts_web_authority_outbox.kind, 'workos-relink')
+        )
+      );
+    expect(relinkRows).toHaveLength(1);
+    expect(relinkRows[0].body).toMatchObject({
+      workos_connection_id: liveConnectionId,
+      provider_subject: externalId,
+    });
+  });
+
+  test('fails closed on non-SSO takeover when UTS account copy is active and no single WorkOS connection verifies the domain', async () => {
+    const organizationId = await seedOrganization();
+    const domain = `no-conn-${suffix}.test`;
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
+
+    const capturedEmail = `google-holder-${suffix}@${domain}`;
+    const priorHolder = await createOrUpdateUser(
+      {
+        google_user_email: capturedEmail,
+        google_user_name: 'Google Holder',
+        google_user_image_url: '',
+        hosted_domain: domain,
+        provider: 'google',
+        provider_account_id: `google_${suffix}`,
+      },
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { skipSignupAdmission: true }
+    );
+    if (!priorHolder.success) throw new Error(`setup failed: ${priorHolder.error}`);
+    createdUserIds.push(priorHolder.user.id);
+
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: 'on',
+      UTS_WEB_AUTHORITY: 'on',
+      UTS_ACCOUNT_IMPORT: 'on',
+    });
+
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: capturedEmail,
+        firstName: 'Google',
+        lastName: 'Holder',
+      })
+    ).rejects.toThrow(DirectorySyncConflictError);
+
+    const outbox = await db
+      .select({ kind: uts_web_authority_outbox.kind })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, priorHolder.user.id));
+    expect(outbox).toEqual([]);
   });
 
   test('refuses to take over an account whose domain the organization never captured', async () => {

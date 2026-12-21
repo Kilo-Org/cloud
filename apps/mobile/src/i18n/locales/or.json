@@ -420,7 +420,6 @@
       "testIncomplete": "ପ୍ରଦାନକାରୀ ପରୀକ୍ଷା ସମାପ୍ତ ହେବା ପୂର୍ବରୁ ଏହାକୁ ଶେଷ କରିଛନ୍ତି। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
       "testUnsupportedProvider": "ଏହି ପ୍ରଦାନକାରୀ ଆଉ ସମର୍ଥିତ ନାହିଁ। କୀ ହଟାନ୍ତୁ।",
       "testUnreadableKey": "ସଂରକ୍ଷିତ କୀ ପଢ଼ାଯାଇପାରିଲା ନାହିଁ। ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
-      "testDeprecatedProvider": "ଏହି ପ୍ରଦାନକାରୀ ଅପ୍ରଚଳିତ, ତେଣୁ ଏହାର କୀ ପରୀକ୍ଷା କରାଯାଇପାରିବ ନାହିଁ।",
       "keyManagedByCodingPlan": "ଏହି ପ୍ରଦାନକାରୀର କୀ ଏକ କୋଡିଂ ପ୍ଲାନ୍ ଦ୍ୱାରା ପରିଚାଳିତ, ଏବଂ କୀଟି କେବଳ ପଠନୀୟ। ନିଜର କୀ ଯୋଡ଼ିବା ପାଇଁ କୋଡିଂ ପ୍ଲାନ୍ ବାତିଲ୍ କରନ୍ତୁ।",
       "providerUnavailable": "ଏହି ପ୍ରଦାନକାରୀ ଏପର୍ଯ୍ୟନ୍ତ ଉପଲବ୍ଧ ହୋଇନାହିଁ, ତେଣୁ ଏହା ପାଇଁ କୀ ଯୋଡ଼ିବା ସମ୍ଭବ ନାହିଁ।",
       "testFailed": "କୀ ପରୀକ୍ଷା ବିଫଳ ହେଲା। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
@@ -437,7 +436,6 @@
       "privateKeyBlockRequired": "BEGIN ଧାଡ଼ିରୁ END ଧାଡ଼ି ପର୍ଯ୍ୟନ୍ତ ସମ୍ପୂର୍ଣ୍ଣ କୀ ବ୍ଲକ୍ ପେଷ୍ଟ କରନ୍ତୁ।",
       "privateKeyEncrypted": "ଏହି କୀ ବ୍ଲକ୍ ପାସ୍‌ଫ୍ରେଜ୍ ଦ୍ୱାରା ସୁରକ୍ଷିତ। ପାସ୍‌ଫ୍ରେଜ୍ ନଥିବା ଏକ ସର୍ଭିସ୍ ଆକାଉଣ୍ଟ କୀ ପେଷ୍ଟ କରନ୍ତୁ।",
       "names": {
-        "codestral": "କେବଳ ପୁରୁଣା Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ସହିତ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ)",
         "xiaomi": "Xiaomi (ବ୍ୟବହାର ଅନୁସାରେ ଦେୟ)",
@@ -5244,5 +5242,24 @@
       "notifications": "ସୂଚନା|ସତର୍କତା|ବିଜ୍ଞପ୍ତି",
       "privacy": "ଗୋପନୀୟତା|ବିଶ୍ଳେଷଣ|ଅନୁସରଣ"
     }
+  },
+  "codingPlans": {
+    "title": "କୋଡିଂ ଯୋଜନା",
+    "profileSubtitle": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନା ସବସ୍କ୍ରିପସନ୍ ଦେଖନ୍ତୁ",
+    "intro": "ପ୍ରୋଭାଇଡର୍ ଯୋଜନାଗୁଡ଼ିକ କିଲୋ କ୍ରେଡିଟ୍ ରେ ଦିଆଯାଏ।",
+    "emptyTitle": "କୋଡିଂ ଯୋଜନା ନାହିଁ",
+    "emptyDescription": "ଆପଣ ସବସ୍କ୍ରାଇବ୍ କରୁଥିବା କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକ ଏଠାରେ ଦେଖାଯିବ।",
+    "sectionLive": "ସକ୍ରିୟ ଯୋଜନା",
+    "sectionEnded": "ସମାପ୍ତ ଯୋଜନା",
+    "statusCanceled": "ବାତିଲ୍",
+    "priceMonthly": "{{amount}} ପ୍ରତି ମାସ",
+    "priceForDays": "{{amount}} ପ୍ରତି {{days}} ଦିନ",
+    "billingDateEndedAt": "ସମାପ୍ତ ତାରିଖ",
+    "billingDateGraceExpires": "ଗ୍ରେସ୍ ସମାପ୍ତି ତାରିଖ",
+    "billingDateAccessEnds": "ପ୍ରବେଶ ସମାପ୍ତି ତାରିଖ",
+    "billingDateRenewsAt": "ନବୀକରଣ ତାରିଖ",
+    "attentionPastDue": "{{date}} ପୂର୍ବରୁ ଦେୟ ପୁନରୁଦ୍ଧାର ଆବଶ୍ୟକ।",
+    "attentionPendingCancellation": "{{date}} ପର୍ଯ୍ୟନ୍ତ ପ୍ରବେଶ ସକ୍ରିୟ ରହିବ।",
+    "staleRefresh": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକୁ ରିଫ୍ରେସ୍ କରାଯାଇପାରିଲା ନାହିଁ।"
   }
 }

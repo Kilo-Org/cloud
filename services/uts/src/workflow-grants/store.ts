@@ -364,8 +364,8 @@ export async function migrateGitForgeGrant(
   input: MigrateGitForgeGrantInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<MigrateGitForgeGrantResult> {
-  if (!isCanonicalGitForgeGrantScopeSet(input.scopes, input.org))
-    return { outcome: 'invalid_scopes' };
+  const org = input.org?.toLowerCase() ?? null;
+  if (!isCanonicalGitForgeGrantScopeSet(input.scopes, org)) return { outcome: 'invalid_scopes' };
   const authorizedAt = Date.parse(input.authorizedAt);
   if (!Number.isFinite(authorizedAt) || authorizedAt > Date.now() + AUTHORIZED_AT_CLOCK_SKEW_MS)
     return { outcome: 'invalid_request' };
@@ -373,7 +373,7 @@ export async function migrateGitForgeGrant(
   const grantId = await deriveMigratedGitForgeGrantId({
     environment: input.environment,
     accountId: input.accountId,
-    org: input.org,
+    org,
     scopes,
     idempotencyKey: input.idempotencyKey,
   });
@@ -406,7 +406,7 @@ export async function migrateGitForgeGrant(
   // No grant may outlive a revocation that fell after the connection was authorized.
   if (!subject.not_revoked) return { outcome: 'subject_revoked' };
   let role: UtsOrgRole | null = null;
-  if (input.org !== null) {
+  if (org !== null) {
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return { outcome: 'org_denied' };
     // A backfill never stands in for the SSO sign-in an enforcing organization requires.
@@ -476,7 +476,7 @@ export async function migrateGitForgeGrant(
     // resurrected, so the replay learns the grant is gone.
     const matches =
       existing.accountId === input.accountId &&
-      existing.orgId === input.org &&
+      existing.orgId === org &&
       existing.purpose === 'git-forge' &&
       existing.requestingWorkload === 'web' &&
       existing.allowedScopes.length === scopes.length &&
@@ -497,7 +497,7 @@ export async function migrateGitForgeGrant(
       (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound,
         server_migration)
     values (${grantId}, ${input.accountId}, 'git-forge', 'web',
-      'kilo-web', ${sql.param(scopes)}, ${input.org}, false, true)
+      'kilo-web', ${sql.param(scopes)}, ${org}, false, true)
   `);
   await writeAuditEvent(tx, {
     environment: input.environment,
@@ -759,12 +759,13 @@ async function revokeMigratedGitForgeGrant(
   } else {
     // The caller may not know the grant id: the same connection fields derive it. A scope set
     // that names no connection derives no grant.
+    const org = input.org?.toLowerCase() ?? null;
     const derivedScopes = [...input.scopes].sort();
-    if (!isCanonicalGitForgeGrantScopeSet(derivedScopes, input.org)) return [];
+    if (!isCanonicalGitForgeGrantScopeSet(derivedScopes, org)) return [];
     grantId = await deriveMigratedGitForgeGrantId({
       environment: input.environment,
       accountId: input.accountId,
-      org: input.org,
+      org,
       scopes: derivedScopes,
       idempotencyKey: input.idempotencyKey,
     });
@@ -896,8 +897,9 @@ export function identityStoreWorkflowGrants(
       });
     },
     async migrateGitForgeGrant(input) {
-      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.org);
-      return store.transaction(tx => migrateGitForgeGrant(tx, input, authority));
+      const org = input.org?.toLowerCase() ?? null;
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, org);
+      return store.transaction(tx => migrateGitForgeGrant(tx, { ...input, org }, authority));
     },
     revokeMigratedGitForgeGrant: input =>
       store.transaction(tx => revokeMigratedGitForgeGrant(tx, input)),

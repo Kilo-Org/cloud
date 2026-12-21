@@ -182,7 +182,7 @@ it('uses verified TLS remotely without trusting parameters that can redirect the
   expect(factoryPgConfig(url.toString())).toMatchObject({
     host: 'neon.example',
     database: 'factory',
-    ssl: { rejectUnauthorized: true },
+    ssl: { minVersion: 'TLSv1.3', rejectUnauthorized: true },
   });
   expect(() => factoryPgConfig(undefined)).toThrow('dedicated factory database');
 });

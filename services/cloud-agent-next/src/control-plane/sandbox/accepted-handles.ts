@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { sameRuntimeProxyControlBinding } from '../../runtime-credential-proxy.js';
+import {
+  runtimeProxyFenceSchema,
+  sameRuntimeProxyControlBinding,
+  type RuntimeProxyFence,
+} from '../../runtime-credential-proxy.js';
 import type { ScopeGrantView } from './scope-view.js';
 
 /**
@@ -74,13 +78,7 @@ export function invalidateAcceptedHandlesCache(storage: object): void {
 }
 
 /** The physical control binding a handle was accepted under. */
-export type AcceptedHandleFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  wrapperInstanceId: string;
-};
+export type AcceptedHandleFence = RuntimeProxyFence;
 
 export type AcceptedRuntimeProxyHandle = {
   /** SHA-256 hex of the handle string; the constant-time lookup key. */
@@ -155,17 +153,6 @@ export type AcceptedHandleIssuerLocator = {
   expiresAt: number;
 };
 
-const fenceSchema = z
-  .object({
-    plane: z.literal('control'),
-    allocationId: z.string().min(1),
-    providerInstanceId: z.string().min(1),
-    connectionId: z.string().min(1),
-    connectionOrdinal: z.number().int().nonnegative().optional(),
-    wrapperInstanceId: z.string().min(1),
-  })
-  .strict();
-
 const entrySchema = z
   .object({
     handleDigest: z.string().regex(/^[0-9a-f]{64}$/),
@@ -173,7 +160,7 @@ const entrySchema = z
     issuerSessionId: z.string().min(1),
     scopeId: z.string().min(1),
     exp: z.number().int().positive(),
-    fence: fenceSchema,
+    fence: runtimeProxyFenceSchema,
   })
   .strict();
 

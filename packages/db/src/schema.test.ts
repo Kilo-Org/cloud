@@ -3608,3 +3608,214 @@ describe('sandbox operation ledger schema', () => {
     ]);
   });
 });
+
+describe('manual request label partitions', () => {
+  const { manual_request_labels: labels, manual_request_label_attempts: attempts } = schema;
+  const { first_step, tool_follow_up } = schema.MANUAL_REQUEST_LABEL_STEP_KIND_CODES;
+  const { claimed, labelled, failed } = schema.MANUAL_REQUEST_LABEL_STATUS_CODES;
+  const rollback = new Error('roll back manual label fixtures');
+
+  // Drizzle's snapshot omits the hand-written partition declarations and month bounds.
+  it('bootstraps both range keys with complete UTC months and no default partition', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+      const result = await tx.execute(sql`
+        SELECT parent.relname AS parent, pg_get_partkeydef(parent.oid) AS key,
+          child.relname AS leaf, pg_get_expr(child.relpartbound, child.oid) AS bounds
+        FROM pg_inherits i
+        JOIN pg_class parent ON parent.oid = i.inhparent
+        JOIN pg_class child ON child.oid = i.inhrelid
+        WHERE parent.oid IN ('public.manual_request_labels'::regclass,
+          'public.manual_request_label_attempts'::regclass)
+        ORDER BY parent.relname, child.relname
+      `);
+      const now = new Date();
+      const months = [0, 1, 2, 3].map(i =>
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1))
+          .toISOString()
+          .slice(0, 10)
+      );
+      for (const parent of ['manual_request_label_attempts', 'manual_request_labels']) {
+        const leaves = result.rows.filter(row => row.parent === parent);
+        expect(leaves.map(row => row.bounds)).not.toContain('DEFAULT');
+        for (const [index, start] of months.slice(0, 3).entries()) {
+          expect(leaves).toContainEqual({
+            parent,
+            key: 'RANGE (created_at)',
+            leaf: parent + '_' + start.slice(0, 7).replace('-', '_'),
+            bounds: `FOR VALUES FROM ('${start} 00:00:00+00') TO ('${months[index + 1]} 00:00:00+00')`,
+          });
+        }
+      }
+    });
+  });
+
+  it('keeps numeric keys, compact claims and a required link without insertion-time defaults', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT table_name, column_name, data_type, is_nullable, column_default
+      FROM information_schema.columns WHERE table_schema = 'public'
+        AND table_name IN ('manual_request_labels', 'manual_request_label_attempts')
+        AND column_name IN ('request_claim','user_numeric_id','session_numeric_id','created_at',
+          'label_created_at','session_id','kilo_user_id','turn_message_id')
+      ORDER BY table_name, column_name
+    `);
+    const time = 'timestamp with time zone';
+    const a = 'manual_request_label_attempts';
+    const l = 'manual_request_labels';
+    expect(columns.rows.map(row => Object.values(row))).toEqual([
+      [a, 'created_at', time, 'NO', null],
+      [a, 'label_created_at', time, 'NO', null],
+      [a, 'request_claim', 'bytea', 'NO', null],
+      [a, 'user_numeric_id', 'integer', 'NO', null],
+      [l, 'created_at', time, 'NO', null],
+      [l, 'request_claim', 'bytea', 'NO', null],
+      [l, 'session_numeric_id', 'bigint', 'YES', null],
+      [l, 'user_numeric_id', 'integer', 'NO', null],
+    ]);
+  });
+
+  function fixture(ms: number) {
+    const time = ms.toString(16).padStart(12, '0');
+    return {
+      id: `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}`,
+      at: new Date(ms).toISOString(),
+    };
+  }
+
+  const now = new Date();
+  const boundary = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+  const first = fixture(boundary - 2);
+  const tool = fixture(boundary - 1);
+  const retry = fixture(boundary + 1);
+  const firstClaim = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+  const toolClaim = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+  const firstLabel = {
+    request_claim: firstClaim,
+    user_numeric_id: 41,
+    requested_model_id: 1,
+    step_kind: first_step,
+    first_usage_id: first.id,
+    created_at: first.at,
+    status: claimed,
+  };
+  const retryAttempt = {
+    usage_id: retry.id,
+    created_at: retry.at,
+    label_created_at: first.at,
+    request_claim: firstClaim,
+    user_numeric_id: 41,
+  };
+
+  it('links a cross-month retry to the original first step and rejects a replay by any user', async () => {
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const usageCount = async () =>
+          (await tx.execute(sql`SELECT count(*) FROM microdollar_usage`)).rows;
+        const before = await usageCount();
+        await tx.insert(labels).values([
+          { ...firstLabel, status: labelled, labelled_at: retry.at, task_type: 1 },
+          {
+            ...firstLabel,
+            step_kind: tool_follow_up,
+            first_usage_id: tool.id,
+            created_at: tool.at,
+            request_claim: toolClaim,
+            status: failed,
+          },
+        ]);
+        expect(
+          await tx.insert(labels).values(firstLabel).onConflictDoNothing().returning()
+        ).toHaveLength(0);
+        await tx.insert(attempts).values([
+          { ...retryAttempt, usage_id: first.id, created_at: first.at },
+          {
+            ...retryAttempt,
+            usage_id: tool.id,
+            created_at: tool.at,
+            label_created_at: tool.at,
+            request_claim: toolClaim,
+          },
+        ]);
+        const counts = async () => {
+          const result = await tx.execute(sql`
+            SELECT (SELECT count(*)::int FROM ${labels} WHERE user_numeric_id = 41) AS labels,
+              (SELECT count(*)::int FROM ${attempts} WHERE user_numeric_id = 41) AS attempts
+          `);
+          return result.rows;
+        };
+        await tx.insert(attempts).values(retryAttempt);
+        expect(await counts()).toEqual([{ labels: 2, attempts: 3 }]);
+        for (const user of [41, 42]) {
+          expect(
+            await tx
+              .insert(attempts)
+              .values({ ...retryAttempt, user_numeric_id: user })
+              .onConflictDoNothing()
+              .returning()
+          ).toHaveLength(0);
+        }
+        expect(await counts()).toEqual([{ labels: 2, attempts: 3 }]);
+        expect(await usageCount()).toEqual(before);
+
+        // A later label with the same claim must never move a recorded attempt.
+        await tx
+          .insert(labels)
+          .values({ ...firstLabel, first_usage_id: retry.id, created_at: retry.at });
+        const other = fixture(boundary + 2);
+        await tx.insert(attempts).values({
+          ...retryAttempt,
+          usage_id: other.id,
+          created_at: other.at,
+          user_numeric_id: 42,
+        });
+        const joined = await tx.execute(sql`
+          SELECT a.usage_id, l.first_usage_id, l.request_claim
+          FROM ${attempts} a LEFT JOIN ${labels} l
+            ON l.request_claim = a.request_claim AND l.created_at = a.label_created_at
+            AND l.user_numeric_id = a.user_numeric_id
+          WHERE a.usage_id IN (${retry.id}, ${other.id}) ORDER BY a.created_at
+        `);
+        expect(joined.rows).toEqual([
+          { usage_id: retry.id, first_usage_id: first.id, request_claim: firstClaim },
+          { usage_id: other.id, first_usage_id: null, request_claim: null },
+        ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('rejects inconsistent times, invalid claim lengths and inconsistent label states', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      for (const [overrides, check] of [
+        [{ created_at: retry.at }, 'time'],
+        [{ first_usage_id: first.id.slice(0, 14) + '4' + first.id.slice(15) }, 'time'],
+        [{ request_claim: Buffer.alloc(31) }, 'claim'],
+        [{ step_kind: 0 }, 'step_kind'],
+        [{ status: 0 }, 'status'],
+        [{ status: labelled }, 'status'],
+        [{ status: failed, task_type: 1 }, 'status'],
+        [{ labelled_at: retry.at }, 'status'],
+      ] as const) {
+        await expect(
+          tx.transaction(savepoint =>
+            savepoint.insert(labels).values({ ...firstLabel, ...overrides })
+          )
+        ).rejects.toMatchObject({
+          cause: { code: '23514', constraint: `manual_request_labels_${check}_check` },
+        });
+      }
+      for (const [overrides, check] of [
+        [{ created_at: first.at }, 'time'],
+        [{ request_claim: Buffer.alloc(33) }, 'claim'],
+      ] as const) {
+        await expect(
+          tx.transaction(savepoint =>
+            savepoint.insert(attempts).values({ ...retryAttempt, ...overrides })
+          )
+        ).rejects.toMatchObject({
+          cause: { code: '23514', constraint: `manual_request_label_attempts_${check}_check` },
+        });
+      }
+    });
+  });
+});

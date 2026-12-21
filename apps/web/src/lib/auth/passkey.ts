@@ -13,7 +13,10 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
-import { describePasskeyAuthenticator } from '@kilocode/uts-contracts';
+import {
+  PASSKEY_REGISTRATION_ALGORITHMS,
+  describePasskeyAuthenticator,
+} from '@kilocode/uts-contracts';
 import {
   kilocode_users,
   passkey_challenges,
@@ -349,6 +352,7 @@ export async function createRegistrationOptions(
     .where(eq(passkey_credentials.kilo_user_id, kiloUserId));
 
   const options = await generateRegistrationOptions({
+    supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
     rpName,
     rpID: rpId,
     userName: email,
@@ -407,6 +411,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { registrationInfo } = await verifyOrRefuse(() =>
     verifyRegistrationResponse({
+      supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
       response,
       expectedChallenge: challenge.challenge,
       expectedOrigin: expectedOrigins,

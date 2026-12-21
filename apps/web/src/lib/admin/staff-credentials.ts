@@ -4,7 +4,10 @@ import {
   mintFromRequestSession,
   type MintFromRequestSessionOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isLiveRequestSession,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 
 export type StaffBrowserContext = {
@@ -33,9 +36,7 @@ export async function mintStaffCredentials(
   if (
     !ctx ||
     !webSessionId ||
-    !session ||
-    session.generation === null ||
-    session.reservationLive ||
+    !isLiveRequestSession(session) ||
     ctx.headersList?.has('authorization')
   ) {
     throw options.mapFailure({ kind: 'invalid_session' });

@@ -23,6 +23,7 @@ import {
   isTransientDurableObjectFailure,
 } from '@kilocode/worker-utils';
 import {
+  AccountLookupTimeoutError,
   authenticateBearer,
   DeviceSessionCheckError,
   type BearerAuthEnv,
@@ -77,7 +78,9 @@ type DurableObjectFailureReason =
 type TicketMintReason =
   | DurableObjectFailureReason
   | 'device_session_check_failed'
-  | 'auth_unavailable';
+  | 'auth_unavailable'
+  | 'account_query_timeout'
+  | 'account_connect_timeout';
 type TicketMintFailure =
   | 'device_session_check_failed'
   | 'auth_failed'
@@ -313,7 +316,8 @@ async function mintConnectionTicket(
   userId: string,
   deviceSessionId: string | undefined,
   utsSession: UtsSession | undefined,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  signal?: AbortSignal
 ): Promise<ConnectionTicketMint> {
   // Read the signer on every request before allocating an object: a transient STS outage must
   // answer a retryable 503 and never instantiate a Durable Object.
@@ -338,6 +342,10 @@ async function mintConnectionTicket(
     });
     return { kind: 'rejected' };
   }
+  // The deadline can expire while the signer read waits on a recovering STS; the route has
+  // already answered 503 then, so allocating a ticket object now would mint a ticket nobody
+  // receives. `signal.reason` is the deadline error `withDeadline` aborted with.
+  if (signal?.aborted) throw signal.reason;
   const mintedAt = Date.now();
   const body = {
     userId,
@@ -448,7 +456,7 @@ async function authenticateAndMintTicket(
 ): Promise<TicketMintResult> {
   const progress: { stage: TicketMintStage } = { stage: 'bearer_gate' };
   try {
-    return await withDeadline(TICKET_MINT_BUDGET_MS, async () => {
+    return await withDeadline(TICKET_MINT_BUDGET_MS, async signal => {
       const auth = await authenticateBearer(token, env, {
         ...(ctx !== undefined && { ctx }),
         onStage(stage) {
@@ -468,6 +476,9 @@ async function authenticateAndMintTicket(
       if (auth.utsSession !== undefined && auth.utsSession.expiresAt * 1000 <= Date.now()) {
         return { outcome: 'unauthorized' } satisfies TicketMintResult;
       }
+      // Authentication can finish after the deadline settled the route as a timeout (a late
+      // secret recovery still lands in the client cache); never start a mint nobody receives.
+      if (signal.aborted) throw signal.reason;
 
       progress.stage = 'do_mint';
       const minted = await mintConnectionTicket(
@@ -475,7 +486,8 @@ async function authenticateAndMintTicket(
         auth.userId,
         auth.deviceSessionId,
         auth.utsSession,
-        ctx
+        ctx,
+        signal
       );
       if (minted.kind === 'unavailable') {
         return {
@@ -505,6 +517,9 @@ async function authenticateAndMintTicket(
         stage,
         reason: 'device_session_check_failed',
       };
+    }
+    if (err instanceof AccountLookupTimeoutError) {
+      return { outcome: 'auth_unavailable', stage, reason: err.reason };
     }
     if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
@@ -576,6 +591,7 @@ app.post('/connect-ticket', async c => {
       response = retryable
         ? c.json({ error: 'Ticket mint failed' }, 503, {
             'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+            'cache-control': 'no-store',
           })
         : c.json({ error: 'Ticket mint failed' }, 500);
     }

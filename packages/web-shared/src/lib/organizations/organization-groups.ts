@@ -77,6 +77,7 @@ type NamedGroupPolicyLink = {
 
 export {
   bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicies,
   lockOrganizationGroupPolicy,
   type CanonicalOrganizationGroupPolicySettings,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -535,6 +536,38 @@ export async function listOrganizationGroupsForManager(
     policies: parseGroupPolicies(group, organizationId),
     memberIds: memberIdsByGroupId.get(group.id) ?? [],
   }));
+}
+
+export async function getOrganizationGroupForManager(
+  organizationId: string,
+  groupId: string
+): Promise<OrganizationGroupWithMembers | null> {
+  await assertEnterpriseOrganization(organizationId);
+  const [group] = await db
+    .select()
+    .from(organization_groups)
+    .where(
+      and(
+        eq(organization_groups.organization_id, organizationId),
+        eq(organization_groups.id, groupId)
+      )
+    )
+    .limit(1);
+  if (!group) return null;
+  const memberships = await db
+    .select({ userId: organization_group_memberships.kilo_user_id })
+    .from(organization_group_memberships)
+    .where(
+      and(
+        eq(organization_group_memberships.organization_id, organizationId),
+        eq(organization_group_memberships.group_id, groupId)
+      )
+    );
+  return {
+    ...group,
+    policies: parseGroupPolicies(group, organizationId),
+    memberIds: memberships.map(membership => membership.userId),
+  };
 }
 
 export async function listOrganizationGroupsForMember(

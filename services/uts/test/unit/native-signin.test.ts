@@ -234,9 +234,6 @@ function keyStore(
     settle: async () => {
       throw new Error('unexpected settle');
     },
-    reservePlayDecode: async () => {
-      throw new Error('unexpected reservePlayDecode');
-    },
     exempt: async () => {
       throw new Error('unexpected exempt');
     },
@@ -969,7 +966,6 @@ describe('native email start attestation', () => {
       settle: async () => {
         throw new Error('unexpected settle');
       },
-      reservePlayDecode: async () => true,
       exempt: async () => {
         throw new Error('unexpected exempt');
       },

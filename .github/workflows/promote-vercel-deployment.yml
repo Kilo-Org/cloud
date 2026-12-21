@@ -159,7 +159,7 @@ jobs:
                 --connect-timeout 10 \
                 --max-time 15 \
                 --proto '=https' \
-                --tlsv1.2 \
+                --tlsv1.3 \
                 --no-location \
                 --max-filesize 1048576 \
                 --url "https://api.vercel.com/v13/deployments/${deployment_host}?teamId=team_ItxRShuUkJaEd9GmXMEEgunb" 2>/dev/null); then

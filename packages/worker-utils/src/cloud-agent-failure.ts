@@ -7,6 +7,7 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';
+import { REPOSITORY_CLONE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/code-review';
 
 export {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
@@ -114,7 +115,7 @@ const USER_FAILURE_MESSAGES = {
 } as const satisfies Record<CloudAgentFailureCode, string>;
 
 const WORKSPACE_FAILURE_MESSAGES = {
-  git_clone_timeout: 'Repository clone timed out',
+  git_clone_timeout: REPOSITORY_CLONE_TIMEOUT_MESSAGE,
   git_checkout_timeout: 'Repository checkout timed out',
   commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',

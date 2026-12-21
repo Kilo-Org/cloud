@@ -12,6 +12,7 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -136,8 +137,10 @@ export type RuntimeDelegationCall = {
 };
 
 /**
- * The absolute end of the renewable custody, from the Worker's own ceiling: the resource maximum
- * unless a development deployment sets the shorter local-test override. Never from a request.
+ * The absolute end of the renewable custody: the Worker's own ceiling (the resource maximum unless
+ * a development deployment sets the shorter local-test override), capped at the issuer's delegation
+ * maximum so custody cannot outlive the issuer's delegation if the constants drift. Never from a
+ * request.
  */
 export function runtimeDelegationDeadlineSeconds(
   env: { ENVIRONMENT?: string },
@@ -146,7 +149,8 @@ export function runtimeDelegationDeadlineSeconds(
   const lifetimeMs =
     runtimeAuthorizationLifetime(env).lifetimeMs ??
     runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
-  return Math.floor((nowMs + lifetimeMs) / 1000);
+  const cappedLifetimeMs = Math.min(lifetimeMs, UTS_RUNTIME_DELEGATION_MAX_SECONDS * 1000);
+  return Math.floor((nowMs + cappedLifetimeMs) / 1000);
 }
 
 function workerCallerToken(

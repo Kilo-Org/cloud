@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  MAX_BATCH_SIZE,
-  MAX_IN_FLIGHT_SENDS,
-  MAX_QUEUED_RECORDS,
-  scheduleStreamSend,
-} from './stream-export';
+import { scheduleStreamSend, type MetricsStream } from './stream-export';
 
 function makePipeline() {
   return { send: vi.fn(async (_records: unknown[]) => {}) };
@@ -30,32 +25,12 @@ function makeDeferredPipeline() {
     resolve: () => void;
     reject: (error: unknown) => void;
   }[] = [];
-  let active = 0;
-  let maxActive = 0;
   const send = vi.fn((records: unknown[]) => {
-    active++;
-    maxActive = Math.max(maxActive, active);
     return new Promise<void>((resolve, reject) => {
-      pending.push({
-        records: [...records],
-        resolve: () => {
-          active--;
-          resolve();
-        },
-        reject: error => {
-          active--;
-          reject(error);
-        },
-      });
+      pending.push({ records: [...records], resolve, reject });
     });
   });
-  return {
-    send,
-    pending,
-    get maxActive() {
-      return maxActive;
-    },
-  };
+  return { send, pending };
 }
 
 afterEach(() => {
@@ -64,30 +39,57 @@ afterEach(() => {
 });
 
 describe('scheduleStreamSend', () => {
-  it('coalesces records scheduled in one microtask into a single send and watchdog', async () => {
-    const pipeline = makePipeline();
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    const { promises, waitUntil } = collectWaitUntil();
+  it.each(['api_metrics', 'session_metrics'] as const satisfies readonly MetricsStream[])(
+    'independent invocation exports settle independently for %s',
+    async stream => {
+      const pipeline = makeDeferredPipeline();
+      const invocationA = collectWaitUntil();
+      const invocationB = collectWaitUntil();
+      const invocationC = collectWaitUntil();
 
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, waitUntil);
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 2 }, waitUntil);
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 3 }, waitUntil);
+      scheduleStreamSend(pipeline, stream, { id: 'a' }, invocationA.waitUntil);
+      await flushMicrotasks();
+      scheduleStreamSend(pipeline, stream, { id: 'b' }, invocationB.waitUntil);
+      await flushMicrotasks();
+      scheduleStreamSend(pipeline, stream, { id: 'c' }, invocationC.waitUntil);
+      await flushMicrotasks();
 
-    expect(pipeline.send).not.toHaveBeenCalled();
-    expect(promises).toHaveLength(3);
+      expect(pipeline.send).toHaveBeenCalledTimes(3);
+      expect(pipeline.send.mock.calls.map(call => call[0])).toEqual([
+        [{ id: 'a' }],
+        [{ id: 'b' }],
+        [{ id: 'c' }],
+      ]);
+      expect(invocationA.promises).toHaveLength(1);
+      expect(invocationB.promises).toHaveLength(1);
+      expect(invocationC.promises).toHaveLength(1);
+      expect(invocationB.promises[0]).not.toBe(invocationA.promises[0]);
+      expect(invocationC.promises[0]).not.toBe(invocationB.promises[0]);
 
-    await Promise.all(promises);
+      let aSettled = false;
+      void invocationA.promises[0].then(() => {
+        aSettled = true;
+      });
 
-    expect(pipeline.send).toHaveBeenCalledTimes(1);
-    expect(pipeline.send.mock.calls[0][0]).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
-    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
-  });
+      pipeline.pending[2].resolve();
+      await Promise.all(invocationC.promises);
+      pipeline.pending[1].resolve();
+      await Promise.all(invocationB.promises);
+
+      await flushMicrotasks();
+      expect(aSettled).toBe(false);
+
+      pipeline.pending[0].resolve();
+      await Promise.all(invocationA.promises);
+      expect(aSettled).toBe(true);
+    }
+  );
 
   it('keeps the waitUntil promise pending until the send settles', async () => {
     let resolveSend!: () => void;
     const pipeline = {
       send: vi.fn(
-        () =>
+        (_records: unknown[]) =>
           new Promise<void>(resolve => {
             resolveSend = resolve;
           })
@@ -100,10 +102,10 @@ describe('scheduleStreamSend', () => {
     void promises[0].then(() => {
       settled = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
 
     expect(pipeline.send).toHaveBeenCalledTimes(1);
+    expect(pipeline.send.mock.calls[0][0]).toEqual([{ id: 1 }]);
     expect(settled).toBe(false);
 
     resolveSend();
@@ -111,21 +113,21 @@ describe('scheduleStreamSend', () => {
     expect(settled).toBe(true);
   });
 
-  it('flushes immediately at MAX_BATCH_SIZE and sends the remainder on the microtask', async () => {
+  it('sends each record in its own single-record send', async () => {
     const pipeline = makePipeline();
     const { promises, waitUntil } = collectWaitUntil();
 
-    for (let i = 0; i < MAX_BATCH_SIZE; i++) {
-      scheduleStreamSend(pipeline, 'api_metrics', { id: i }, waitUntil);
-    }
-    expect(pipeline.send).toHaveBeenCalledTimes(1);
-    expect(pipeline.send.mock.calls[0][0]).toHaveLength(MAX_BATCH_SIZE);
-
-    scheduleStreamSend(pipeline, 'api_metrics', { id: MAX_BATCH_SIZE }, waitUntil);
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, waitUntil);
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 2 }, waitUntil);
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 3 }, waitUntil);
     await Promise.all(promises);
 
-    expect(pipeline.send).toHaveBeenCalledTimes(2);
-    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: MAX_BATCH_SIZE }]);
+    expect(pipeline.send).toHaveBeenCalledTimes(3);
+    expect(pipeline.send.mock.calls.map(call => call[0])).toEqual([
+      [{ id: 1 }],
+      [{ id: 2 }],
+      [{ id: 3 }],
+    ]);
   });
 
   it('keeps pipelines and streams isolated', async () => {
@@ -162,16 +164,18 @@ describe('scheduleStreamSend', () => {
     void promises[0].then(() => {
       settled = true;
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(settled).toBe(false);
 
-    rejectSend(new Error('stream unavailable'));
+    rejectSend(new Error('stream unavailable for user_123'));
     await Promise.all(promises);
     expect(settled).toBe(true);
 
     expect(errorLog).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
+    const logged = errorLog.mock.calls[0][0] as string;
+    expect(logged).not.toContain('user_123');
+    expect(logged).not.toContain('stream unavailable');
+    expect(JSON.parse(logged)).toMatchObject({
       event: 'o11y_metrics_export_failed',
       stream: 'session_metrics',
       durationMs: expect.any(Number),
@@ -179,140 +183,28 @@ describe('scheduleStreamSend', () => {
     });
   });
 
-  it('bounds in-flight sends per stream and coalesces across turns while saturated', async () => {
-    const pipeline = makeDeferredPipeline();
-    const { promises, waitUntil } = collectWaitUntil();
-
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, waitUntil);
-    await flushMicrotasks();
-    expect(pipeline.send).toHaveBeenCalledTimes(1);
-    expect(pipeline.send.mock.calls[0][0]).toEqual([{ id: 1 }]);
-
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 2 }, waitUntil);
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 3 }, waitUntil);
-    await flushMicrotasks();
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 4 }, waitUntil);
-    await flushMicrotasks();
-
-    expect(pipeline.send).toHaveBeenCalledTimes(MAX_IN_FLIGHT_SENDS);
-    expect(pipeline.maxActive).toBe(MAX_IN_FLIGHT_SENDS);
-
-    pipeline.pending.shift()!.resolve();
-    await flushMicrotasks();
-
-    expect(pipeline.send).toHaveBeenCalledTimes(2);
-    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: 2 }, { id: 3 }, { id: 4 }]);
-
-    pipeline.pending.shift()!.resolve();
-    await Promise.all(promises);
-    expect(pipeline.maxActive).toBe(MAX_IN_FLIGHT_SENDS);
-  });
-
-  it('drains pending batches FIFO after a rejected send', async () => {
+  it('contains a rejection so a later invocation exports immediately', async () => {
     const pipeline = makeDeferredPipeline();
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { promises, waitUntil } = collectWaitUntil();
+    const first = collectWaitUntil();
+    const second = collectWaitUntil();
 
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, waitUntil);
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 1 }, first.waitUntil);
     await flushMicrotasks();
-    for (let i = 0; i < MAX_BATCH_SIZE * 2; i++) {
-      scheduleStreamSend(pipeline, 'api_metrics', { id: i + 2 }, waitUntil);
-    }
-    await flushMicrotasks();
-    expect(pipeline.send).toHaveBeenCalledTimes(1);
+    pipeline.pending[0].reject(new TypeError('stalled'));
+    await Promise.all(first.promises);
 
-    pipeline.pending.shift()!.reject(new TypeError('stalled'));
+    scheduleStreamSend(pipeline, 'api_metrics', { id: 2 }, second.waitUntil);
     await flushMicrotasks();
-
     expect(pipeline.send).toHaveBeenCalledTimes(2);
-    expect(pipeline.send.mock.calls[1][0]).toHaveLength(MAX_BATCH_SIZE);
-    expect(pipeline.send.mock.calls[1][0][0]).toEqual({ id: 2 });
+    expect(pipeline.send.mock.calls[1][0]).toEqual([{ id: 2 }]);
 
-    pipeline.pending.shift()!.resolve();
-    await flushMicrotasks();
-    expect(pipeline.send).toHaveBeenCalledTimes(3);
-    expect(pipeline.send.mock.calls[2][0][0]).toEqual({ id: MAX_BATCH_SIZE + 2 });
-
-    pipeline.pending.shift()!.resolve();
-    await Promise.all(promises);
+    pipeline.pending[1].resolve();
+    await Promise.all(second.promises);
     expect(errorLog).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps pipelines and streams isolated while one stream is saturated', async () => {
-    const saturated = makeDeferredPipeline();
-    const otherPipeline = makePipeline();
-    const { promises, waitUntil } = collectWaitUntil();
-
-    scheduleStreamSend(saturated, 'api_metrics', { id: 1 }, waitUntil);
-    await flushMicrotasks();
-    scheduleStreamSend(saturated, 'api_metrics', { id: 2 }, waitUntil);
-    scheduleStreamSend(saturated, 'session_metrics', { id: 3 }, waitUntil);
-    scheduleStreamSend(otherPipeline, 'api_metrics', { id: 4 }, waitUntil);
-    await flushMicrotasks();
-
-    expect(saturated.send).toHaveBeenCalledTimes(2);
-    expect(saturated.send.mock.calls[0][0]).toEqual([{ id: 1 }]);
-    expect(saturated.send.mock.calls[1][0]).toEqual([{ id: 3 }]);
-    expect(otherPipeline.send).toHaveBeenCalledTimes(1);
-    expect(otherPipeline.send.mock.calls[0][0]).toEqual([{ id: 4 }]);
-
-    saturated.pending.shift()!.resolve();
-    await flushMicrotasks();
-    expect(saturated.send).toHaveBeenCalledTimes(3);
-    expect(saturated.send.mock.calls[2][0]).toEqual([{ id: 2 }]);
-
-    while (saturated.pending.length > 0) saturated.pending.shift()!.resolve();
-    await Promise.all(promises);
-  });
-
-  it('sheds excess records while saturated and logs once per episode', async () => {
-    const pipeline = makeDeferredPipeline();
-    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { promises, waitUntil } = collectWaitUntil();
-
-    scheduleStreamSend(pipeline, 'api_metrics', { id: -1 }, waitUntil);
-    await flushMicrotasks();
-
-    for (let i = 0; i < MAX_QUEUED_RECORDS; i++) {
-      scheduleStreamSend(pipeline, 'api_metrics', { id: i }, waitUntil);
-    }
-    expect(pipeline.send).toHaveBeenCalledTimes(1);
-    expect(warnLog).not.toHaveBeenCalled();
-
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 'dropped-1' }, waitUntil);
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 'dropped-2' }, waitUntil);
-    expect(promises).toHaveLength(1 + MAX_QUEUED_RECORDS);
-    expect(warnLog).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(warnLog.mock.calls[0][0] as string)).toEqual({
-      event: 'o11y_metrics_export_dropped',
-      stream: 'api_metrics',
-    });
-
-    pipeline.pending.shift()!.resolve();
-    await flushMicrotasks();
-
-    for (let i = 0; i < MAX_BATCH_SIZE; i++) {
-      scheduleStreamSend(pipeline, 'api_metrics', { id: `refill-${i}` }, waitUntil);
-    }
-    scheduleStreamSend(pipeline, 'api_metrics', { id: 'dropped-3' }, waitUntil);
-    expect(warnLog).toHaveBeenCalledTimes(2);
-
-    const sentIds: unknown[] = [{ id: -1 }];
-    while (pipeline.pending.length > 0) {
-      const call = pipeline.pending.shift()!;
-      sentIds.push(...call.records);
-      call.resolve();
-      await flushMicrotasks();
-    }
-    await Promise.all(promises);
-
-    expect(sentIds).not.toContainEqual({ id: 'dropped-1' });
-    expect(sentIds).not.toContainEqual({ id: 'dropped-2' });
-    expect(sentIds).not.toContainEqual({ id: 'dropped-3' });
-    expect(pipeline.maxActive).toBe(MAX_IN_FLIGHT_SENDS);
-  });
-
-  it('logs a slow send once when the batch remains pending at the threshold', async () => {
+  it('logs a slow send once when the send remains pending at the threshold', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const pipeline = {
       send: vi.fn(() => new Promise<void>(() => {})),

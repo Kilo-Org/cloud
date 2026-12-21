@@ -403,6 +403,43 @@ it('does not refetch the shared catalog when the selected model changes while di
   }
 });
 
+it('stores only the model-free catalog in the shared cache while forwarding selected model', async () => {
+  const inputs: unknown[] = [];
+  trpcClient = createTRPCClient<RootRouter>({
+    links: [
+      () => opts => {
+        inputs.push(opts.op.input);
+        return observable(observer => {
+          observer.next({
+            result: {
+              data: {
+                data: [{ id: 'test/replacement' }],
+                cloudAgentModelAvailable: false,
+              },
+            },
+          });
+          observer.complete();
+        });
+      },
+    ],
+  });
+  const options = readQueryOptions(() =>
+    useCloudAgentModelSelectorList({
+      organizationId: 'org-1',
+      enabled: true,
+      model: 'kilo/test/saved',
+      chatKey: 'session-1',
+      cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    })
+  );
+  const cached = await queryClient.query(options);
+  expect(inputs).toEqual([
+    { organizationId: 'org-1', audience: 'member', cloudAgentSelectedModel: 'kilo/test/saved' },
+  ]);
+  expect(cached).toEqual({ data: [{ id: 'test/replacement' }] });
+  expect(cached).not.toHaveProperty('cloudAgentModelAvailable');
+});
+
 it('derives cloud agent model availability from the shared catalog', () => {
   const catalog = { data: [{ id: 'test/replacement' }] };
   const options = readQueryOptions(() =>

@@ -44,6 +44,7 @@ export async function sendProxiedChatCompletion<T>(
   const response = await fetch(`${APP_URL}/api/openrouter/chat/completions`, {
     method: 'POST',
     headers,
+    redirect: 'error',
     body: JSON.stringify({
       ...request.body,
       stream: false,

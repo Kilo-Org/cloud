@@ -32,7 +32,7 @@
  * badly is a description to tune, not a broken package.
  */
 import { Effect, Layer, Stream } from 'effect';
-import type { ApiKind } from '../src/core/catalog.js';
+import { apiKinds, type ApiKind } from '../src/core/catalog.js';
 import type { ModelEvent } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { type Tool, ToolRegistry } from '../src/core/tool.js';
@@ -79,7 +79,7 @@ const watched = (events: readonly ModelEvent[]) => ({
     .trim(),
 });
 
-const preferred: readonly ApiKind[] = ['messages', 'responses', 'chat_completions'];
+const preferred: readonly ApiKind[] = apiKinds;
 
 /**
  * A model that neither called anything nor said anything has decided nothing.

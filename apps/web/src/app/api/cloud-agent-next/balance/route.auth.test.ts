@@ -13,6 +13,7 @@ const mockHeaders = jest.fn();
 const mockFindUser = jest.fn();
 const mockMembership = jest.fn();
 const mockBalance = jest.fn();
+const mockProfileBalance = jest.fn();
 const mockDeviceSession = jest.fn();
 const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
@@ -38,6 +39,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
+  getProfileBalance: (...args: unknown[]) => mockProfileBalance(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',
@@ -113,6 +115,7 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
+  mockProfileBalance.mockResolvedValue(12);
   mockDeviceSession.mockResolvedValue({ id: deviceSessionId });
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -139,8 +142,10 @@ it.each(['human-api', 'device-access'])(
     });
     expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
     mockBalance.mockClear();
+    mockProfileBalance.mockClear();
     expect((await getGenericBalance()).status).toBe(401);
     expect(mockBalance).not.toHaveBeenCalled();
+    expect(mockProfileBalance).not.toHaveBeenCalled();
   }
 );
 

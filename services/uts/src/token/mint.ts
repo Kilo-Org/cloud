@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { decodeProtectedHeader } from 'jose';
 import {
@@ -26,6 +25,7 @@ import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
+import { shake256 } from '../keys/shake256';
 import {
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
@@ -180,15 +180,11 @@ export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
  * - `EdDSA` (Ed25519): left 32 octets of `SHA-512(ASCII(accessToken))` base64url-encoded (43 chars).
  */
 export async function computeAtHash(accessToken: string, alg: IdTokenSigningAlg): Promise<string> {
+  const bytes = new TextEncoder().encode(accessToken);
   if (alg === 'ML-DSA-87') {
-    const digest = createHash('shake256', { outputLength: 64 })
-      .update(accessToken, 'ascii')
-      .digest();
-    return base64url(digest.subarray(0, 32));
+    return base64url(shake256(bytes, 64).subarray(0, 32));
   }
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
-  );
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', bytes));
   return base64url(digest.subarray(0, 32));
 }
 

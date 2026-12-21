@@ -1,6 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
+import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -392,10 +392,16 @@ describe('OIDC authorization code flow', () => {
       typ: 'JWT',
       algorithms: ['ML-DSA-87', 'EdDSA'],
     });
+    // NIST FIPS 202 SHAKE256 reference vectors (empty string and "abc") confirm our implementation.
+    expect(Buffer.from(shake256(new Uint8Array(), 32)).toString('hex')).toBe(
+      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd'
+    );
+    expect(Buffer.from(shake256(new TextEncoder().encode('abc'), 32)).toString('hex')).toBe(
+      '483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739'
+    );
+
     // ML-DSA-87: left 32 octets of SHAKE256(64 bytes) (OpenID Token Hash Algorithms, table 1).
-    const digest = createHash('shake256', { outputLength: 64 })
-      .update(body.access_token, 'ascii')
-      .digest();
+    const digest = shake256(new TextEncoder().encode(body.access_token), 64);
     expect(payload).toEqual({
       iss: ISSUER,
       sub: ACCOUNT,

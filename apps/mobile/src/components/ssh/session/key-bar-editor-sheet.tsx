@@ -205,6 +205,7 @@ export function KeyBarEditorSheet({ visible, state, onClose }: KeyBarEditorSheet
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <SheetHeader
         title={t('ssh.keyBar.title')}
+        variant="close"
         underHandle
         topInset="never"
         onDone={onClose}

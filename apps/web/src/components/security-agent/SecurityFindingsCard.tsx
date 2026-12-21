@@ -16,6 +16,7 @@ import {
   Settings2,
   ShieldCheck,
 } from 'lucide-react';
+import { isStatusImplyingOutcome } from '@kilocode/app-shared/security-agent';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -104,16 +105,6 @@ type SecurityFindingsCardProps = {
   onSortByChange: (sortBy: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc') => void;
 };
 
-const STATUS_IMPLYING_OUTCOMES = new Set([
-  'exploitable',
-  'not_exploitable',
-  'safe_to_dismiss',
-  'needs_review',
-  'triage_complete',
-  'fixed',
-  'dismissed',
-]);
-
 const skeletonRowKeys = ['skeleton-1', 'skeleton-2', 'skeleton-3', 'skeleton-4', 'skeleton-5'];
 
 export function SecurityFindingsCard({
@@ -161,7 +152,7 @@ export function SecurityFindingsCard({
       ...filters,
       status,
       outcomeFilter:
-        status && filters.outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(filters.outcomeFilter)
+        status && filters.outcomeFilter && isStatusImplyingOutcome(filters.outcomeFilter)
           ? undefined
           : filters.outcomeFilter,
     });
@@ -172,8 +163,7 @@ export function SecurityFindingsCard({
     onFiltersChange({
       ...filters,
       outcomeFilter,
-      status:
-        outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(outcomeFilter) ? undefined : filters.status,
+      status: outcomeFilter && isStatusImplyingOutcome(outcomeFilter) ? undefined : filters.status,
     });
   };
 

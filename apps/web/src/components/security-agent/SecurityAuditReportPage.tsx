@@ -1601,6 +1601,7 @@ const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
     bulk_existing: 'Automatically for existing findings',
   },
   reason_code: {
+    fix_started: 'Fix started',
     not_used: 'Vulnerable code is not used',
     tolerable_risk: 'Risk accepted',
     inaccurate: 'Finding is inaccurate',

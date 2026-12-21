@@ -1,6 +1,8 @@
-const STATUS_FILTERS = ['open', 'fixed', 'ignored', 'closed', 'all'] as const;
-const SEVERITY_FILTERS = ['all', 'critical', 'high', 'medium', 'low'] as const;
-const OUTCOME_FILTERS = [
+export const SECURITY_FINDING_STATUSES = ['open', 'fixed', 'ignored', 'closed'] as const;
+export const SECURITY_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
+export const STATUS_FILTERS = ['all', ...SECURITY_FINDING_STATUSES] as const;
+export const SEVERITY_FILTERS = ['all', ...SECURITY_SEVERITIES] as const;
+export const OUTCOME_FILTERS = [
   'all',
   'not_analyzed',
   'analyzing',
@@ -13,8 +15,20 @@ const OUTCOME_FILTERS = [
   'fixed',
   'dismissed',
 ] as const;
-const SORT_OPTIONS = ['severity_desc', 'severity_asc', 'sla_due_at_asc'] as const;
-const STATUS_IMPLYING_OUTCOMES = new Set<SecurityOutcomeFilter>(['fixed', 'dismissed']);
+export const SORT_OPTIONS = ['severity_desc', 'severity_asc', 'sla_due_at_asc'] as const;
+export const STATUS_IMPLYING_OUTCOMES: ReadonlySet<SecurityOutcomeFilter> = new Set([
+  'exploitable',
+  'not_exploitable',
+  'safe_to_dismiss',
+  'needs_review',
+  'triage_complete',
+  'fixed',
+  'dismissed',
+]);
+
+export function isStatusImplyingOutcome(outcome: string | undefined): boolean {
+  return outcome !== undefined && STATUS_IMPLYING_OUTCOMES.has(outcome as SecurityOutcomeFilter);
+}
 
 export type SecurityFindingStatusFilter = (typeof STATUS_FILTERS)[number];
 export type SecuritySeverityFilter = (typeof SEVERITY_FILTERS)[number];

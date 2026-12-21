@@ -460,6 +460,21 @@ describe('audit report event presentation', () => {
     ]);
   });
 
+  it('labels fix-started dismissals', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: 'security.finding.dismissed' as SecurityAgentAuditReportEvent['action'],
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'fix_started' },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Dismissed', previousValue: 'Open' },
+      { label: 'Reason', value: 'Fix started' },
+    ]);
+  });
+
   it('presents successful structured analysis without unrelated triage confidence', () => {
     const details = getAuditEventDetails(
       event({

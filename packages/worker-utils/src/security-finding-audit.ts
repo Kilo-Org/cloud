@@ -1,3 +1,4 @@
+import { SECURITY_DISMISSAL_REASONS } from '@kilocode/app-shared/security-agent';
 import { security_audit_log } from '@kilocode/db/schema';
 import type { SecurityAuditLogEntry } from '@kilocode/db/schema';
 import {
@@ -7,6 +8,8 @@ import {
   SecuritySeverity,
 } from '@kilocode/db/schema-types';
 import * as z from 'zod';
+
+export { SECURITY_DISMISSAL_REASONS };
 
 export const SECURITY_FINDING_AUDIT_SCHEMA_VERSION = 1;
 export const SECURITY_FINDING_AUDIT_EVENT_KEY_PREFIX = 'security_finding_audit:v1';

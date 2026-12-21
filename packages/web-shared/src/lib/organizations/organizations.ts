@@ -29,13 +29,18 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   agent_briefing_context_preferences,
+  ai_gateway_config,
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
   kilocode_users,
+  organization_default_policy_links,
+  organization_group_memberships,
+  organization_group_policy_links,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_named_policies,
   organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
@@ -417,13 +422,9 @@ export async function getProfileOrganizations(
   }));
 }
 
-export async function readProfileOrganizationRows(
-  userId: User['id'],
-  options: GetProfileOrganizationsOptions,
-  fromDb: DrizzleConnection = db
-): Promise<ProfileOrganizationRow[]> {
-  const { excludeAccessBlocked = false } = options;
-
+function profileOrganizationSelection({
+  excludeAccessBlocked = false,
+}: GetProfileOrganizationsOptions) {
   // Only add the subquery when the caller opts in to hiding "Access Blocked"
   // orgs, so getProfileOrganizations stays a single query for callers that do
   // not need it.
@@ -438,24 +439,126 @@ export async function readProfileOrganizationRows(
     ))
   END`;
 
+  return {
+    organization: {
+      id: organizations.id,
+      name: organizations.name,
+      parent_organization_id: organizations.parent_organization_id,
+      plan: organizations.plan,
+    },
+    membership: {
+      role: organization_memberships.role,
+    },
+    billingEntitlement: {
+      created_at: billingOrganization.created_at,
+      free_trial_end_at: billingOrganization.free_trial_end_at,
+      require_seats: billingOrganization.require_seats,
+      settings: billingEntitlementSettings,
+    },
+    latestSeatPurchaseStatus,
+  };
+}
+
+export async function readProfileOrganizationRows(
+  userId: User['id'],
+  options: GetProfileOrganizationsOptions,
+  fromDb: DrizzleConnection = db
+): Promise<ProfileOrganizationRow[]> {
+  return await fromDb
+    .select(profileOrganizationSelection(options))
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...profileOrganizationOrderBy());
+}
+
+export type ClientProfileAttachedPolicy = Pick<
+  typeof organization_named_policies.$inferSelect,
+  'kind' | 'schema_version' | 'document' | 'restrict_to_organization'
+> & { policy_id: string };
+
+export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
+  gatewayConfig: unknown;
+  attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
+};
+
+/**
+ * The opted-in client profile in one primary statement: PostgreSQL gives the
+ * statement a single MVCC snapshot, so enrollment and organization locks are
+ * resolved from the same point in time as the membership rows without a
+ * transaction or follow-up reads. Correlated subqueries keep exactly one row
+ * per direct live membership (no join fan-out), and the enterprise gate means
+ * non-enterprise rows never touch the gateway config or policy tables.
+ */
+export async function readClientProfileOrganizationRows(
+  userId: User['id'],
+  options: GetProfileOrganizationsOptions,
+  fromDb: DrizzleConnection = db
+): Promise<ClientProfileOrganizationRow[]> {
+  const gatewayConfig = sql<unknown>`CASE
+    WHEN ${organizations.plan} = 'enterprise'
+    THEN (SELECT ${ai_gateway_config.config} FROM ${ai_gateway_config} WHERE ${ai_gateway_config.id} = 1)
+    ELSE NULL
+  END`;
+  const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
+    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'kind', attached.kind,
+          'schema_version', attached.schema_version,
+          'document', attached.document,
+          'restrict_to_organization', attached.restrict_to_organization,
+          'policy_id', attached.policy_id
+        )
+        ORDER BY attached.policy_id
+      )
+      FROM (
+        SELECT DISTINCT ON (policies.organization_id, policies.kind, policies.id)
+          policies.kind AS kind,
+          policies.schema_version AS schema_version,
+          policies.document AS document,
+          policies.restrict_to_organization AS restrict_to_organization,
+          policies.id AS policy_id
+        FROM (
+          SELECT
+            ${organization_default_policy_links.organization_id} AS organization_id,
+            ${organization_default_policy_links.kind} AS kind,
+            ${organization_default_policy_links.policy_id} AS policy_id
+          FROM ${organization_default_policy_links}
+          WHERE ${organization_default_policy_links.organization_id} = ${organizations.id}
+            AND ${organization_default_policy_links.kind} = 'client_configuration'
+          UNION
+          SELECT
+            ${organization_group_policy_links.organization_id} AS organization_id,
+            ${organization_group_policy_links.kind} AS kind,
+            ${organization_group_policy_links.policy_id} AS policy_id
+          FROM ${organization_group_memberships}
+          INNER JOIN ${organization_group_policy_links}
+            ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
+            AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
+          WHERE ${organization_group_memberships.kilo_user_id} = ${userId}
+            AND ${organization_group_memberships.organization_id} = ${organizations.id}
+            AND ${organization_group_policy_links.kind} = 'client_configuration'
+        ) AS links
+        INNER JOIN ${organization_named_policies} AS policies
+          ON policies.organization_id = links.organization_id
+          AND policies.kind = links.kind
+          AND policies.id = links.policy_id
+        ORDER BY policies.organization_id, policies.kind, policies.id
+      ) AS attached
+    ), '[]'::jsonb)
+    ELSE '[]'::jsonb
+  END`;
+
   return await fromDb
     .select({
-      organization: {
-        id: organizations.id,
-        name: organizations.name,
-        parent_organization_id: organizations.parent_organization_id,
-        plan: organizations.plan,
-      },
-      membership: {
-        role: organization_memberships.role,
-      },
-      billingEntitlement: {
-        created_at: billingOrganization.created_at,
-        free_trial_end_at: billingOrganization.free_trial_end_at,
-        require_seats: billingOrganization.require_seats,
-        settings: billingEntitlementSettings,
-      },
-      latestSeatPurchaseStatus,
+      ...profileOrganizationSelection(options),
+      gatewayConfig,
+      attachedClientConfigurationPolicies,
     })
     .from(organizations)
     .innerJoin(

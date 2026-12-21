@@ -394,7 +394,7 @@ describe('OIDC authorization code flow', () => {
     });
     // NIST FIPS 202 SHAKE256 reference vectors (empty string and "abc") confirm our implementation.
     expect(Buffer.from(shake256(new Uint8Array(), 32)).toString('hex')).toBe(
-      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd'
+      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
     );
     expect(Buffer.from(shake256(new TextEncoder().encode('abc'), 32)).toString('hex')).toBe(
       '483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739'

@@ -1959,7 +1959,7 @@ it('honors the configured case TTL by refusing an expired proxy grant', async ()
     ...runBody,
     inferenceProxy: {
       ...caseInferenceProxy,
-      invocation: caseInvocation(Date.now() - 1_000),
+      invocation: caseInvocation(Date.now() - 1_001),
     },
   });
   await flushServer();

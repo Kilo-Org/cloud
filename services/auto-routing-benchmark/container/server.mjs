@@ -539,7 +539,7 @@ function proxyGrantExpired(proxy) {
   const invocation = decodeCaseInvocation(proxy.invocation);
   if (invocation === null) return true;
   if (CASE_CAPABILITY_WINDOW_MS === null) return true;
-  return Date.now() > invocation.startedAt + CASE_CAPABILITY_WINDOW_MS;
+  return Date.now() - invocation.startedAt >= CASE_CAPABILITY_WINDOW_MS;
 }
 
 // Started once per container process, before the first case, and reused by every case.

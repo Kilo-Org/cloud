@@ -45,8 +45,8 @@ export default function AdminSigningKeysPage() {
     if (typeof window === 'undefined') return;
     if (!reauthRequiredFromSearch(window.location.search)) return;
     setReauthRequired(true);
-    const url = new URL(window.location.href);
     try {
+      const url = new URL(window.location.href);
       window.history.replaceState(null, '', scrubbedReauthUrl(url.pathname, url.search, url.hash));
     } catch {
       // History is unavailable in this context; keep the re-auth prompt visible instead.

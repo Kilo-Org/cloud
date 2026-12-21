@@ -1,10 +1,4 @@
-/**
- * Shared moderation contracts for the web and mobile apps.
- *
- * Values must stay in sync with the moderation schema and router in
- * `apps/web` (see the moderation slice of the plan). Keep these as `as const`
- * arrays so both apps and Zod schemas can consume one source of truth.
- */
+/** Shared moderation contracts; keep values as `as const` for Zod and app use. */
 
 export const MODERATION_SURFACES = [
   'ai_output',
@@ -12,6 +6,14 @@ export const MODERATION_SURFACES = [
   'pr_discussion_user',
 ] as const;
 export type ModerationSurface = (typeof MODERATION_SURFACES)[number];
+
+export const MODERATION_CONTENT_TARGET_KINDS = ['message', 'comment'] as const;
+export const MODERATION_USER_TARGET_KIND = 'user' as const;
+export const MODERATION_TARGET_KINDS = [
+  ...MODERATION_CONTENT_TARGET_KINDS,
+  MODERATION_USER_TARGET_KIND,
+] as const;
+export type ModerationTargetKind = (typeof MODERATION_TARGET_KINDS)[number];
 
 export const MODERATION_REASONS = ['harmful', 'illegal', 'harassment', 'spam', 'other'] as const;
 export type ModerationReason = (typeof MODERATION_REASONS)[number];

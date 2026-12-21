@@ -16,8 +16,10 @@ import {
 } from '@kilocode/db/schema';
 import {
   CURRENT_UGC_TERMS_VERSION,
+  MODERATION_CONTENT_TARGET_KINDS,
   MODERATION_REASONS,
   MODERATION_SURFACES,
+  MODERATION_USER_TARGET_KIND,
   UGC_AGE_POSTURE,
 } from '@kilocode/app-shared/moderation';
 
@@ -46,7 +48,7 @@ const ReportContextSchema = z
 
 const ReportContentInput = z.object({
   surface: z.enum(MODERATION_SURFACES),
-  targetKind: z.enum(['message', 'comment']),
+  targetKind: z.enum(MODERATION_CONTENT_TARGET_KINDS),
   targetId: z.string().max(TARGET_ID_MAX_LENGTH),
   modelId: z.string().max(MODEL_ID_MAX_LENGTH).nullable().optional(),
   sessionId: z.string().max(SESSION_ID_MAX_LENGTH).nullable().optional(),
@@ -67,7 +69,7 @@ const HiddenUserInput = z.object({ githubLogin: z.string().min(1) });
 
 const AcceptTermsInput = z.object({
   version: z.string(),
-  agePosture: z.literal('13_plus'),
+  agePosture: z.literal(UGC_AGE_POSTURE),
 });
 
 /** Reads the caller's stored GitHub login without any GitHub HTTP call. */
@@ -262,7 +264,7 @@ export const moderationRouter = createTRPCRouter({
         .values({
           kilo_user_id: ctx.user.id,
           surface: 'pr_discussion_user',
-          target_kind: 'user',
+          target_kind: MODERATION_USER_TARGET_KIND,
           target_id: input.targetId,
           reason: input.reason,
           context_json: {},

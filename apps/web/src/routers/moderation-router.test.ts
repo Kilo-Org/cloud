@@ -247,6 +247,43 @@ describe('moderation-router', () => {
     expect(after.mutedLogins).toEqual([]);
   });
 
+  it('rejects an unknown age posture', async () => {
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.moderation.acceptTerms({
+        version: CURRENT_UGC_TERMS_VERSION,
+        // @ts-expect-error — only the shared UGC age posture is accepted.
+        agePosture: 'under_13',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('stores the shared user target kind and rejects it for content reports', async () => {
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.moderation.reportContent({
+        surface: 'ai_output',
+        // @ts-expect-error — user reports are filed through reportUser.
+        targetKind: 'user',
+        targetId: 'user-1',
+        reason: 'other',
+        context: { platform: 'mobile' },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const { receiptId } = await caller.moderation.reportUser({
+      targetId: 'user-1',
+      reason: 'other',
+    });
+    const [row] = await db
+      .select({ targetKind: content_moderation_reports.target_kind })
+      .from(content_moderation_reports)
+      .where(eq(content_moderation_reports.receipt_id, receiptId));
+    expect(row?.targetKind).toBe('user');
+  });
+
   it('rejects accepting a non-current terms version', async () => {
     const caller = await createCallerForUser(user.id);
 

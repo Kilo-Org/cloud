@@ -212,6 +212,11 @@ describe('ReportReceiptScreen', () => {
     expect(texts(root)).toEqual(expect.arrayContaining([RECEIPT_ID, 'Received', 'None submitted']));
   });
 
+  it('labels a user-target receipt', async () => {
+    state.receipt = receiptState({ targetKind: 'user', reason: 'other' });
+    expect(texts(await mount())).toEqual(expect.arrayContaining(['Person', 'Another reason']));
+  });
+
   it('copies the receipt id from its single copy control', async () => {
     const root = await mount();
 
@@ -242,9 +247,7 @@ describe('ReportReceiptScreen', () => {
   });
 
   it('offers no appeal while the report is still being received', async () => {
-    const root = await mount();
-
-    expect(appealButton(root)).toBeUndefined();
+    expect(appealButton(await mount())).toBeUndefined();
   });
 
   it('asks before appealing, then submits the appeal once', async () => {

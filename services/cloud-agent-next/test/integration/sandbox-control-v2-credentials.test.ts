@@ -1003,18 +1003,28 @@ describe('SandboxControlV2 credentials (B3)', () => {
       lifecycle: { version: 1, timestamp: Date.now() },
     });
 
-    const view = await stub.prepare(prepareInput(SESSION, source));
-    expect(view.state).toBe('preparing');
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, source)
+    );
+    try {
+      const row = await readRouteRow(stub, SESSION);
+      expect(row?.state).toBe('ready');
+      expect(row?.grant).not.toBeNull();
+      const parsedGrant = sessionCredentialGrantSchema.parse(JSON.parse(row?.grant ?? '{}'));
+      expect(parsedGrant.kilo.runtimeCredentialKind).toBe('bot-runtime');
+      expect(hasRuntimeCredentialProxy(parsedGrant)).toBe(true);
 
-    const row = await readRouteRow(stub, SESSION);
-    expect(row?.state).toBe('preparing');
-    expect(row?.grant).not.toBeNull();
-    const parsedGrant = sessionCredentialGrantSchema.parse(JSON.parse(row?.grant ?? '{}'));
-    expect(parsedGrant.kilo.runtimeCredentialKind).toBe('bot-runtime');
-    expect(hasRuntimeCredentialProxy(parsedGrant)).toBe(true);
-
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    expect(JSON.stringify(provider.launchEnvs)).not.toContain(botLeaseToken);
+      expect(prepareFrame).toMatchObject({
+        type: 'session.prepare',
+        sessionId: SESSION,
+        kilo: { token: parsedGrant.kilo.alias },
+      });
+      expect(JSON.stringify(prepareFrame)).not.toContain(botLeaseToken);
+    } finally {
+      wrapper.close();
+    }
   });
 
   it('denies a containment-off selection with a legacy user token', async () => {

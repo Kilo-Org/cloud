@@ -142,14 +142,22 @@ describe('contained runtime organization projection', () => {
     expect(credentialsPayload.kilo.token).toBe(grant.kilo.alias);
     expect(JSON.stringify(credentialsPayload)).not.toContain(botLeaseToken);
 
+    const siblingDiagnostic = createGrantDiagnostic();
     await expect(
-      prepareCredentialGrant({
-        ...input,
-        existing: grant,
-        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
-        source: { ...source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
-      })
+      prepareCredentialGrant(
+        {
+          ...input,
+          existing: grant,
+          sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+          source: { ...source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
+        },
+        siblingDiagnostic
+      )
     ).rejects.toThrow();
+    expect(siblingDiagnostic.snapshot()).toMatchObject({
+      grantPhase: 'compatibility',
+      grantFailureReason: 'existing_grant_mismatch',
+    });
   });
 
   it('refuses metadata that combines uts-inference with botRuntime', () => {

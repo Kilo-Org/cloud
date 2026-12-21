@@ -6,7 +6,7 @@ import {
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
-import { classifyFailure } from '../../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure } from '../../oauth/errors';
 import { readForm, type Params } from '../../oauth/params';
 import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
@@ -817,7 +817,7 @@ function deviceSignOutRetryPage(bindingValue: string): Response {
 <p><a href="${UTS_DEVICE_VERIFICATION_PATH}" class="back-link">Open device sign-in</a></p>`,
     503
   );
-  response.headers.set('Retry-After', '2');
+  response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -960,7 +960,7 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
     return jsonResponse(
       { error: retryable ? 'temporarily_unavailable' : 'server_error' },
       retryable ? 503 : 500,
-      retryable ? { 'Retry-After': '2' } : {}
+      retryable ? { 'Retry-After': String(RETRY_AFTER_SECONDS) } : {}
     );
   }
 }

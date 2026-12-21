@@ -4,7 +4,7 @@ import {
   UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
 import { stepUpChallenge } from '../gates/challenge';
-import { oauthError } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, oauthError } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebSession } from './store';
 
@@ -25,7 +25,9 @@ export function webClientUnavailable(): Response {
 }
 
 export function accountHeld(): Response {
-  return jsonResponse({ error: UTS_BROWSER_ACCOUNT_HELD_ERROR }, 503, { 'Retry-After': '2' });
+  return jsonResponse({ error: UTS_BROWSER_ACCOUNT_HELD_ERROR }, 503, {
+    'Retry-After': String(RETRY_AFTER_SECONDS),
+  });
 }
 
 /**

@@ -9,7 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
-import { classifyFailure } from '../../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { isRandomCredential, randomCredential, sha256 } from '../../token/credentials';
 import {
@@ -268,7 +268,7 @@ function linkReviewRetryPage(
 <p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
     503
   );
-  response.headers.set('Retry-After', '2');
+  response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -794,7 +794,7 @@ function restartRecovery(returnTo: string, status: 409 | 502 | 503 = 409) {
     status,
     plainReturnPath(returnTo)
   );
-  if (status === 503) response.headers.set('Retry-After', '2');
+  if (status === 503) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 

@@ -212,7 +212,11 @@ function parsedPolicy(row: StoredPolicyDocument): ParsedActivePolicy {
   return parsed;
 }
 
-function parsedOrganizationLock(row: StoredPolicy) {
+export type OrganizationLockPolicyInput = StoredPolicyDocument & {
+  restrict_to_organization: boolean;
+};
+
+export function parsedOrganizationLock(row: OrganizationLockPolicyInput) {
   if (!row.restrict_to_organization) return null;
   const parsed = parseStoredPolicy(row);
   if (!parsed || parsed.kind !== 'client_configuration') {
@@ -593,78 +597,40 @@ export async function assertNamedPolicyMembersCompatible(
   }
 }
 
-export async function getNamedPolicyClientContext(
-  tx: DrizzleTransaction,
-  kiloUserId: string,
-  memberships: readonly Pick<Organization, 'id' | 'plan'>[]
-) {
-  const features = memberships.some(({ plan }) => plan === 'enterprise')
-    ? await readOrganizationFeatures(tx)
-    : undefined;
-  const enrollment = memberships.map(({ id, plan }) => ({
+export type ClientProfileSnapshotRow = {
+  organization: Pick<Organization, 'id' | 'plan'>;
+  gatewayConfig: unknown;
+  attachedClientConfigurationPolicies: readonly OrganizationLockPolicyInput[];
+};
+
+/**
+ * Resolves enrollment and organization locks from rows already read in one
+ * primary snapshot statement. Every direct membership is resolved before the
+ * caller applies organization scope or picker exclusion, and attached locks
+ * are validated only for managed enterprise organizations so an unsupported
+ * document in an unmanaged organization cannot poison the response.
+ */
+export function resolveNamedPolicyClientContext(rows: readonly ClientProfileSnapshotRow[]) {
+  const enterpriseRow = rows.find(({ organization }) => organization.plan === 'enterprise');
+  const features =
+    enterpriseRow === undefined
+      ? undefined
+      : parseOrganizationFeatures(enterpriseRow.gatewayConfig);
+  const enrollment = rows.map(({ organization: { id, plan } }) => ({
     id,
     managed:
       plan === 'enterprise' &&
       features !== undefined &&
       isOrganizationFeatureEnabled(features, 'org_permission_policy', id),
   }));
-  const managedIds = enrollment.filter(({ managed }) => managed).map(({ id }) => id);
+  const managedIds = new Set(enrollment.filter(({ managed }) => managed).map(({ id }) => id));
   const lockedOrganizationIds = new Set<string>();
-  if (managedIds.length === 0) {
-    return { enrollment, lockedOrganizationIds };
-  }
-
-  const defaults = organization_default_policy_links;
-  const groups = organization_group_policy_links;
-  const members = organization_group_memberships;
-  const groupLinks = tx
-    .select({
-      organization_id: groups.organization_id,
-      kind: groups.kind,
-      policy_id: groups.policy_id,
-    })
-    .from(members)
-    .innerJoin(
-      groups,
-      and(
-        eq(groups.organization_id, members.organization_id),
-        eq(groups.group_id, members.group_id)
-      )
-    )
-    .where(
-      and(
-        eq(members.kilo_user_id, kiloUserId),
-        inArray(members.organization_id, managedIds),
-        eq(groups.kind, 'client_configuration')
-      )
-    );
-  const links = tx
-    .select({
-      organization_id: defaults.organization_id,
-      kind: defaults.kind,
-      policy_id: defaults.policy_id,
-    })
-    .from(defaults)
-    .where(
-      and(inArray(defaults.organization_id, managedIds), eq(defaults.kind, 'client_configuration'))
-    )
-    .union(groupLinks)
-    .as('member_policy_links');
-  const policies = organization_named_policies;
-  const rows = await tx
-    .select({ policy: policies })
-    .from(links)
-    .innerJoin(
-      policies,
-      and(
-        eq(policies.organization_id, links.organization_id),
-        eq(policies.kind, links.kind),
-        eq(policies.id, links.policy_id)
-      )
-    );
-  for (const { policy } of rows) {
-    if (parsedOrganizationLock(policy)) {
-      lockedOrganizationIds.add(policy.organization_id);
+  for (const row of rows) {
+    if (!managedIds.has(row.organization.id)) continue;
+    for (const policy of row.attachedClientConfigurationPolicies) {
+      if (parsedOrganizationLock(policy)) {
+        lockedOrganizationIds.add(row.organization.id);
+      }
     }
   }
   return { enrollment, lockedOrganizationIds };

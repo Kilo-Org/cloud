@@ -1985,9 +1985,7 @@ export function appsPage(
       : `<input type="hidden" name="expected_account" value="${escapeHtml(account.accountId)}">\n`;
   const items = apps
     .map((app, index) => {
-      const unverified = isDynamicThirdPartyClientId(app.clientId)
-        ? ' (unverified local app)'
-        : '';
+      const unverified = isDynamicThirdPartyClientId(app.clientId) ? ' (unverified local app)' : '';
       const org =
         app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
       const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');

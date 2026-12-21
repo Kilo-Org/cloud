@@ -36,10 +36,7 @@ import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/d
 import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
-import {
-  clientRegistrationBudget,
-  handleClientRegistration,
-} from '../../src/third-party/register';
+import { clientRegistrationBudget, handleClientRegistration } from '../../src/third-party/register';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,

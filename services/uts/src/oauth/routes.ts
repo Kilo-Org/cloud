@@ -103,10 +103,7 @@ import {
   type ThirdPartyClientsDeps,
   thirdPartyClients,
 } from '../third-party/clients';
-import {
-  clientRegistrationBudget,
-  handleClientRegistration,
-} from '../third-party/register';
+import { clientRegistrationBudget, handleClientRegistration } from '../third-party/register';
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';

@@ -22,6 +22,10 @@ export const policyIndex: PolicyIndex = {
   all: () => load().all(),
   forEnvironment: environment => load().forEnvironment(environment),
   byIssuer: issuer => load().byIssuer(issuer),
+  hasIssuer: issuer => load().hasIssuer(issuer),
+  byIssuerClaims: (issuer, claims) => load().byIssuerClaims(issuer, claims),
+  matchedGithubRepository: (repositoryOwnerId, repositoryId) =>
+    load().matchedGithubRepository(repositoryOwnerId, repositoryId),
   has: workload => load().has(workload),
   get: (environment, workload) => load().get(environment, workload),
   snapshot: environment => load().snapshot(environment),

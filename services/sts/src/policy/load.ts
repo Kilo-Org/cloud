@@ -1,5 +1,6 @@
 import {
   STS_ENVIRONMENTS,
+  VERCEL_ISSUER_PREFIX,
   type StsEnvironment,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
@@ -8,6 +9,9 @@ import { z } from 'zod';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  FLY_OIDC_ISSUER_PREFIX,
+  GCP_OIDC_ISSUER,
+  GITHUB_OIDC_ISSUER,
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
@@ -99,6 +103,24 @@ function dynamicKey(entry: DynamicGrant): string {
   return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}`;
 }
 
+/** The verified token claims that select a policy without parsing every sibling policy. */
+export type IssuerClaims = {
+  sub?: string | null;
+  org_id?: string | null;
+  app_id?: string | null;
+  owner_id?: string | null;
+  project_id?: string | null;
+  repository_owner_id?: string | null;
+  repository_id?: string | null;
+  environment?: string | null;
+  /**
+   * Undefined when the token has no `job_workflow_ref`, so a `directWorkflow` policy can fall
+   * back to `workflow_ref`; null when the claim is present but not a string.
+   */
+  job_workflow_ref?: string | null;
+  workflow_ref?: string | null;
+};
+
 /**
  * The loaded policies, each environment's view as STS applies it. `all` returns the files as
  * written, for identity matching only.
@@ -111,6 +133,15 @@ export type PolicyIndex = {
    * `issuer`. On the lazy shipped index only matching files are validated.
    */
   byIssuer(issuer: string): Policy[];
+  /** Whether any raw policy document names `issuer`; never parses a policy file. */
+  hasIssuer(issuer: string): boolean;
+  /**
+   * The parsed policies whose raw identity bindings match the verified token claims. Only the
+   * candidate file(s) are validated, never every policy sharing the issuer.
+   */
+  byIssuerClaims(issuer: string, claims: IssuerClaims): Policy[];
+  /** Whether any raw policy document binds this GitHub repository pair. Never parses a file. */
+  matchedGithubRepository(repositoryOwnerId: string, repositoryId: string): boolean;
   has(workload: string): boolean;
   get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
@@ -337,6 +368,53 @@ function rawBindingKeys(document: object): string[] | null {
   if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
   return bindingKeysFor(identity);
 }
+
+function issuerBindingKey(issuer: string, bindingKey: string): string {
+  return `${issuer}\u0000${bindingKey}`;
+}
+
+function githubRepositoryKey(repositoryOwnerId: string, repositoryId: string): string {
+  return `${repositoryOwnerId}\u0000${repositoryId}`;
+}
+
+/** The raw binding keys a verified token's claims select, matching `bindingKeysFor`. */
+function bindingKeysForClaims(issuer: string, claims: IssuerClaims): string[] {
+  const text = (key: keyof IssuerClaims): string | null => {
+    const value = claims[key];
+    return typeof value === 'string' ? value : null;
+  };
+  if (issuer === GITHUB_OIDC_ISSUER) {
+    const ownerId = text('repository_owner_id');
+    const repositoryId = text('repository_id');
+    const environment =
+      claims.environment === undefined || claims.environment === null ? '' : claims.environment;
+    const jobWorkflowRef =
+      claims.job_workflow_ref === undefined ? text('workflow_ref') : text('job_workflow_ref');
+    if (ownerId === null || repositoryId === null || jobWorkflowRef === null) return [];
+    return [`github-oidc|${ownerId}|${repositoryId}|${environment}|${jobWorkflowRef}`];
+  }
+  if (issuer === GCP_OIDC_ISSUER) {
+    const subject = text('sub');
+    return subject === null ? [] : [`gcp-oidc|${subject}`];
+  }
+  if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) {
+    const orgId = text('org_id');
+    const appId = text('app_id');
+    return orgId === null || appId === null ? [] : [`fly-oidc|${orgId}|${appId}`];
+  }
+  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
+    const teamId = text('owner_id');
+    const projectId = text('project_id');
+    return teamId === null || projectId === null ? [] : [`vercel-oidc|${teamId}|${projectId}`];
+  }
+  return [];
+}
+
+type RawPolicyIndex = {
+  filesByIssuer: Map<string, string[]>;
+  filesByIssuerBinding: Map<string, string[]>;
+  githubRepositories: Set<string>;
+};
 
 type RawCloudflareDeployGrant = {
   maxActive: number;
@@ -702,23 +780,55 @@ export function loadPolicyDocuments(
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
   const EMPTY_POLICIES: Policy[] = [];
-  // Lazily indexed once from raw documents so warm `byIssuer` lookups are O(1) without scanning
-  // all documents or caching attacker-controlled unknown `iss` claims.
-  let filesByIssuer: Map<string, string[]> | null = null;
-  const policiesByIssuer = new Map<string, Policy[]>();
-  const issuerFiles = (): Map<string, string[]> => {
-    if (filesByIssuer !== null) return filesByIssuer;
-    const index = new Map<string, string[]>();
+  // Lazily indexed once from raw documents so warm issuer lookups are O(1) without scanning all
+  // documents or caching attacker-controlled unknown issuers or token claims.
+  let rawIndex: RawPolicyIndex | null = null;
+  const rawPolicyIndex = (): RawPolicyIndex => {
+    if (rawIndex !== null) return rawIndex;
+    const filesByIssuer = new Map<string, string[]>();
+    const filesByIssuerBinding = new Map<string, string[]>();
+    const githubRepositories = new Set<string>();
     for (const [file, document] of Object.entries(documentsByFile)) {
+      if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+        policyForFile(file);
+        continue;
+      }
       const issuer = rawIssuerForPolicyDocument(document);
+      if (issuer !== null) {
+        const bucket = filesByIssuer.get(issuer);
+        if (bucket === undefined) filesByIssuer.set(issuer, [file]);
+        else bucket.push(file);
+      }
+      const identity: unknown = Reflect.get(document, 'identity');
+      if (
+        typeof identity === 'object' &&
+        identity !== null &&
+        !Array.isArray(identity) &&
+        Reflect.get(identity, 'kind') === 'github-oidc'
+      ) {
+        const ownerId = rawString(identity, 'repositoryOwnerId');
+        const repositoryId = rawString(identity, 'repositoryId');
+        if (ownerId !== null && repositoryId !== null) {
+          githubRepositories.add(githubRepositoryKey(ownerId, repositoryId));
+        }
+      }
+      const keys = rawBindingKeys(document);
+      if (keys === null) {
+        policyForFile(file);
+        continue;
+      }
       if (issuer === null) continue;
-      const bucket = index.get(issuer);
-      if (bucket === undefined) index.set(issuer, [file]);
-      else bucket.push(file);
+      for (const key of keys) {
+        const bindingKey = issuerBindingKey(issuer, key);
+        const bucket = filesByIssuerBinding.get(bindingKey);
+        if (bucket === undefined) filesByIssuerBinding.set(bindingKey, [file]);
+        else bucket.push(file);
+      }
     }
-    filesByIssuer = index;
-    return index;
+    rawIndex = { filesByIssuer, filesByIssuerBinding, githubRepositories };
+    return rawIndex;
   };
+  const policiesByIssuer = new Map<string, Policy[]>();
   const policyHashes = new Map<StsEnvironment, string>();
   const workloadHashes = new Map<string, string>();
   return {
@@ -727,7 +837,7 @@ export function loadPolicyDocuments(
     byIssuer: issuer => {
       const cached = policiesByIssuer.get(issuer);
       if (cached !== undefined) return cached;
-      const files = issuerFiles().get(issuer);
+      const files = rawPolicyIndex().filesByIssuer.get(issuer);
       if (files === undefined) return EMPTY_POLICIES;
       const matches = files
         .map(file => policyForFile(file))
@@ -735,6 +845,24 @@ export function loadPolicyDocuments(
       policiesByIssuer.set(issuer, matches);
       return matches;
     },
+    hasIssuer: issuer => rawPolicyIndex().filesByIssuer.has(issuer),
+    byIssuerClaims: (issuer, claims) => {
+      const index = rawPolicyIndex();
+      if (!index.filesByIssuer.has(issuer)) return EMPTY_POLICIES;
+      const files = new Set<string>();
+      for (const key of bindingKeysForClaims(issuer, claims)) {
+        const bucket = index.filesByIssuerBinding.get(issuerBindingKey(issuer, key));
+        if (bucket !== undefined) for (const file of bucket) files.add(file);
+      }
+      if (files.size === 0) return EMPTY_POLICIES;
+      return [...files]
+        .map(file => policyForFile(file))
+        .sort((left, right) => left.workload.localeCompare(right.workload));
+    },
+    matchedGithubRepository: (repositoryOwnerId, repositoryId) =>
+      repositoryOwnerId.length > 0 &&
+      repositoryId.length > 0 &&
+      rawPolicyIndex().githubRepositories.has(githubRepositoryKey(repositoryOwnerId, repositoryId)),
     has: workload => policyForWorkload(workload) !== null,
     get: (environment, workload) => effectiveFor(environment, workload),
     snapshot: environment => entriesOf(environment),

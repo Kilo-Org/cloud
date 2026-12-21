@@ -47,6 +47,7 @@ import type { BrowserSession } from '../signin/store';
 import { switchAccountFor } from '../signin/switch-account';
 import { sha256 } from '../token/credentials';
 import type {
+  AccountConsents,
   ConsentCursor,
   ConsentOrganization,
   ThirdPartyAccess,
@@ -201,7 +202,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       checkedScopes?: ReadonlySet<string>,
       submittedServiceAccountId?: string,
       submittedNewServiceAccountName?: string,
-      customWarning?: string
+      customWarning?: string,
+      findReusableConsent = false
     ): Promise<HandoffResult> => {
       try {
         const showPicker = selected === undefined;
@@ -212,7 +214,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         let sessionNeedsStepUp = false;
         let hasPasskey = true;
         let consentedOrgs: ReadonlySet<string | null> | undefined;
-        if (needsOrganizations || stale) {
+        if (needsOrganizations || stale || findReusableConsent) {
           try {
             const viewRead = await deps.thirdParty(store =>
               store.readConsentView({
@@ -226,8 +228,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 freshGateStepUp: stale && state !== 'gate',
                 passkey: stale,
                 exactConsentedOrganizations: showPicker && stale,
+                ...(findReusableConsent && { reusableConsent: { orgId: pending.orgHint } }),
               })
             );
+            if (findReusableConsent && viewRead.reusableConsentId) {
+              if (client.redirectKind !== 'https') return confirmApp();
+              return approved(session, pending, viewRead.reusableConsentId);
+            }
             if (showPicker) {
               picker = organizationPickerOf(
                 needsOrganizations ? viewRead.organizations : [],
@@ -429,18 +436,21 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return await view('ask', retrySubmitted);
       }
       if (reviewEach) return await view('ask');
-      let consentId: string | null;
-      try {
-        consentId = await existing();
-      } catch (error) {
-        return failed(error);
+      if (pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+        let consentId: string | null;
+        try {
+          consentId = await existing();
+        } catch (error) {
+          return failed(error);
+        }
+        if (consentId === null) return await view('ask');
+        // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
+        // can listen on a loopback port, so a request that returns to either completes only from
+        // the confirm page's same-origin POST, never a GET.
+        if (client.redirectKind !== 'https') return confirmApp();
+        return approved(session, pending, consentId);
       }
-      if (consentId === null) return await view('ask');
-      // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
-      // can listen on a loopback port, so a request that returns to either completes only from
-      // the confirm page's same-origin POST, never a GET.
-      if (client.redirectKind !== 'https') return confirmApp();
-      return approved(session, pending, consentId);
+      return await view('ask', undefined, undefined, undefined, undefined, undefined, true);
     }
 
     if (!isSameOriginPost(request)) {
@@ -836,6 +846,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
   let message: string | null = null;
   let status = 200;
   let expectedAccount: string | null = null;
+  let listing: AccountConsents | null;
   try {
     const sessionTokenHash = await sha256(cookie);
     if (request.method === 'POST') {
@@ -876,20 +887,31 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That access was already withdrawn.';
-      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. The app still has other access you allowed.'
-            : 'Access withdrawn. The app can no longer act for you.';
+        listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
       } else {
-        message =
-          withdrawn.remainingForClient > 0
-            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
-            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
-        status = 202;
+        const [published, listed] = await Promise.allSettled([
+          deps.publish(withdrawn.feedEntries),
+          deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor)),
+        ]);
+        if (published.status === 'rejected') throw published.reason;
+        if (listed.status === 'rejected') throw listed.reason;
+        listing = listed.value;
+        if (published.value === 'published') {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. The app still has other access you allowed.'
+              : 'Access withdrawn. The app can no longer act for you.';
+        } else {
+          message =
+            withdrawn.remainingForClient > 0
+              ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+              : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+          status = 202;
+        }
       }
+    } else {
+      listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
     }
-    const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
     const boundAccount = expectedQueryAccount ?? expectedAccount;
     if (listing === null) {
       return signIn(message ?? undefined, appsReturnPath(boundAccount));

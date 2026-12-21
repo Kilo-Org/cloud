@@ -64,7 +64,9 @@ const ResourceIdSchema = z.string().min(1).max(256);
  * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
  * and the decimal generation of the reservation. Every grant is issued under one.
  */
-export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/).refine(key =>
+  Number.isSafeInteger(Number(key.slice(key.lastIndexOf(':') + 1)))
+);
 
 /** Formats the canonical `<sessionId>:<generation>` sandbox session key. */
 export function formatSandboxSessionKey(sessionId: string, generation: number): string {

@@ -30,9 +30,20 @@ describe('sandbox session keys', () => {
       'session-1:-1',
       'session-1\n:0',
       'session-1:\n0',
+      'session-1:9007199254740992',
+      'session-1:999999999999999999999999',
     ]) {
       expect(SandboxSessionKeySchema.safeParse(key).success).toBe(false);
       expect(parseSandboxSessionKey(key)).toBeNull();
     }
+  });
+
+  it('accepts the largest safe generation without losing precision', () => {
+    const key = formatSandboxSessionKey('session-1', Number.MAX_SAFE_INTEGER);
+    expect(SandboxSessionKeySchema.parse(key)).toBe(key);
+    expect(parseSandboxSessionKey(key)).toEqual({
+      sessionId: 'session-1',
+      generation: Number.MAX_SAFE_INTEGER,
+    });
   });
 });

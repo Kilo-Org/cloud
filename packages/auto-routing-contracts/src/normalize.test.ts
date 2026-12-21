@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectRequiredInputModalities,
+  ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
   normalizeClassifierInput,
   redactProviderHints,
@@ -1056,5 +1057,11 @@ describe('estimateRoutingTokens', () => {
     expect(estimateRoutingTokens([])).toBe(0);
     expect(estimateRoutingTokens(['x'.repeat(400)])).toBe(0);
     expect(estimateRoutingTokens({ messages: [['x'.repeat(400)]] })).toBe(0);
+  });
+});
+
+describe('ENFORCED_INPUT_MODALITIES', () => {
+  it('is the canonical enforced modality vocabulary shared with the worker', () => {
+    expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
   });
 });

@@ -579,6 +579,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export type MediaPartModality = 'image' | 'file';
 
+// Modalities the routing worker actively enforces against
+// `model_stats.input_modalities`. Required modalities outside this set are
+// intentionally ignored: they pass the filter today even though we have no way
+// to confirm candidate support. The web pool-coverage warning reads this same
+// list so it claims fallback behavior only for modalities the worker enforces.
+export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<MediaPartModality> = ['image', 'file'];
+
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted
 // set of capability tokens the request demands. This is independent of

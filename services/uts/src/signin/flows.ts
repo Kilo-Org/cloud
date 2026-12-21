@@ -1862,6 +1862,19 @@ export async function finishFlow(
       return withCleared(
         unavailablePage(true, await pageBack(storedReturnTo), await deviceRecovery())
       );
+    case 'sso_required': {
+      await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
+      const address =
+        provider !== 'workos' && proved.emailProven ? mailAddress(proved.email) : null;
+      if (address !== null && methods.settings.sso.status === 'on') {
+        return withCleared(
+          ssoContinuationPage({ email: address, returnTo: ssoReturnPath(result.returnTo) })
+        );
+      }
+      return withCleared(
+        refusalPage(result.outcome, await pageBack(result.returnTo), await deviceRecovery())
+      );
+    }
     default:
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(

@@ -202,6 +202,55 @@ describe('withWebAuthorityWriter', () => {
     expect(pushCommittedWebAuthority).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
   });
+
+  it('awaits pushCommittedWebAuthority before resolving when awaitDelivery is true', async () => {
+    let delivered = false;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    jest.mocked(pushCommittedWebAuthority).mockImplementation(async () => {
+      await promise;
+      delivered = true;
+    });
+    const { database } = enqueueingTransactor();
+
+    const pending = withWebAuthorityWriter(
+      async tx => {
+        await enqueueUserAuthorities(tx, [event]);
+        return 'committed';
+      },
+      { database, awaitDelivery: true }
+    );
+
+    await Promise.resolve();
+    expect(delivered).toBe(false);
+    expect(waitUntil).not.toHaveBeenCalled();
+
+    resolve();
+    await expect(pending).resolves.toBe('committed');
+    expect(delivered).toBe(true);
+    expect(pushCommittedWebAuthority).toHaveBeenCalledWith(['op-1']);
+  });
+
+  it('logs a warning instead of throwing when awaitDelivery fails', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.mocked(pushCommittedWebAuthority).mockRejectedValue(new Error('UTS unavailable'));
+    const { database } = enqueueingTransactor();
+
+    await expect(
+      withWebAuthorityWriter(
+        async tx => {
+          await enqueueUserAuthorities(tx, [event]);
+          return 'committed';
+        },
+        { database, awaitDelivery: true }
+      )
+    ).resolves.toBe('committed');
+
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(
+      '[uts-web-authority] committed effects delivery failed',
+      expect.any(Error)
+    );
+  });
 });
 
 describe('readAuthoritySourceVersion', () => {

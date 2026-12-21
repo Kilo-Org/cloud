@@ -45,7 +45,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding.ts';
-import { CatalogRowSchema, type Catalog } from '../../../packages/uts-contracts/src/mcp-catalog.ts';
+import type { Catalog, CatalogRow } from '../../../packages/uts-contracts/src/mcp-catalog.ts';
 
 /** Cloudflare REST API root. */
 const API_ROOT = 'https://api.cloudflare.com/client/v4';
@@ -405,6 +405,50 @@ function envFromProcess(): EmbedEnv {
   };
 }
 
+/**
+ * Structural catalog row check, kept dependency-free: this script runs in the
+ * bare-checkout Vectorize index job, which installs no node_modules. The
+ * shared `CatalogRowSchema` in packages/uts-contracts encodes the same shape
+ * for workspaces that have `zod` installed.
+ */
+function isCatalogRow(value: unknown): value is CatalogRow {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row['path'] === 'string' &&
+    // Closed set: mutations index alongside queries, anything else is drift.
+    (row['kind'] === 'query' || row['kind'] === 'mutation') &&
+    typeof row['summary'] === 'string' &&
+    typeof row['searchBlob'] === 'string' &&
+    Array.isArray(row['tags']) &&
+    row['tags'].every(tag => typeof tag === 'string') &&
+    typeof row['inputSchema'] === 'object' &&
+    row['inputSchema'] !== null &&
+    !Array.isArray(row['inputSchema']) &&
+    // Guard markers are literal `true` only; absent means unguarded.
+    (row['admin'] === undefined || row['admin'] === true) &&
+    (row['debug'] === undefined || row['debug'] === true)
+  );
+}
+
+/**
+ * Keep only the fields `CatalogRowSchema` owns, matching what its `parse`
+ * returns (it strips unknown keys). Guard markers stay absent unless literal
+ * `true`, so the returned catalog has the same shape as the Zod-validated one.
+ */
+function normalizeCatalogRow(row: CatalogRow): CatalogRow {
+  return {
+    path: row.path,
+    kind: row.kind,
+    summary: row.summary,
+    inputSchema: row.inputSchema,
+    tags: row.tags,
+    searchBlob: row.searchBlob,
+    ...(row.admin === true ? { admin: true } : {}),
+    ...(row.debug === true ? { debug: true } : {}),
+  };
+}
+
 /** Validate the committed artifact before it reaches Vectorize; fail loudly on drift. */
 export function parseCatalog(value: unknown): Catalog {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -412,11 +456,10 @@ export function parseCatalog(value: unknown): Catalog {
   }
   const catalog: Catalog = {};
   for (const [key, row] of Object.entries(value as Record<string, unknown>)) {
-    const parsed = CatalogRowSchema.safeParse(row);
-    if (!parsed.success || parsed.data.path !== key) {
+    if (!isCatalogRow(row) || row.path !== key) {
       throw new Error(`catalog.json entry "${key}" is not a valid catalog row.`);
     }
-    catalog[key] = parsed.data;
+    catalog[key] = normalizeCatalogRow(row);
   }
   return catalog;
 }

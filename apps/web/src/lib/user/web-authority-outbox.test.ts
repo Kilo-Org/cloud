@@ -331,18 +331,18 @@ describe('Web lifecycle authority outbox', () => {
     const dialect = new PgDialect();
     const statements: string[] = [];
     const originalTransaction = db.transaction.bind(db);
-    const transaction = jest.spyOn(db, 'transaction').mockImplementation((async (
-      callback: (tx: unknown) => Promise<unknown>
-    ) => {
+    const transaction = jest.spyOn(db, 'transaction').mockImplementation(async run => {
       return originalTransaction(async tx => {
         const originalExecute = tx.execute.bind(tx);
-        tx.execute = ((statement: Parameters<typeof tx.execute>[0]) => {
-          statements.push(dialect.sqlToQuery(statement).sql);
+        jest.spyOn(tx, 'execute').mockImplementation(statement => {
+          statements.push(
+            typeof statement === 'string' ? statement : dialect.sqlToQuery(statement.getSQL()).sql
+          );
           return originalExecute(statement);
-        }) as typeof tx.execute;
-        return callback(tx);
+        });
+        return run(tx);
       });
-    }) as unknown as typeof db.transaction);
+    });
     try {
       await expect(
         drainWebAuthority({ send: async () => ({ state: 'done' }) })
@@ -357,7 +357,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('claims urgent due revocations ahead of a larger non-urgent backlog', async () => {
-    const fillerSubjects = Array.from({ length: 256 }, () => randomUUID());
+    const fillerSubjects: string[] = Array.from({ length: 256 }, () => randomUUID());
     const urgentSubject = randomUUID();
     fixtureIds.push(...fillerSubjects, urgentSubject);
     const fillerStart = Date.now() - 24 * 60 * 60 * 1000;

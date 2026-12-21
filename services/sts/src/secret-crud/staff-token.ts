@@ -198,21 +198,42 @@ const STS_WORKLOAD = 'sts';
 /** A cached feed token is renewed this long before its `exp`. */
 const FEED_TOKEN_RENEW_BEFORE_SECONDS = 30;
 
+type FeedToken = { token: string; expiresAt: number };
+type PendingFeedMint = { promise: Promise<FeedToken>; waiters: number };
+
 /**
  * STS's own `FeedReader` token, minted in-process under its `sts` policy (no network hop back
  * into itself) and held until 30 seconds before `exp`; concurrent renewals share one mint. A
  * refused or unavailable mint throws, so the feed read fails closed as unavailable.
+ *
+ * `verifyUtsStaffToken` enters a fresh request scope, so two requests never join each other's
+ * in-flight mint; a direct caller without a request scope coalesces by its `AbortSignal`.
  */
 const activeFeedWaitUntil = new AsyncLocalStorage<WaitUntil>();
+const activeFeedScope = new AsyncLocalStorage<object>();
+
+/**
+ * Waits for `promise`, but settles with `signal.reason` as soon as the signal aborts and removes
+ * the abort listener on every outcome.
+ */
+function awaitFeedMint(promise: Promise<FeedToken>, signal: AbortSignal): Promise<FeedToken> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return Promise.race([promise, aborted.promise]).finally(() => {
+    signal.removeEventListener('abort', onAbort);
+  });
+}
 
 export function stsFeedAuth(
   env: Env,
   config: StsConfig,
   authority: MintAuthority = defaultMintAuthority
 ): (signal: AbortSignal) => Promise<string> {
-  let cached: { token: string; expiresAt: number } | null = null;
-  let pending: Promise<string> | null = null;
-  const mint = async (): Promise<string> => {
+  let cached: FeedToken | null = null;
+  const pendingByScope = new WeakMap<object, PendingFeedMint>();
+  const mint = async (): Promise<FeedToken> => {
     const waitUntil =
       activeFeedWaitUntil.getStore() ?? (promise => void promise.catch(() => undefined));
     const result = await serveWorkerMint(
@@ -228,8 +249,21 @@ export function stsFeedAuth(
       const detail = issued?.status === 'denied' ? issued.reason : result.status;
       throw new Error(`sts: feed token mint failed (${detail})`);
     }
-    cached = { token: issued.token, expiresAt: issued.expiresAt };
-    return issued.token;
+    const next = { token: issued.token, expiresAt: issued.expiresAt };
+    if (cached === null || next.expiresAt > cached.expiresAt) cached = next;
+    return next;
+  };
+  const beginMint = (scope: object): PendingFeedMint => {
+    const promise = mint();
+    const entry: PendingFeedMint = { promise, waiters: 0 };
+    const forget = () => {
+      if (pendingByScope.get(scope) === entry) pendingByScope.delete(scope);
+    };
+    // Consume a settled promise's rejection even after every waiter has left, and drop the
+    // entry once it settles so nobody can join a completed mint.
+    void promise.then(forget, forget);
+    pendingByScope.set(scope, entry);
+    return entry;
   };
   return async signal => {
     signal.throwIfAborted();
@@ -237,10 +271,17 @@ export function stsFeedAuth(
     if (cached !== null && cached.expiresAt - FEED_TOKEN_RENEW_BEFORE_SECONDS > now) {
       return cached.token;
     }
-    pending ??= mint().finally(() => {
-      pending = null;
-    });
-    return await pending;
+    const scope: object = activeFeedScope.getStore() ?? signal;
+    const entry = pendingByScope.get(scope) ?? beginMint(scope);
+    entry.waiters += 1;
+    try {
+      return (await awaitFeedMint(entry.promise, signal)).token;
+    } finally {
+      entry.waiters -= 1;
+      if (entry.waiters === 0 && pendingByScope.get(scope) === entry) {
+        pendingByScope.delete(scope);
+      }
+    }
   };
 }
 
@@ -290,9 +331,11 @@ export async function verifyUtsStaffToken(
     });
     byKey.set(key, verifier);
   }
-  return waitUntil
-    ? activeFeedWaitUntil.run(waitUntil, () => verifyWith(verifier, token, presented, waitUntil))
-    : verifyWith(verifier, token, presented, waitUntil);
+  return activeFeedScope.run({}, () =>
+    waitUntil
+      ? activeFeedWaitUntil.run(waitUntil, () => verifyWith(verifier, token, presented, waitUntil))
+      : verifyWith(verifier, token, presented, waitUntil)
+  );
 }
 
 /**

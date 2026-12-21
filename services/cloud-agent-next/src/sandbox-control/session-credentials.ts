@@ -299,7 +299,7 @@ const sessionCredentialGrantShape = z
       .object({
         alias: tokenSchema.optional(),
         token: realTokenSchema.optional(),
-        runtimeCredentialKind: z.literal('uts-inference').optional(),
+        runtimeCredentialKind: z.enum(['uts-inference', 'bot-runtime']).optional(),
         tokenSelectedAt: timestampSchema.optional(),
         targets: targetsSchema,
         runtimeProxy: runtimeProxySchema.optional(),
@@ -321,7 +321,7 @@ function refinePersistedSessionCredentialGrant(
   const reject = () => context.addIssue({ code: 'custom', message: 'Invalid credential grant' });
   if (
     (grant.kilo.token === undefined) !== (grant.kilo.runtimeCredentialKind === 'uts-inference') ||
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' &&
+    (grant.kilo.runtimeCredentialKind !== undefined &&
       (grant.members.length !== 1 || Object.keys(grant.kilo.capabilities).length !== 0)) ||
     grant.expiresAt <= grant.preparedAt ||
     grant.expiresAt - grant.preparedAt > WORKTREE_LEASE_MS ||
@@ -586,7 +586,7 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
   return (
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' ||
+    (grant.kilo.runtimeCredentialKind !== undefined ||
       kiloTokenHasRuntimeAuthorization(grant.kilo.token))
   );
 }
@@ -1433,9 +1433,9 @@ function repositoryTokenOf(
 }
 
 /**
- * B3 credentials: `hasModernRuntimeAuthorization` reads only the native Kilo
- * token, so the V2 Sandbox DO derives the same flag from the credential source
- * without needing session metadata.
+ * Checks whether a native Kilo token carries a legacy `runtimeAuthorization`
+ * claim. UTS inference delegations and bot runtime leases carry no such claim
+ * and instead identify themselves via `runtimeCredentialKind`.
  */
 export function kiloTokenHasRuntimeAuthorization(token: string | undefined): boolean {
   if (token === undefined) return false;
@@ -1544,6 +1544,7 @@ export async function prepareCredentialGrant(
     kiloSessionId: source.kiloSessionId,
   });
   const utsInference = source.runtimeCredentialKind === 'uts-inference';
+  const singleMemberRuntimeCredential = source.runtimeCredentialKind !== undefined;
   const token = realTokenSchema.optional().safeParse(source.kiloToken);
   if (!member.success || !token.success || (token.data === undefined) !== utsInference) {
     diagnostic?.record({
@@ -1552,7 +1553,8 @@ export async function prepareCredentialGrant(
     });
     invalidCredentials();
   }
-  const modernRuntimeAuthorization = utsInference || kiloTokenHasRuntimeAuthorization(token.data);
+  const modernRuntimeAuthorization =
+    singleMemberRuntimeCredential || kiloTokenHasRuntimeAuthorization(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });
@@ -1647,7 +1649,7 @@ export async function prepareCredentialGrant(
       existing.outboundContainerId !== input.outboundContainerId ||
       existing.preparedAt > now ||
       existing.kilo.runtimeCredentialKind !== source.runtimeCredentialKind ||
-      (utsInference && existing.members[0]?.sessionId !== input.sessionId) ||
+      (singleMemberRuntimeCredential && existing.members[0]?.sessionId !== input.sessionId) ||
       JSON.stringify(existing.kilo.targets) !== JSON.stringify(targets.targets) ||
       JSON.stringify(existing.repository) !== JSON.stringify(repository) ||
       JSON.stringify((existing.additionalRepositories ?? []).map(entry => entry.repository)) !==
@@ -1701,7 +1703,12 @@ export async function prepareCredentialGrant(
       alias: existing?.kilo.alias ?? createControlPlaneCredential(sandboxId, 'kilo'),
       ...(utsInference
         ? { runtimeCredentialKind: 'uts-inference' as const }
-        : { token: kiloToken }),
+        : {
+            token: kiloToken,
+            ...(source.runtimeCredentialKind === 'bot-runtime'
+              ? { runtimeCredentialKind: 'bot-runtime' as const }
+              : {}),
+          }),
       targets: targets.targets,
       runtimeProxy: {
         targets: modernRuntimeProxy,
@@ -1886,10 +1893,11 @@ function credentialRepositoryFromMetadata(
 export function credentialSourceFromMetadata(
   metadata: SessionMetadata
 ): ControlPlaneCredentialSource {
-  const { kilocodeToken: kiloToken, runtimeCredentialKind } = metadata.auth;
+  const { kilocodeToken: kiloToken, runtimeCredentialKind, botRuntime } = metadata.auth;
   const kiloSessionId = metadata.auth.kiloSessionId;
   const userId = metadata.identity.userId;
   if (
+    (runtimeCredentialKind === 'uts-inference' && botRuntime === true) ||
     (kiloToken === undefined) !== (runtimeCredentialKind === 'uts-inference') ||
     typeof kiloSessionId !== 'string' ||
     typeof userId !== 'string'
@@ -1907,7 +1915,12 @@ export function credentialSourceFromMetadata(
       ? {}
       : { workspaceId: metadata.workspace.worktreeId }),
     kiloSessionId,
-    ...(runtimeCredentialKind === 'uts-inference' ? { runtimeCredentialKind } : { kiloToken }),
+    ...(runtimeCredentialKind === 'uts-inference'
+      ? { runtimeCredentialKind }
+      : {
+          kiloToken,
+          ...(botRuntime === true ? { runtimeCredentialKind: 'bot-runtime' as const } : {}),
+        }),
     ...(metadata.identity.orgId === undefined ? {} : { orgId: metadata.identity.orgId }),
     ...(metadata.identity.createdOnPlatform === undefined
       ? {}

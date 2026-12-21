@@ -3453,7 +3453,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
       };
     }
-    if (this.hasFactoryGrant() || this.metadata?.auth.runtimeCredentialKind === 'uts-inference')
+    if (
+      this.hasFactoryGrant() ||
+      this.metadata?.auth.runtimeCredentialKind === 'uts-inference' ||
+      this.metadata?.auth.botRuntime === true
+    )
       return null;
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served: tokens are issued per

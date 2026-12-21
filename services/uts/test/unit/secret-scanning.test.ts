@@ -7,7 +7,10 @@ import {
   GITHUB_SECRET_SCANNING_KEYS_URL,
   KEYS_FETCH_TIMEOUT_MS,
   KEYS_TTL_MS,
+  MAX_KEY_IDENTIFIER_LENGTH,
+  MAX_SIGNATURE_LENGTH,
   UNKNOWN_REFRESH_INTERVAL_MS,
+  type KeyLookup,
   derToP1363,
   githubKeyCache,
   githubPublicKey,
@@ -290,6 +293,19 @@ describe('the GitHub partner key set', () => {
     expect(await verifyGithubSignature(keyPair.publicKey, 'not base64!', bytes)).toBe(false);
     expect(derToP1363(new Uint8Array([0x30, 0x02, 0x02, 0x00]))).toBeNull();
   });
+
+  it('accepts a 256-character key identifier from GitHub keys and rejects 257', async () => {
+    const maxId = 'k'.repeat(256);
+    const fetcher = vi.fn(async () => keysResponse([{ key_identifier: maxId, key: pem }]));
+    expect((await githubPublicKey(maxId, githubKeyCache(), fetcher, 0)).status).toBe('key');
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const overId = 'k'.repeat(257);
+    const overFetcher = vi.fn(async () => keysResponse([{ key_identifier: overId, key: pem }]));
+    expect(await githubPublicKey(overId, githubKeyCache(), overFetcher, 0)).toEqual({
+      status: 'unavailable',
+    });
+  });
 });
 
 type Harness = {
@@ -558,6 +574,36 @@ describe('POST /webhooks/github/secret-scanning', () => {
     });
     expect((await handleGithubSecretScanning(tampered, deps)).status).toBe(401);
     expect(revoked).toEqual([]);
+  });
+
+  it('pre-validates the GitHub headers at the shared key-identifier and signature bounds', async () => {
+    expect(MAX_KEY_IDENTIFIER_LENGTH).toBe(256);
+    expect(MAX_SIGNATURE_LENGTH).toBe(256);
+    const body = JSON.stringify([alert(createPatString())]);
+    const maxId = 'k'.repeat(MAX_KEY_IDENTIFIER_LENGTH);
+    const oversizedSignature = 'A'.repeat(MAX_SIGNATURE_LENGTH + 1);
+    expect(
+      await verifyGithubSignature(keyPair.publicKey, oversizedSignature, new Uint8Array())
+    ).toBe(false);
+    const { deps } = harness();
+    const publicKey = vi.fn(async (identifier: string): Promise<KeyLookup> => {
+      if (identifier !== maxId) return { status: 'unknown' };
+      return { status: 'key', key: keyPair.publicKey };
+    });
+    deps.publicKey = publicKey;
+    expect(
+      (await handleGithubSecretScanning(await signedRequest(body, { keyId: maxId }), deps)).status
+    ).toBe(200);
+    expect(publicKey).toHaveBeenCalledWith(maxId);
+
+    publicKey.mockClear();
+    for (const request of [
+      await signedRequest(body, { keyId: 'k'.repeat(MAX_KEY_IDENTIFIER_LENGTH + 1) }),
+      await signedRequest(body, { signature: oversizedSignature }),
+    ]) {
+      expect((await handleGithubSecretScanning(request, deps)).status).toBe(401);
+    }
+    expect(publicKey).not.toHaveBeenCalled();
   });
 
   it('refuses missing signature headers and unknown key identifiers with 401', async () => {

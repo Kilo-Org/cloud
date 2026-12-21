@@ -10,6 +10,11 @@ import { z } from 'zod';
 export const GITHUB_SECRET_SCANNING_KEYS_URL =
   'https://api.github.com/meta/public_keys/secret_scanning';
 
+/** GitHub's `Github-Public-Key-Identifier` bound; shared with route header pre-validation. */
+export const MAX_KEY_IDENTIFIER_LENGTH = 256;
+/** GitHub's `Github-Public-Key-Signature` bound; shared with route header pre-validation. */
+export const MAX_SIGNATURE_LENGTH = 256;
+
 export const KEYS_FETCH_TIMEOUT_MS = 5_000;
 const MAX_KEYS_BYTES = 64 * 1024;
 /** A fetched key set serves this long before the next alert refreshes it. */
@@ -26,7 +31,7 @@ const KeysSchema = z.object({
   public_keys: z
     .array(
       z.object({
-        key_identifier: z.string().min(1).max(256),
+        key_identifier: z.string().min(1).max(MAX_KEY_IDENTIFIER_LENGTH),
         key: z.string().min(1).max(4096),
       })
     )
@@ -222,7 +227,7 @@ export async function verifyGithubSignature(
   signature: string,
   body: Uint8Array
 ): Promise<boolean> {
-  if (signature.length > 256 || !BASE64.test(signature)) return false;
+  if (signature.length > MAX_SIGNATURE_LENGTH || !BASE64.test(signature)) return false;
   let der: Uint8Array;
   try {
     der = Uint8Array.from(atob(signature), char => char.charCodeAt(0));

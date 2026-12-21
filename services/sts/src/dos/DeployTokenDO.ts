@@ -2343,22 +2343,31 @@ export class DeployTokenDO extends DurableObject<Env> {
     const live = snapshot.success
       ? windows.filter(window => window.to >= snapshot.data.listedAt)
       : windows;
-    // Each service maps to every service any live window intends alongside it, so both
-    // `intended(service)` and the paired check are O(1) lookups.
-    const coIntended = new Map<string, Set<string>>();
-    for (const window of live) {
-      for (const service of window.intended) {
-        let services = coIntended.get(service);
-        if (services === undefined) {
-          services = new Set();
-          coIntended.set(service, services);
+    // Index live windows by the services they intend only when a domain actually needs
+    // checking: an unchanged list allocates nothing, and paired checks inspect one service's
+    // windows instead of every pair of services per window.
+    let windowsByIntended: Map<string, LiveWindow[]> | undefined;
+    const windowsIntending = (service: string): LiveWindow[] => {
+      let index = windowsByIntended;
+      if (index === undefined) {
+        index = new Map();
+        for (const window of live) {
+          for (const service of window.intended) {
+            let list = index.get(service);
+            if (list === undefined) {
+              list = [];
+              index.set(service, list);
+            }
+            list.push(window);
+          }
         }
-        for (const other of window.intended) services.add(other);
+        windowsByIntended = index;
       }
-    }
-    const intended = (service: string) => coIntended.has(service);
+      return index.get(service) ?? [];
+    };
+    const intended = (service: string) => windowsIntending(service).length > 0;
     const intendedPair = (service: string, previousService: string) =>
-      coIntended.get(service)?.has(previousService) ?? false;
+      windowsIntending(service).some(window => window.intended.has(previousService));
     const unexpected: {
       hostname: string;
       service: string | null;

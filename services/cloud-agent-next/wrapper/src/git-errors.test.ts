@@ -416,6 +416,7 @@ describe('gitOperationError provenance', () => {
     ['fatal: could not find remote ref feature', 128],
     ['fatal: cannot find remote ref feature', 128],
     ["fatal: can't find remote ref feature", 128],
+    ['fatal: can’t find remote ref feature', 128],
     ['fatal: unable to find remote ref feature', 128],
     ['fatal: no such remote ref refs/heads/feature', 128],
     ['fatal: remote ref refs/heads/feature not found', 128],

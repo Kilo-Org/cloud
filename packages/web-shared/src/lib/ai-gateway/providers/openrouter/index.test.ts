@@ -1244,7 +1244,6 @@ describe('OpenRouter transcription model fetcher', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: mockOpenRouterModels,

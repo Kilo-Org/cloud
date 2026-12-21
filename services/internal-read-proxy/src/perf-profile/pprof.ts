@@ -319,12 +319,17 @@ async function inflateIfGzip(bytes: Uint8Array): Promise<Uint8Array | null> {
   }
 }
 
+export type PprofDecodeOutcome =
+  | { kind: 'ok'; profile: InternalReadProxyPprofProfile }
+  | { kind: 'empty' }
+  | { kind: 'malformed' };
+
 function decodeProfile(
   bytes: Uint8Array,
   kind: 'cpu' | 'heap',
   service: string,
   redact: (value: string) => string
-): InternalReadProxyPprofProfile | null {
+): PprofDecodeOutcome {
   try {
     const strings: string[] = [];
     const sampleTypes: ValueType[] = [];
@@ -339,23 +344,23 @@ function decodeProfile(
         sampleTypes.push(parseValueType(field.bytes));
       } else if (field.field === 2) {
         requireWire(field, 2);
-        if (samples.length >= MAX_SAMPLES) return null;
+        if (samples.length >= MAX_SAMPLES) return { kind: 'malformed' };
         samples.push(parseSample(field.bytes));
       } else if (field.field === 4) {
         requireWire(field, 2);
         const location = parseLocation(field.bytes);
         const key = location.id.toString();
-        if (!locations.has(key) && locations.size >= MAX_LOCATIONS) return null;
+        if (!locations.has(key) && locations.size >= MAX_LOCATIONS) return { kind: 'malformed' };
         locations.set(key, location);
       } else if (field.field === 5) {
         requireWire(field, 2);
         const fn = parseFunction(field.bytes);
         const key = fn.id.toString();
-        if (!functions.has(key) && functions.size >= MAX_FUNCTIONS) return null;
+        if (!functions.has(key) && functions.size >= MAX_FUNCTIONS) return { kind: 'malformed' };
         functions.set(key, fn.value);
       } else if (field.field === 6) {
         requireWire(field, 2);
-        if (strings.length >= MAX_STRINGS) return null;
+        if (strings.length >= MAX_STRINGS) return { kind: 'malformed' };
         strings.push(DECODER.decode(field.bytes));
       } else if (field.field === 9) {
         requireWire(field, 0);
@@ -435,7 +440,7 @@ function decodeProfile(
         const key = `${projected.symbol}\0${projected.file ?? ''}\0${String(projected.line ?? '')}`;
         let frame = frames.get(key);
         if (frame === undefined) {
-          if (frames.size >= MAX_ACCUMULATED_FRAMES) return null;
+          if (frames.size >= MAX_ACCUMULATED_FRAMES) return { kind: 'malformed' };
           frame = { cumulativeValue: 0, selfValue: 0, symbol: projected.symbol };
           if (projected.file !== undefined) frame.file = projected.file;
           if (projected.line !== undefined) frame.line = projected.line;
@@ -450,7 +455,7 @@ function decodeProfile(
       }
     }
 
-    if (totalValue <= 0 || frames.size === 0) return null;
+    if (totalValue <= 0 || frames.size === 0) return { kind: 'empty' };
     const ordered: InternalReadProxyPprofFrame[] = [...frames.values()]
       .toSorted(
         (left, right) =>
@@ -485,28 +490,32 @@ function decodeProfile(
       }
     }
     return {
-      ...(capturedAt === undefined ? {} : { capturedAt }),
-      frames: ordered,
-      kind,
-      service: serviceName,
-      totalValue,
+      kind: 'ok',
+      profile: {
+        ...(capturedAt === undefined ? {} : { capturedAt }),
+        frames: ordered,
+        kind,
+        service: serviceName,
+        totalValue,
+      },
     };
   } catch {
-    return null;
+    return { kind: 'malformed' };
   }
 }
 
 /**
  * Decodes a Cloudflare pprof response (gzip-compressed or raw protobuf) into a bounded profile
- * projection. Returns `null` on malformed, unsupported, or oversized input.
+ * projection, distinguishing valid empty captures (0 samples during a quiet window) from
+ * malformed or oversized input.
  */
 export async function decodePprofProfile(
   input: Uint8Array,
   kind: 'cpu' | 'heap',
   service: string,
   redact: (value: string) => string
-): Promise<InternalReadProxyPprofProfile | null> {
+): Promise<PprofDecodeOutcome> {
   const inflated = await inflateIfGzip(input);
-  if (inflated === null) return null;
+  if (inflated === null) return { kind: 'malformed' };
   return decodeProfile(inflated, kind, service, redact);
 }

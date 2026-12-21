@@ -108,17 +108,33 @@ function projectSpan(
   if (safeTraceId.length === 0 || safeSpanId.length === 0) return 'incomplete';
 
   const rawName =
-    readScalar(row, ['description', 'span.name', 'spanName', 'op', 'transaction']) ?? 'unknown';
+    readScalar(row, [
+      'span.description',
+      'description',
+      'span.name',
+      'spanName',
+      'span.op',
+      'op',
+      'transaction',
+    ]) ?? 'unknown';
   const rawService =
-    readScalar(row, ['project.name', 'project.slug', 'project', 'service']) ?? 'unknown';
+    readScalar(row, ['project', 'project.name', 'project.slug', 'service']) ?? 'unknown';
   const name = normalizeText(rawName, redact, PERF_PROFILE_MAX_SYMBOL_CHARS) || 'unknown';
   const service = normalizeText(rawService, redact, PERF_PROFILE_MAX_SERVICE_CHARS) || 'unknown';
 
-  const rawParent = readScalar(row, ['parent_span_id', 'parentSpanId', 'parent_span.id']);
+  const rawParent = readScalar(row, [
+    'parent_span_id',
+    'parentSpanId',
+    'parent_span.id',
+    'parent_span',
+    'transaction.span_id',
+  ]);
   let parentSpanId: string | undefined;
   if (rawParent !== undefined) {
-    parentSpanId = normalizeText(rawParent, redact, PERF_PROFILE_MAX_SPAN_ID_CHARS);
-    if (parentSpanId.length === 0) parentSpanId = undefined;
+    const normalizedParent = normalizeText(rawParent, redact, PERF_PROFILE_MAX_SPAN_ID_CHARS);
+    if (normalizedParent.length > 0 && normalizedParent !== safeSpanId) {
+      parentSpanId = normalizedParent;
+    }
   }
 
   const rawFile = readScalar(row, ['code.filepath', 'file', 'filename', 'abs_path']);

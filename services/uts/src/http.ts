@@ -113,7 +113,7 @@ import {
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
-import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { SANDBOX_V1_PAT_TARGET, handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -833,7 +833,7 @@ async function handleMintRequest(
             hash,
             store,
             cap,
-            target.audience === 'cloud-agent-next'
+            target.audience === SANDBOX_V1_PAT_TARGET.audience
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,

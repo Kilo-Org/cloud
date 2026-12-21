@@ -8,6 +8,7 @@ import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  accountActiveSql,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
@@ -357,7 +358,7 @@ export async function exchangeWebCode(
           AND ${stepUps.completedAt} <= ${code.createdAt})`;
   const [account] = await tx
     .select({
-      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountActive: accountActiveSql(accounts.status),
       accountHeld: accountHeldSql,
       stepAt: stepAtSql,
     })

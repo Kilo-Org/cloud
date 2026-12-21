@@ -1,10 +1,15 @@
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
+import { browserSessionLiveSql, subjectNotRevokedSql } from '../../src/bff/session-queries';
 import { IdentityStoreError } from '../../src/db/client';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { exchangeCode } from '../../src/grants/codes';
+import { firstPartyGrantLiveSql } from '../../src/grants/liveness';
 import { grantAuthority } from '../../src/grants/refresh-queries';
 import { identityStoreGrants, type ExchangeCodeInput } from '../../src/grants/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+import { accountActiveSql, preparedHoldAccountMaskSql } from '../../src/subjects/selected-sso';
 import { unavailableAuthorityPorts } from '../db/sso-stub';
 import { fakeDatabase as database, type Query } from '../fake-database-support';
 
@@ -24,6 +29,52 @@ const fakeStore = (db: UtsDb, transaction = (work: (tx: UtsDb) => Promise<unknow
 const memberAuthority = (authorityVersion?: number): OrgAuthorityAnswer => ({
   kind: 'not_member',
   ...(authorityVersion === undefined ? {} : { authorityVersion }),
+});
+
+const dialect = new PgDialect();
+
+function predicateText(fragment: SQL): string {
+  return dialect.sqlToQuery(fragment).sql.toLowerCase();
+}
+
+describe('shared authorization SQL predicates', () => {
+  it('fences subject revocation and account cutoff in the one shared predicate', () => {
+    const subjectRevoked = predicateText(subjectNotRevokedSql(sql`subject_id`, sql`issued_at`));
+    expect(subjectRevoked).toContain('uts.revocations');
+    expect(subjectRevoked).toContain("r.kind = 'subject'");
+    expect(subjectRevoked).toContain('r.revoked_before >= issued_at');
+    expect(subjectRevoked).toContain('uts.accounts as subject_cutoff');
+    expect(subjectRevoked).toContain('subject_cutoff.revoked_before >= issued_at');
+
+    const browserLive = predicateText(browserSessionLiveSql);
+    expect(browserLive).toContain('bs.handle_issued_at');
+    expect(browserLive).toContain('uts.revocations');
+    expect(browserLive).toContain('subject_cutoff');
+  });
+
+  it('requires both the grant and device session active with unexpired deadlines', () => {
+    const text = predicateText(
+      firstPartyGrantLiveSql({
+        grantStatus: sql.raw('g.status'),
+        grantExpiresAt: sql.raw('g.expires_at'),
+        grantIdleExpiresAt: sql.raw('g.idle_expires_at'),
+        deviceSessionStatus: sql.raw('d.status'),
+      })
+    );
+    expect(text).toContain("g.status = 'active'");
+    expect(text).toContain("d.status = 'active'");
+    expect(text).toContain('g.expires_at > now()');
+    expect(text).toContain('g.idle_expires_at > now()');
+  });
+
+  it('shares the active-account and prepared-hold mask predicates', () => {
+    expect(predicateText(accountActiveSql(sql.raw('a.status')))).toContain("a.status = 'active'");
+
+    const held = predicateText(preparedHoldAccountMaskSql(sql.raw('a.status'), sql.raw('a.id')));
+    expect(held).toContain("a.status = 'blocked'");
+    expect(held).toContain("h.state = 'prepared'");
+    expect(held).toContain("h.saved_status = 'active'");
+  });
 });
 
 describe('grantAuthority query folding', () => {

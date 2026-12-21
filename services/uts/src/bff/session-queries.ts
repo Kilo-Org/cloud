@@ -1,5 +1,5 @@
-import { and, eq, gte, notExists, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
@@ -8,9 +8,13 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
+import { type browserSessions, dpopProofs } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
-import { originalConnectionLive, preparedHoldAccountMaskSql } from '../subjects/selected-sso';
+import {
+  accountActiveSql,
+  originalConnectionLive,
+  preparedHoldAccountMaskSql,
+} from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -29,6 +33,24 @@ export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF
 export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
 
 /**
+ * The one subject-revocation fence every authorization read shares: no subject revocation and no
+ * account cutoff at or after `issued`. Browser-session snapshots pass `handle_issued_at`; issuer
+ * and code-exchange reads pass `created_at`.
+ */
+export function subjectNotRevokedSql(subject: SQLWrapper, issued: SQLWrapper): SQL {
+  return sql`(NOT EXISTS (
+    SELECT 1 FROM uts.revocations AS r
+    WHERE r.kind = 'subject'
+      AND r.subject_id = ${subject}
+      AND r.revoked_before >= ${issued}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM uts.accounts AS subject_cutoff
+    WHERE subject_cutoff.id = ${subject}
+      AND subject_cutoff.revoked_before >= ${issued}
+  ))`;
+}
+
+/**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
  * live session, active account, prepared-hold mask. One fragment each, so the read-only
  * snapshot and the device list cannot drift apart.
@@ -36,14 +58,8 @@ export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAU
 export const browserSessionLiveSql = sql`(bs.status = 'active'
   AND bs.idle_expires_at > now()
   AND bs.expires_at > now()
-  AND (a.revoked_before IS NULL OR a.revoked_before < bs.handle_issued_at)
-  AND NOT EXISTS (
-    SELECT 1 FROM uts.revocations AS r
-    WHERE r.kind = 'subject'
-      AND r.subject_id = bs.account_id
-      AND r.revoked_before >= bs.handle_issued_at
-  ))`;
-export const browserAccountActiveSql = sql`(a.status = 'active')`;
+  AND ${subjectNotRevokedSql(sql`bs.account_id`, sql`bs.handle_issued_at`)})`;
+export const browserAccountActiveSql = accountActiveSql(sql`a.status`);
 export const browserAccountHeldSql = preparedHoldAccountMaskSql(sql`a.status`, sql`a.id`);
 
 export async function acceptClientAssertion(
@@ -60,28 +76,8 @@ export async function acceptClientAssertion(
   return accepted !== undefined;
 }
 
-export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWrapper) {
-  const cutoff = alias(accounts, 'subject_cutoff');
-  return and(
-    notExists(
-      db
-        .select({ id: revocations.id })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, subject),
-            gte(revocations.revokedBefore, issued)
-          )
-        )
-    ),
-    notExists(
-      db
-        .select({ id: cutoff.id })
-        .from(cutoff)
-        .where(and(eq(cutoff.id, subject), gte(cutoff.revokedBefore, issued)))
-    )
-  );
+export function subjectNotRevoked(_db: UtsDb, subject: SQLWrapper, issued: SQLWrapper) {
+  return subjectNotRevokedSql(subject, issued);
 }
 
 /**

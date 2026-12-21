@@ -201,6 +201,9 @@ describe('selected-organization issuer browser-session read', () => {
     expect(calls[1]).toMatchObject({ kind: 'execute' });
     expect(calls[1]?.text).toContain('authority_holds');
     expect(calls[1]?.text).toContain('browser_sessions');
+    expect(calls[1]?.text).toContain('revocations');
+    expect(calls[1]?.text).toContain('subject_cutoff');
+    expect(calls[1]?.text).toContain('created_at');
     expect(calls[1]?.text).toMatch(/\)\s+and uts\.accounts\.status = 'active'/);
   });
 

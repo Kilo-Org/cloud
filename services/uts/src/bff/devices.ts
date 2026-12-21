@@ -2,6 +2,7 @@ import { UTS_DEVICE_LIST_MAX, type DeviceGrant } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
+import { firstPartyGrantLiveSql } from '../grants/liveness';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive } from '../subjects/selected-sso';
 import {
@@ -11,6 +12,13 @@ import {
   byteaParameter,
 } from './session-queries';
 import type { DeviceListResult, HandleInput } from './store';
+
+const deviceGrantLiveSql = firstPartyGrantLiveSql({
+  grantStatus: sql.raw('rg.status'),
+  grantExpiresAt: sql.raw('rg.expires_at'),
+  grantIdleExpiresAt: sql.raw('rg.idle_expires_at'),
+  deviceSessionStatus: sql.raw('ds.status'),
+});
 
 /** The stored timestamps are text; the contract answers Unix seconds. */
 function epochSeconds(value: string): number {
@@ -77,11 +85,8 @@ export async function listWebDevices(
       INNER JOIN ${deviceSessions} AS ds ON ds.id = rg.device_session_id
       WHERE s.session_live
         AND s.account_active
-        AND rg.status = 'active'
         AND rg.parent_grant_id IS NULL
-        AND rg.idle_expires_at > now()
-        AND rg.expires_at > now()
-        AND ds.status = 'active'
+        AND ${deviceGrantLiveSql}
       ORDER BY rg.last_used_at DESC, rg.id ASC
       LIMIT ${UTS_DEVICE_LIST_MAX}
     ),

@@ -17,6 +17,7 @@ import {
   browserSessionIdleInterval,
   browserSessionTouchInterval,
   byteaParameter,
+  subjectNotRevokedSql,
 } from './session-queries';
 
 /**
@@ -89,28 +90,22 @@ type SelectedIssuerSessionRow = {
   has_handle: boolean | null;
 };
 
+const selectedSessionRevocationSql = subjectNotRevokedSql(
+  sql.raw('uts.browser_sessions.account_id'),
+  sql.raw('uts.browser_sessions.created_at')
+);
 // The live-session match as compact raw SQL with only the token hash bound, so repeated reads do
-// not rebuild a Drizzle expression tree per request. It mirrors `subjectNotRevoked` over
+// not rebuild a Drizzle expression tree per request. It shares `subjectNotRevokedSql` over
 // `browser_sessions.account_id`/`created_at`, matching the candidate lookup and live snapshot.
-const liveSessionMatchAfterToken = `
+const liveSessionMatchAfterToken = sql`
           and uts.browser_sessions.status = 'active'
           and uts.browser_sessions.idle_expires_at > now()
           and uts.browser_sessions.expires_at > now()
-          and not exists (
-            select 1 from uts.revocations
-            where kind = 'subject'
-              and subject_id = uts.browser_sessions.account_id
-              and revoked_before >= uts.browser_sessions.created_at
-          )
-          and not exists (
-            select 1 from uts.accounts as subject_cutoff
-            where subject_cutoff.id = uts.browser_sessions.account_id
-              and subject_cutoff.revoked_before >= uts.browser_sessions.created_at
-          )`;
+          and ${selectedSessionRevocationSql}`;
 const liveSessionMatchPrefix = sql.raw(`(uts.browser_sessions.token_hash = `);
-const liveSessionMatchSuffix = sql.raw(`${liveSessionMatchAfterToken})`);
+const liveSessionMatchSuffix = sql`${liveSessionMatchAfterToken})`;
 
-const selectedSnapshotBody = `
+const selectedSnapshotBody = sql`
       SELECT
         fence.fenced,
         live.session_id,
@@ -132,33 +127,31 @@ const selectedSnapshotBody = `
           uts.browser_sessions.amr::text[] AS amr,
           uts.browser_sessions.sso_connection_id AS sso_connection_id,
           uts.browser_sessions.sso_organization_id AS sso_organization_id,
-          (uts.browser_sessions.last_seen_at < now() - make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})) AS refresh,
+          (uts.browser_sessions.last_seen_at < now() - make_interval(secs => ${sql.raw(String(BROWSER_SESSION_TOUCH_SECONDS))})) AS refresh,
           (uts.browser_sessions.handle_hash is not null) AS has_handle
         FROM uts.browser_sessions
         INNER JOIN uts.accounts ON uts.accounts.id = uts.browser_sessions.account_id
         WHERE (uts.browser_sessions.token_hash = `;
-const selectedSnapshotHoldHead = sql.raw(`
+const selectedSnapshotHoldHead = sql`
       WITH fence AS (
         SELECT (EXISTS (
           SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotHoldTail = sql.raw(
-  ` AND state = 'prepared')) AS fenced)${selectedSnapshotBody}`
-);
-const selectedSnapshotVersionHead = sql.raw(`
+          WHERE subject = `;
+const selectedSnapshotHoldTail = sql` AND state = 'prepared')) AS fenced)${selectedSnapshotBody}`;
+const selectedSnapshotVersionHead = sql`
       WITH fence AS (
         SELECT ((EXISTS (
           SELECT 1 FROM uts.authority_holds
-          WHERE subject = `);
-const selectedSnapshotVersionMid = sql.raw(` AND state = 'prepared') OR EXISTS (
+          WHERE subject = `;
+const selectedSnapshotVersionMid = sql` AND state = 'prepared') OR EXISTS (
           SELECT 1 FROM uts.subject_operations
-          WHERE target = `);
-const selectedSnapshotVersionAfterSubject = sql.raw(` AND source_version > `);
-const selectedSnapshotVersionTail = sql.raw(`::bigint))) AS fenced)${selectedSnapshotBody}`);
-const selectedSnapshotAfterToken = sql.raw(`${liveSessionMatchAfterToken})
+          WHERE target = `;
+const selectedSnapshotVersionAfterSubject = sql` AND source_version > `;
+const selectedSnapshotVersionTail = sql`::bigint))) AS fenced)${selectedSnapshotBody}`;
+const selectedSnapshotAfterToken = sql`${liveSessionMatchAfterToken})
           and uts.accounts.status = 'active'
         LIMIT 1
-      ) AS live ON true`);
+      ) AS live ON true`;
 
 export async function readIssuerBrowserSession(
   tx: UtsDb,

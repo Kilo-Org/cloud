@@ -114,6 +114,11 @@ export function authorityVersionFenceSql(
   )`;
 }
 
+/** Whether the account is active: the predicate every authorization read shares. */
+export function accountActiveSql(status: SQLWrapper): SQL<boolean> {
+  return sql<boolean>`(${status} = 'active')`;
+}
+
 /**
  * Whether a prepared hold masks a blocked account while a credential removal is in flight. A
  * hold that began on an active account masks temporarily; one that began blocked stays terminal.

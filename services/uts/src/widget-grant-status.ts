@@ -1,8 +1,26 @@
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
 import type { IdentityStore } from './db/client';
+import { firstPartyGrantLiveSql } from './grants/liveness';
+import { accountActiveSql, preparedHoldAccountMaskSql } from './subjects/selected-sso';
 
 const RowSchema = z.object({ id: z.string(), state: z.enum(['live', 'held', 'revoked']) });
+
+const dialect = new PgDialect();
+const sqlText = (fragment: SQL): string => dialect.sqlToQuery(fragment).sql;
+
+const widgetGrantLiveSql = sqlText(
+  firstPartyGrantLiveSql({
+    grantStatus: sql.raw('g.status'),
+    grantExpiresAt: sql.raw('g.expires_at'),
+    grantIdleExpiresAt: sql.raw('g.idle_expires_at'),
+    deviceSessionStatus: sql.raw('d.status'),
+  })
+);
+const accountActiveText = sqlText(accountActiveSql(sql.raw('a.status')));
+const accountHeldText = sqlText(preparedHoldAccountMaskSql(sql.raw('a.status'), sql.raw('a.id')));
 
 export type WidgetGrantStates = { revoked: string[]; held: string[] };
 
@@ -24,19 +42,19 @@ export async function widgetGrantStates(
     {
       text: `SELECT DISTINCT s.id::text AS id,
                CASE
-                 WHEN a.status = 'active' THEN 'live'
-                 WHEN a.status = 'blocked' AND EXISTS (
-                   SELECT 1 FROM uts.authority_holds AS h
-                   WHERE h.subject = a.id AND h.state = 'prepared' AND h.saved_status = 'active'
-                 ) THEN 'held'
+                 WHEN ${accountActiveText} THEN 'live'
+                 WHEN ${accountHeldText} THEN 'held'
                  ELSE 'revoked'
                END AS state
              FROM unnest($1::uuid[]) AS s(id)
-             LEFT JOIN uts.refresh_grants AS g ON g.id = s.id
-               AND g.parent_grant_id IS NOT NULL AND g.status = 'active'
-               AND g.expires_at > now() AND g.idle_expires_at > now()
-             LEFT JOIN uts.device_sessions AS d ON d.id = g.device_session_id AND d.status = 'active'
-             LEFT JOIN uts.accounts AS a ON a.id = g.account_id AND d.id IS NOT NULL`,
+             LEFT JOIN (
+               SELECT g.id, g.account_id
+               FROM uts.refresh_grants AS g
+               INNER JOIN uts.device_sessions AS d ON d.id = g.device_session_id
+               WHERE g.parent_grant_id IS NOT NULL
+                 AND ${widgetGrantLiveSql}
+             ) AS live_grant ON live_grant.id = s.id
+             LEFT JOIN uts.accounts AS a ON a.id = live_grant.account_id`,
       values: [sids],
     },
     RowSchema

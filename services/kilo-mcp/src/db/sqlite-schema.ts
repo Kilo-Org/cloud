@@ -18,9 +18,15 @@ export const oauthRefreshTokenHistory = sqliteTable(
     token_hash: text('token_hash').primaryKey(),
     user_id: text('user_id').notNull(),
     grant_id: text('grant_id').notNull(),
-    /** The token the provider currently accepts. */
+    /**
+     * Canonical lifecycle role. New writes set this and derive the legacy
+     * `current`/`previous` mirrors from it; NULL on pre-migration rows or rows
+     * last modified by a legacy writer that only touched those mirrors.
+     */
+    role: text('role', { enum: ['current', 'previous', 'superseded'] }),
+    /** Legacy mirror of `role === 'current'`; kept for older readers. */
     current: integer('current', { mode: 'boolean' }).notNull(),
-    /** The single token the provider also still accepts after a rotation. */
+    /** Legacy mirror of `role === 'previous'`; kept for older readers. */
     previous: integer('previous', { mode: 'boolean' }).notNull().default(false),
     expires_at: text('expires_at').notNull(),
   },

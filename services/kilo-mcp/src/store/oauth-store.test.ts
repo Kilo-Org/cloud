@@ -40,7 +40,9 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
   beforeAll(async () => {
     db = new DatabaseSync(':memory:');
-    store = createStore(db);
+    const state = createFakeDoState(db);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
   });
 
   describe('refresh history', () => {
@@ -95,13 +97,32 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
       const rows = db
         .prepare(
-          'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+          'SELECT token_hash, role, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
         )
-        .all('u', 'rotating') as Array<{ token_hash: string; current: number; previous: number }>;
+        .all('u', 'rotating') as Array<{
+        token_hash: string;
+        role: string;
+        current: number;
+        previous: number;
+      }>;
       expect(rows).toHaveLength(8);
-      expect(rows[0]).toEqual({ token_hash: hashes[9], current: 1, previous: 0 });
-      expect(rows[1]).toEqual({ token_hash: hashes[8], current: 0, previous: 1 });
-      expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+      expect(rows[0]).toEqual({
+        token_hash: hashes[9],
+        role: 'current',
+        current: 1,
+        previous: 0,
+      });
+      expect(rows[1]).toEqual({
+        token_hash: hashes[8],
+        role: 'previous',
+        current: 0,
+        previous: 1,
+      });
+      expect(
+        rows
+          .slice(2)
+          .every(row => row.role === 'superseded' && row.current === 0 && row.previous === 0)
+      ).toBe(true);
 
       expect(await store.getRefreshToken(hashes[9]!, NOW)).toEqual({
         userId: 'u',
@@ -224,6 +245,108 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
         { grant_id: 'rotated', previous: 0 },
         { grant_id: 'single', previous: 0 },
       ]);
+    });
+
+    it('hydrates pre-migration NULL-role rows from legacy flags and reads canonical role when present', async () => {
+      const insert = db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, role, current, previous, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      );
+      insert.run('legacy-current', 'legacy', 'g', null, 1, 0, LATER);
+      insert.run('legacy-previous', 'legacy', 'g', null, 0, 1, LATER);
+      insert.run('legacy-superseded', 'legacy', 'g', null, 0, 0, LATER);
+      // When a row carries a non-NULL canonical `role`, reads derive flags from
+      // `role` rather than trusting ambiguous or unpopulated legacy mirrors.
+      insert.run('role-current', 'legacy', 'g', 'current', 0, 0, LATER);
+      insert.run('role-previous', 'legacy', 'g', 'previous', 1, 1, LATER);
+      insert.run('role-superseded', 'legacy', 'g', 'superseded', 1, 1, LATER);
+
+      const expectFlags = async (hash: string, current: boolean, previous: boolean) => {
+        await expect(store.getRefreshToken(hash, NOW)).resolves.toEqual({
+          userId: 'legacy',
+          grantId: 'g',
+          current,
+          previous,
+        });
+      };
+      await expectFlags('legacy-current', true, false);
+      await expectFlags('legacy-previous', false, true);
+      await expectFlags('legacy-superseded', false, false);
+      await expectFlags('role-current', true, false);
+      await expectFlags('role-previous', false, true);
+      await expectFlags('role-superseded', false, false);
+    });
+
+    it('hydrates post-rotation roles after a rolled-back legacy writer updates only current and previous', async () => {
+      const grant = { userId: 'rollback', grantId: 'g' };
+      await store.rememberRefreshToken('rb-0', grant, LATER, null);
+      await store.rememberRefreshToken('rb-1', grant, LATER, 'rb-0');
+
+      const readRow = (hash: string) =>
+        db
+          .prepare(
+            'SELECT role, current, previous FROM oauth_refresh_token_history WHERE token_hash = ?'
+          )
+          .get(hash) as { role: string | null; current: number; previous: number };
+
+      expect(readRow('rb-0')).toEqual({ role: 'previous', current: 0, previous: 1 });
+      expect(readRow('rb-1')).toEqual({ role: 'current', current: 1, previous: 0 });
+
+      // Simulate an older/rolled-back worker rotating rb-1 -> rb-2 without
+      // knowing about the `role` column.
+      db.prepare(
+        'UPDATE oauth_refresh_token_history SET current = 0, previous = 0 WHERE user_id = ? AND grant_id = ?'
+      ).run('rollback', 'g');
+      db.prepare(
+        'UPDATE oauth_refresh_token_history SET previous = 1, expires_at = ? WHERE token_hash = ? AND user_id = ? AND grant_id = ?'
+      ).run(LATER, 'rb-1', 'rollback', 'g');
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, 1, 0, ?)'
+      ).run('rb-2', 'rollback', 'g', LATER);
+
+      // Stale `role` values are cleared rather than left contradicting the
+      // updated legacy flags, so roll-forward reads observe the true state.
+      expect(readRow('rb-0')).toEqual({ role: null, current: 0, previous: 0 });
+      expect(readRow('rb-1')).toEqual({ role: null, current: 0, previous: 1 });
+      expect(readRow('rb-2')).toEqual({ role: null, current: 1, previous: 0 });
+
+      expect(await store.getRefreshToken('rb-0', NOW)).toEqual({
+        userId: 'rollback',
+        grantId: 'g',
+        current: false,
+        previous: false,
+      });
+      expect(await store.getRefreshToken('rb-1', NOW)).toEqual({
+        userId: 'rollback',
+        grantId: 'g',
+        current: false,
+        previous: true,
+      });
+      expect(await store.getRefreshToken('rb-2', NOW)).toEqual({
+        userId: 'rollback',
+        grantId: 'g',
+        current: true,
+        previous: false,
+      });
+
+      // Rolling forward again restores canonical non-NULL roles across the grant.
+      await store.rememberRefreshToken('rb-3', grant, LATER, 'rb-2');
+      expect(readRow('rb-3')).toEqual({ role: 'current', current: 1, previous: 0 });
+      expect(readRow('rb-2')).toEqual({ role: 'previous', current: 0, previous: 1 });
+      expect(readRow('rb-1')).toEqual({ role: 'superseded', current: 0, previous: 0 });
+      expect(readRow('rb-0')).toEqual({ role: 'superseded', current: 0, previous: 0 });
+
+      // A legacy upsert hitting ON CONFLICT DO UPDATE on a superseded row also
+      // clears its stale `role` so reads observe the re-issued current token.
+      db.prepare(
+        'INSERT INTO oauth_refresh_token_history (token_hash, user_id, grant_id, current, previous, expires_at) VALUES (?, ?, ?, 1, 0, ?) ON CONFLICT(token_hash) DO UPDATE SET current = 1, previous = 0, expires_at = ?'
+      ).run('rb-0', 'rollback', 'g', LATER, LATER);
+      expect(readRow('rb-0')).toEqual({ role: null, current: 1, previous: 0 });
+      expect(await store.getRefreshToken('rb-0', NOW)).toEqual({
+        userId: 'rollback',
+        grantId: 'g',
+        current: true,
+        previous: false,
+      });
     });
 
     it('rolls back supersession if recording the newly issued hash fails', async () => {
@@ -623,10 +746,11 @@ describe('production token routing (real provider + DO SQLite)', () => {
 
         const rows = h.db
           .prepare(
-            'SELECT token_hash, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
+            'SELECT token_hash, role, current, previous FROM oauth_refresh_token_history WHERE user_id = ? AND grant_id = ? ORDER BY expires_at DESC, rowid DESC'
           )
           .all('user', grantId) as Array<{
           token_hash: string;
+          role: string;
           current: number;
           previous: number;
         }>;
@@ -634,9 +758,23 @@ describe('production token routing (real provider + DO SQLite)', () => {
         // (i) A month of rotations cannot grow the single global DO without bound.
         expect(rows).toHaveLength(8);
         // (ii) Both tokens the provider still accepts survive with right flags.
-        expect(rows[0]).toEqual({ token_hash: hashes[20], current: 1, previous: 0 });
-        expect(rows[1]).toEqual({ token_hash: hashes[19], current: 0, previous: 1 });
-        expect(rows.slice(2).every(row => row.current === 0 && row.previous === 0)).toBe(true);
+        expect(rows[0]).toEqual({
+          token_hash: hashes[20],
+          role: 'current',
+          current: 1,
+          previous: 0,
+        });
+        expect(rows[1]).toEqual({
+          token_hash: hashes[19],
+          role: 'previous',
+          current: 0,
+          previous: 1,
+        });
+        expect(
+          rows
+            .slice(2)
+            .every(row => row.role === 'superseded' && row.current === 0 && row.previous === 0)
+        ).toBe(true);
 
         // (iii) A pruned hash is no longer matched by the guard, so the replay
         // reaches the provider and is refused there — and the grant stays alive

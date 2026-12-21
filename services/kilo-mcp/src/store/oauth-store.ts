@@ -85,6 +85,43 @@ function plusSeconds(nowIso: string, seconds: number): string {
   return new Date(Date.parse(nowIso) + seconds * 1000).toISOString();
 }
 
+type RefreshTokenRole = NonNullable<(typeof oauthRefreshTokenHistory.$inferSelect)['role']>;
+
+/** Map the legacy boolean mirrors to a role. */
+function roleFromLegacyFlags(current: boolean, previous: boolean): RefreshTokenRole {
+  if (current) return 'current';
+  if (previous) return 'previous';
+  return 'superseded';
+}
+
+/**
+ * Resolve the canonical role of a row. `role` is authoritative when present.
+ * A NULL role indicates either a pre-migration row or a row whose stale `role`
+ * was cleared by `clear_stale_oauth_refresh_token_role` after an older writer
+ * updated only the legacy boolean mirrors.
+ */
+function resolveRefreshTokenRole(
+  role: RefreshTokenRole | null,
+  current: boolean,
+  previous: boolean
+): RefreshTokenRole {
+  return role ?? roleFromLegacyFlags(current, previous);
+}
+
+/** Legacy boolean mirrors derived from the canonical role on every write. */
+function legacyRoleFlags(role: RefreshTokenRole): { current: boolean; previous: boolean } {
+  return { current: role === 'current', previous: role === 'previous' };
+}
+
+/** Canonical role payload paired with its derived legacy mirrors for writes. */
+function rolePayload(role: RefreshTokenRole): {
+  role: RefreshTokenRole;
+  current: boolean;
+  previous: boolean;
+} {
+  return { role, ...legacyRoleFlags(role) };
+}
+
 export class KiloMcpOAuthStore
   extends DurableObject<Env>
   implements RefreshReuseStore, ProtectedRequestsApi
@@ -107,12 +144,39 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      this.ensureLegacyRoleSyncTrigger();
       const scheduled = await ctx.storage.getAlarm();
       if (scheduled === null || scheduled <= Date.now() - STALE_ALARM_GRACE_MS) {
         const next = this.earliestExpiryMs();
         if (next !== null) await ctx.storage.setAlarm(next);
       }
     });
+  }
+
+  /**
+   * Keep `role` from going stale if an older or rolled-back worker updates only
+   * the legacy `current`/`previous` columns. Clearing `role` to NULL lets
+   * `resolveRefreshTokenRole` hydrate the post-rotation state from those flags,
+   * while writes from this version set `role` and its derived mirrors together
+   * and never trip the trigger.
+   */
+  private ensureLegacyRoleSyncTrigger(): void {
+    this.db.run(sql`
+      CREATE TRIGGER IF NOT EXISTS clear_stale_oauth_refresh_token_role
+      AFTER UPDATE OF current, previous ON oauth_refresh_token_history
+      WHEN OLD.role IS NOT NULL
+        AND OLD.role IS NEW.role
+        AND NOT (
+          (NEW.role = 'current' AND NEW.current != 0 AND NEW.previous = 0)
+          OR (NEW.role = 'previous' AND NEW.current = 0 AND NEW.previous != 0)
+          OR (NEW.role = 'superseded' AND NEW.current = 0 AND NEW.previous = 0)
+        )
+      BEGIN
+        UPDATE oauth_refresh_token_history
+        SET role = NULL
+        WHERE token_hash = NEW.token_hash;
+      END
+    `);
   }
 
   /**
@@ -429,14 +493,14 @@ export class KiloMcpOAuthStore
         )
       )
       .get();
-    return row
-      ? {
-          userId: row.user_id,
-          grantId: row.grant_id,
-          current: row.current,
-          previous: row.previous,
-        }
-      : null;
+    if (!row) return null;
+    const role = resolveRefreshTokenRole(row.role, row.current, row.previous);
+    const flags = legacyRoleFlags(role);
+    return {
+      userId: row.user_id,
+      grantId: row.grant_id,
+      ...flags,
+    };
   }
 
   async rememberRefreshToken(
@@ -448,7 +512,7 @@ export class KiloMcpOAuthStore
     this.ctx.storage.transactionSync(() => {
       this.db
         .update(oauthRefreshTokenHistory)
-        .set({ current: false, previous: false })
+        .set(rolePayload('superseded'))
         .where(
           and(
             eq(oauthRefreshTokenHistory.user_id, parts.userId),
@@ -462,7 +526,7 @@ export class KiloMcpOAuthStore
       if (presentedHash !== null) {
         this.db
           .update(oauthRefreshTokenHistory)
-          .set({ previous: true, expires_at: expiresAt })
+          .set({ ...rolePayload('previous'), expires_at: expiresAt })
           .where(
             and(
               eq(oauthRefreshTokenHistory.token_hash, presentedHash),
@@ -478,13 +542,12 @@ export class KiloMcpOAuthStore
           token_hash: hash,
           user_id: parts.userId,
           grant_id: parts.grantId,
-          current: true,
-          previous: false,
+          ...rolePayload('current'),
           expires_at: expiresAt,
         })
         .onConflictDoUpdate({
           target: oauthRefreshTokenHistory.token_hash,
-          set: { current: true, previous: false, expires_at: expiresAt },
+          set: { ...rolePayload('current'), expires_at: expiresAt },
         })
         .run();
       // Every write uses `now + REFRESH_HISTORY_TTL_MS`, so ordering by
@@ -508,6 +571,7 @@ export class KiloMcpOAuthStore
         .limit(REFRESH_HISTORY_KEEP_PER_GRANT)
         .all()
         .map(row => row.token_hash);
+      if (!kept.includes(hash)) kept.push(hash);
       if (presentedHash !== null && !kept.includes(presentedHash)) kept.push(presentedHash);
       this.db
         .delete(oauthRefreshTokenHistory)

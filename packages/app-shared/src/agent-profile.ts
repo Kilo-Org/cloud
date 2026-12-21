@@ -82,7 +82,7 @@ export const MAX_KILO_COMMAND_DESCRIPTION_LENGTH = 2000;
 export const KILO_COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 /** Built-in command names the CLI owns; profiles may not reuse them. */
-export const BUILTIN_COMMAND_NAMES = new Set<string>([
+export const BUILTIN_COMMAND_NAMES: ReadonlySet<string> = new Set<string>([
   'init',
   'review',
   'local-review',

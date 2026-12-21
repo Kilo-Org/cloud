@@ -20,18 +20,21 @@ import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete
 import {
   updateUserRoleInOrganization,
   addUserToOrganization,
-  clearOrganizationMembershipRemoval,
+  clearOrganizationMembershipRemovals,
   getOrganizationById,
-  getOrganizationMembers,
+  getPublicOrganizationMembers,
   assertInviteeAddressIsAvailable,
   inviteUserToOrganization,
   getAcceptInviteUrl,
   hashOrganizationInviteToken,
-  lockOrganizationMembershipMutation,
+  lockOrganizationMembershipMutations,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   ORGANIZATION_MISSING_MESSAGE,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicies,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -41,7 +44,7 @@ import {
   organizations,
   external_side_effect_outbox,
 } from '@kilocode/db/schema';
-import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   findOrganizationMembers,
@@ -87,7 +90,10 @@ import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
@@ -362,7 +368,7 @@ export const organizationsMembersRouter = createTRPCRouter({
     .input(OrganizationIdInputSchema)
     .output(PublicOrganizationMembersSchema)
     .query(async ({ input }) => {
-      return await getOrganizationMembers(input.organizationId);
+      return await getPublicOrganizationMembers(input.organizationId, readDb);
     }),
 
   /**
@@ -574,9 +580,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         async () => {
           // Locks the member's child-organization memberships in id order; answers which exist.
           const lockChildMemberships = async (tx: DrizzleTransaction) => {
-            for (const childId of childIds) {
-              await lockOrganizationMembershipMutation(tx, childId, memberId);
-            }
+            await lockOrganizationMembershipMutations(tx, childIds, memberId);
 
             const existingMemberships =
               childIds.length > 0
@@ -593,29 +597,34 @@ export const organizationsMembersRouter = createTRPCRouter({
                 : [];
             return new Set(existingMemberships.map(membership => membership.organizationId));
           };
-          // Locks a membership this write removes. Only a plain member is removed from here.
-          const lockRemovableMembership = async (
+          // Locks every membership this write removes in one ordered query. Only plain
+          // members are removed from here, so any elevated row rejects the whole write.
+          const lockRemovableMemberships = async (
             tx: DrizzleTransaction,
-            childOrganizationId: string
+            removableChildIds: readonly string[]
           ) => {
-            await lockOrganizationGroupPolicy(tx, childOrganizationId);
-            const [lockedMembership] = await tx
-              .select({ role: organization_memberships.role })
+            if (removableChildIds.length === 0) return new Set<string>();
+            const lockedMemberships = await tx
+              .select({
+                organizationId: organization_memberships.organization_id,
+                role: organization_memberships.role,
+              })
               .from(organization_memberships)
               .where(
                 and(
-                  eq(organization_memberships.organization_id, childOrganizationId),
-                  eq(organization_memberships.kilo_user_id, memberId)
+                  eq(organization_memberships.kilo_user_id, memberId),
+                  inArray(organization_memberships.organization_id, [...removableChildIds])
                 )
               )
+              .orderBy(organization_memberships.organization_id)
               .for('update');
-            if (lockedMembership && lockedMembership.role !== 'member') {
+            if (lockedMemberships.some(membership => membership.role !== 'member')) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Elevated child team memberships must be managed in the child team',
               });
             }
-            return lockedMembership !== undefined;
+            return new Set(lockedMemberships.map(membership => membership.organizationId));
           };
           const write = async (tx: DrizzleTransaction, held: boolean) => {
             // The audit rows name the parent organization, so read its display name
@@ -628,29 +637,47 @@ export const organizationsMembersRouter = createTRPCRouter({
             const parentOrganizationName = parentOrganization?.name ?? organizationId;
 
             const existingMemberships = await lockChildMemberships(tx);
+            const addedCandidates = childIds.filter(
+              childId =>
+                selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
+            );
+            const removableCandidates = childIds.filter(
+              childId =>
+                !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
+            );
+            const removableMemberships = await lockRemovableMemberships(tx, removableCandidates);
 
             const added = new Set<string>();
+            for (const childOrganizationId of addedCandidates) {
+              const wasAdded = await addUserToOrganization(
+                childOrganizationId,
+                memberId,
+                'member',
+                tx,
+                { skipGroupPolicyRevision: true }
+              );
+              if (wasAdded) added.add(childOrganizationId);
+            }
+
+            // Acquire every affected policy lock in sorted order before bumping revisions
+            // or removing memberships, so overlapping replacements never invert lock order.
+            await lockOrganizationGroupPolicies(tx, [...addedCandidates, ...removableCandidates]);
+            for (const childOrganizationId of addedCandidates) {
+              if (!added.has(childOrganizationId)) continue;
+              await bumpOrganizationGroupPolicyRevision(tx, childOrganizationId, memberId);
+            }
+
             const removed: string[] = [];
             const removedInstances: Array<{
               organizationId: string;
               destroyedInstances: readonly RemovedMemberInstance[];
             }> = [];
             const effects: UserAuthorityEvent[] = [];
+            const auditEntries: Parameters<typeof createAuditLogs>[0] = [];
 
             for (const childOrganizationId of childIds) {
-              const existingMembership = existingMemberships.has(childOrganizationId);
-              if (selectedChildOrganizationIds.has(childOrganizationId)) {
-                if (existingMembership) continue;
-
-                const wasAdded = await addUserToOrganization(
-                  childOrganizationId,
-                  memberId,
-                  'member',
-                  tx
-                );
-                if (!wasAdded) continue;
-                await clearOrganizationMembershipRemoval(tx, childOrganizationId, memberId);
-                await createAuditLog({
+              if (added.has(childOrganizationId)) {
+                auditEntries.push({
                   action: 'organization.member.admin_add',
                   actor_email: user.google_user_email,
                   actor_id: user.id,
@@ -662,13 +689,11 @@ export const organizationsMembersRouter = createTRPCRouter({
                   },
                   message: `Added parent organization member ${parentMemberEmail} as a member from parent organization ${organizationId}`,
                   organization_id: childOrganizationId,
-                  tx,
                 });
-                added.add(childOrganizationId);
                 continue;
               }
-              if (!existingMembership) continue;
-              if (!(await lockRemovableMembership(tx, childOrganizationId))) continue;
+              if (selectedChildOrganizationIds.has(childOrganizationId)) continue;
+              if (!removableMemberships.has(childOrganizationId)) continue;
 
               const result = await removeUserFromOrganization(
                 childOrganizationId,
@@ -683,7 +708,7 @@ export const organizationsMembersRouter = createTRPCRouter({
                 organizationId: childOrganizationId,
                 destroyedInstances: result.destroyedInstances,
               });
-              await createAuditLog({
+              auditEntries.push({
                 action: 'organization.member.remove',
                 actor_email: user.google_user_email,
                 actor_id: user.id,
@@ -695,9 +720,15 @@ export const organizationsMembersRouter = createTRPCRouter({
                 },
                 message: `Removed parent organization member ${parentMemberEmail} from child organization via parent organization ${organizationId}`,
                 organization_id: childOrganizationId,
-                tx,
               });
               removed.push(childOrganizationId);
+            }
+
+            if (added.size > 0) {
+              await clearOrganizationMembershipRemovals(tx, [...added], memberId);
+            }
+            if (auditEntries.length > 0) {
+              await createAuditLogs(auditEntries, tx);
             }
 
             return {
@@ -716,24 +747,28 @@ export const organizationsMembersRouter = createTRPCRouter({
                 subject: memberId,
                 async plan(tx) {
                   const existingMemberships = await lockChildMemberships(tx);
+                  const addedCandidates = childIds.filter(
+                    childId =>
+                      selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
+                  );
+                  const removableCandidates = childIds.filter(
+                    childId =>
+                      !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
+                  );
+                  const removableMemberships = await lockRemovableMemberships(
+                    tx,
+                    removableCandidates
+                  );
+                  await lockOrganizationGroupPolicies(tx, [
+                    ...addedCandidates,
+                    ...removableCandidates,
+                  ]);
                   const removing: string[] = [];
                   const effects: UserAuthorityEvent[] = [];
                   for (const childOrganizationId of childIds) {
-                    const existingMembership = existingMemberships.has(childOrganizationId);
-                    if (selectedChildOrganizationIds.has(childOrganizationId)) {
-                      if (!existingMembership) {
-                        // Lock policy in sorted childIds order for adds too so the held apply
-                        // transaction never acquires policy(removed) before policy(added).
-                        await lockOrganizationGroupPolicy(tx, childOrganizationId);
-                      }
-                      continue;
-                    }
-                    if (
-                      !existingMembership ||
-                      !(await lockRemovableMembership(tx, childOrganizationId))
-                    ) {
-                      continue;
-                    }
+                    if (selectedChildOrganizationIds.has(childOrganizationId)) continue;
+                    if (!existingMemberships.has(childOrganizationId)) continue;
+                    if (!removableMemberships.has(childOrganizationId)) continue;
                     removing.push(childOrganizationId);
                     effects.push(
                       await membershipRemovedEvent(

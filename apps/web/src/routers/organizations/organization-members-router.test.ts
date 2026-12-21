@@ -34,10 +34,14 @@ import {
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   bumpOrganizationGroupPolicyRevision,
@@ -126,8 +130,36 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
   const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
     '@kilocode/web-shared/lib/organizations/organization-audit-logs'
   );
-  return { ...actual, createAuditLog: jest.fn(actual.createAuditLog) };
+  return {
+    ...actual,
+    createAuditLog: jest.fn(actual.createAuditLog),
+    createAuditLogs: jest.fn(actual.createAuditLogs),
+  };
 });
+
+function wrapCapturedQuery(builder: object, statements: string[]): object {
+  return new Proxy(builder, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property === 'then') {
+        const sqlValue =
+          typeof (target as { toSQL?: () => { sql: string } }).toSQL === 'function'
+            ? (target as { toSQL: () => { sql: string } }).toSQL().sql
+            : null;
+        if (sqlValue !== null) statements.push(sqlValue);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => (value as (...a: unknown[]) => unknown).apply(target, args);
+      }
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const result: unknown = (value as (...a: unknown[]) => unknown).apply(target, args);
+        return result !== null && typeof result === 'object'
+          ? wrapCapturedQuery(result, statements)
+          : result;
+      };
+    },
+  });
+}
 
 // Mock the email service to prevent actual API calls during tests
 jest.mock('@kilocode/web-shared/lib/email', () => ({
@@ -247,6 +279,41 @@ describe('organizations members trpc router', () => {
       expect(invitedMember).not.toHaveProperty('inviteUrl');
       expect(invitedMember).not.toHaveProperty('dailyUsageLimitUsd');
       expect(invitedMember).not.toHaveProperty('currentDailyUsageUsd');
+    });
+
+    it('reads public members from readDb without limit or usage joins', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const readStatements: string[] = [];
+      const actualReadSelect = readDb.select.bind(readDb) as unknown as (
+        ...args: unknown[]
+      ) => object;
+      const captureReadSelect = (...args: unknown[]) =>
+        wrapCapturedQuery(actualReadSelect(...args), readStatements);
+      const selectSpy = jest.spyOn(readDb, 'select');
+      selectSpy.mockImplementation(captureReadSelect as unknown as typeof readDb.select);
+      try {
+        const result = await caller.organizations.members.listPublic({
+          organizationId: testOrganization.id,
+        });
+        expect(result).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: regularUser.id, status: 'active' }),
+            expect.objectContaining({ id: memberUser.id, status: 'active' }),
+          ])
+        );
+      } finally {
+        selectSpy.mockRestore();
+      }
+
+      const publicMemberStatements = readStatements.filter(statement =>
+        /external_side_effect_outbox|"kilocode_users"\."is_bot"/.test(statement)
+      );
+      expect(publicMemberStatements).toHaveLength(2);
+      const text = publicMemberStatements.join('\n');
+      expect(text).toMatch(/organization_memberships/);
+      expect(text).toMatch(/organization_invitations/);
+      expect(text).not.toMatch(/organization_user_limits/);
+      expect(text).not.toMatch(/organization_user_usage/);
     });
   });
 
@@ -2090,8 +2157,8 @@ describe('organizations members trpc router', () => {
       await addUserToOrganization(removedChildId, memberUser.id, 'member');
       await addUserToOrganization(elevatedChildId, memberUser.id, 'admin');
       const caller = await createCallerForUser(billingManagerUser.id);
-      const createAudit = jest.mocked(createAuditLog);
-      createAudit.mockClear();
+      const createAudits = jest.mocked(createAuditLogs);
+      createAudits.mockClear();
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
 
       try {
@@ -2102,21 +2169,7 @@ describe('organizations members trpc router', () => {
             childOrganizationIds: [addedChildId],
           })
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect(createAudit).toHaveBeenCalledTimes(2);
-        expect(createAudit).toHaveBeenNthCalledWith(
-          1,
-          expect.objectContaining({
-            action: 'organization.member.admin_add',
-            organization_id: addedChildId,
-          })
-        );
-        expect(createAudit).toHaveBeenNthCalledWith(
-          2,
-          expect.objectContaining({
-            action: 'organization.member.remove',
-            organization_id: removedChildId,
-          })
-        );
+        expect(createAudits).not.toHaveBeenCalled();
 
         const memberships = await db
           .select({
@@ -2477,14 +2530,13 @@ describe('organizations members trpc router', () => {
       const childIds = [existingChildId, newChildId];
       await addUserToOrganization(existingChildId, memberUser.id, 'member');
       const caller = await createCallerForUser(billingManagerUser.id);
-      const createAudit = jest.mocked(createAuditLog);
+      const createAudits = jest.mocked(createAuditLogs);
       const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
         '@kilocode/web-shared/lib/organizations/organization-audit-logs'
       );
       jest.mocked(invalidateOrganizationSessionAccess).mockClear();
-      createAudit.mockClear();
-      createAudit.mockImplementationOnce(actual.createAuditLog);
-      createAudit.mockRejectedValueOnce(new Error('Audit write failed'));
+      createAudits.mockClear();
+      createAudits.mockRejectedValueOnce(new Error('Audit write failed'));
 
       try {
         await expect(
@@ -2494,7 +2546,8 @@ describe('organizations members trpc router', () => {
             childOrganizationIds: [newChildId],
           })
         ).rejects.toThrow('Audit write failed');
-        expect(createAudit).toHaveBeenCalledTimes(2);
+        expect(createAudits).toHaveBeenCalledTimes(1);
+        expect(createAudits.mock.calls[0]?.[0]).toHaveLength(2);
 
         const rows = await db
           .select({
@@ -2521,9 +2574,153 @@ describe('organizations members trpc router', () => {
         expect(removals).toEqual([]);
         expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalled();
       } finally {
-        createAudit.mockReset();
-        createAudit.mockImplementation(actual.createAuditLog);
+        createAudits.mockReset();
+        createAudits.mockImplementation(actual.createAuditLogs);
         await cleanupChildOrganizations(childIds);
+      }
+    });
+
+    it('batches child membership locks, row locks, tombstone cleanup, and audits', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const target = await insertTestUser({ is_admin: false });
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const children = await Promise.all([
+        createChildOrganization('Batch Lock Child 1', childOwner.id),
+        createChildOrganization('Batch Lock Child 2', childOwner.id),
+        createChildOrganization('Batch Lock Child 3', childOwner.id),
+        createChildOrganization('Batch Lock Child 4', childOwner.id),
+      ]);
+      const sorted = [...children].sort((left, right) => left.id.localeCompare(right.id));
+      const addIds = sorted.slice(0, 2).map(child => child.id);
+      const removeIds = sorted.slice(2).map(child => child.id);
+      await Promise.all(
+        removeIds.map(childId => addUserToOrganization(childId, target.id, 'member'))
+      );
+      await db.insert(organization_membership_removals).values(
+        addIds.map(childId => ({
+          organization_id: childId,
+          kilo_user_id: target.id,
+          removed_by: childOwner.id,
+          previous_role: 'member' as const,
+        }))
+      );
+      const caller = await createCallerForUser(billingManagerUser.id);
+      const createAudits = jest.mocked(createAuditLogs);
+      createAudits.mockClear();
+      jest.mocked(createAuditLog).mockClear();
+
+      const executeStatements: string[] = [];
+      const selectStatements: string[] = [];
+      const deleteStatements: string[] = [];
+      const realTransaction = db.transaction.bind(db) as typeof db.transaction;
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(((
+        callback: (tx: object) => Promise<unknown>
+      ) =>
+        realTransaction(async tx => {
+          const wrappedTx = new Proxy(tx, {
+            get(target, property) {
+              const value: unknown = Reflect.get(target, property, target);
+              if (property === 'execute') {
+                return (statement: unknown, ...rest: unknown[]) => {
+                  executeStatements.push(new PgDialect().sqlToQuery(statement as SQL).sql);
+                  return (value as (...a: unknown[]) => unknown).apply(target, [
+                    statement,
+                    ...rest,
+                  ]);
+                };
+              }
+              if (property === 'select' || property === 'delete') {
+                return (...callArgs: unknown[]) => {
+                  const builder = (value as (...a: unknown[]) => object).apply(target, callArgs);
+                  return wrapCapturedQuery(
+                    builder,
+                    property === 'select' ? selectStatements : deleteStatements
+                  );
+                };
+              }
+              return typeof value === 'function'
+                ? (value as (...a: unknown[]) => unknown).bind(target)
+                : value;
+            },
+          }) as typeof tx;
+          return callback(wrappedTx);
+        })) as unknown as typeof db.transaction);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          childOrganizationIds: addIds,
+        });
+
+        expect(result).toEqual({ success: true, added: addIds, removed: removeIds });
+        expect(createAudits).toHaveBeenCalledTimes(1);
+        const entries = createAudits.mock.calls[0]?.[0] ?? [];
+        expect(entries).toHaveLength(4);
+        expect(entries).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              action: 'organization.member.admin_add',
+              organization_id: addIds[0],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.admin_add',
+              organization_id: addIds[1],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.remove',
+              organization_id: removeIds[0],
+            }),
+            expect.objectContaining({
+              action: 'organization.member.remove',
+              organization_id: removeIds[1],
+            }),
+          ])
+        );
+        expect(jest.mocked(createAuditLog)).not.toHaveBeenCalled();
+
+        const batchedLocks = executeStatements.filter(statement =>
+          /WITH ordered_locks AS MATERIALIZED/i.test(statement)
+        );
+        expect(batchedLocks).toHaveLength(2);
+        const membershipLock = batchedLocks.find(
+          statement => !/organization-group-policy/.test(statement)
+        );
+        const policyLock = batchedLocks.find(statement =>
+          /organization-group-policy/.test(statement)
+        );
+        expect(membershipLock).toMatch(/WITH ordered_locks AS MATERIALIZED/i);
+        expect(membershipLock).toMatch(/ORDER BY ord/i);
+        expect(membershipLock).toMatch(/hashtextextended/);
+        expect(policyLock).toMatch(/WITH ordered_locks AS MATERIALIZED/i);
+        expect(policyLock).toMatch(/ORDER BY ord/i);
+        expect(policyLock).toMatch(/organization-group-policy:/);
+        expect(policyLock).toMatch(/lower\(/i);
+
+        const rowLocks = selectStatements.filter(
+          statement => /organization_memberships/i.test(statement) && /for update/i.test(statement)
+        );
+        expect(rowLocks).toHaveLength(1);
+        expect(rowLocks[0]).toMatch(/order by .*organization_id/i);
+
+        const tombstoneDeletes = deleteStatements.filter(statement =>
+          /organization_membership_removals/i.test(statement)
+        );
+        expect(tombstoneDeletes).toHaveLength(1);
+
+        const remainingAddedTombstones = await db
+          .select({ id: organization_membership_removals.id })
+          .from(organization_membership_removals)
+          .where(
+            and(
+              eq(organization_membership_removals.kilo_user_id, target.id),
+              inArray(organization_membership_removals.organization_id, addIds)
+            )
+          );
+        expect(remainingAddedTombstones).toEqual([]);
+      } finally {
+        transactionSpy.mockRestore();
+        await cleanupChildOrganizations(children.map(child => child.id));
       }
     });
 

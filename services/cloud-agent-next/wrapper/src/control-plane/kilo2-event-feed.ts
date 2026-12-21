@@ -4,6 +4,7 @@ import { fetchKiloServer } from '../kilo-server-auth.js';
 import type { KiloEventFeed, KiloEventFeedOptions } from './kilo-event-feed.js';
 import {
   createKilo2Api,
+  KILO2_REQUEST_TIMEOUT_MS,
   kilo2EventSchema,
   kilo2FormSchema,
   kilo2PermissionSchema,
@@ -131,9 +132,12 @@ export async function* readKilo2Sse(
   }
 }
 
-export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFeed {
+export function createKilo2EventFeed(
+  options: KiloEventFeedOptions & { readTimeoutMs?: number }
+): KiloEventFeed {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([options.signal, lifetime.signal]);
+  const readTimeoutMs = options.readTimeoutMs ?? KILO2_REQUEST_TIMEOUT_MS;
   const api = createKilo2Api(options.source.server);
   const { session, messages, findEarlierParent } = createKilo2Reads(api, options.source.directory);
   const log = options.log ?? logToFile;
@@ -225,6 +229,37 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   let opened = false;
   let frames: AsyncGenerator<string> | undefined;
 
+  function createReadScope() {
+    const controller = new AbortController();
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    return {
+      signal: AbortSignal.any([signal, controller.signal]),
+      read<T>(start: () => Promise<T>): Promise<T> {
+        const timer = setTimeout(() => {
+          controller.abort(new Error(`Kilo v2 read timed out after ${readTimeoutMs}ms`));
+        }, readTimeoutMs);
+        timers.add(timer);
+        let promise: Promise<T>;
+        try {
+          promise = start();
+        } catch (error) {
+          clearTimeout(timer);
+          timers.delete(timer);
+          throw error;
+        }
+        return promise.finally(() => {
+          clearTimeout(timer);
+          timers.delete(timer);
+        });
+      },
+      close() {
+        for (const timer of timers) clearTimeout(timer);
+        timers.clear();
+        controller.abort();
+      },
+    };
+  }
+
   function emit(type: string, properties: Record<string, unknown>, directory?: string) {
     if (!signal.aborted)
       options.onEvent({
@@ -287,24 +322,31 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       // Envelope IDs do not identify permission requests. V2's event schema
       // omits the request ID; the pending list owns that identity.
       const permissionDirectory = directory ?? options.source.directory;
-      const pending = z.array(kilo2PermissionSchema).parse(
-        await api.data(`/api/permission/request?${kilo2LocationQuery(permissionDirectory)}`, {
-          signal,
-        })
-      );
-      const pendingIds = new Set(pending.map(request => request.id));
-      for (const [requestId, requestDirectory] of emittedPermissions)
-        if (requestDirectory === permissionDirectory && !pendingIds.has(requestId))
-          emittedPermissions.delete(requestId);
-      for (const request of pending) {
-        if (
-          request.sessionID === id &&
-          request.action === event.data.action &&
-          !emittedPermissions.has(request.id)
-        ) {
-          emittedPermissions.set(request.id, permissionDirectory);
-          emit('permission.asked', projectKilo2Permission(request), directory);
+      const reads = createReadScope();
+      try {
+        const pending = z.array(kilo2PermissionSchema).parse(
+          await reads.read(() =>
+            api.data(`/api/permission/request?${kilo2LocationQuery(permissionDirectory)}`, {
+              signal: reads.signal,
+            })
+          )
+        );
+        const pendingIds = new Set(pending.map(request => request.id));
+        for (const [requestId, requestDirectory] of emittedPermissions)
+          if (requestDirectory === permissionDirectory && !pendingIds.has(requestId))
+            emittedPermissions.delete(requestId);
+        for (const request of pending) {
+          if (
+            request.sessionID === id &&
+            request.action === event.data.action &&
+            !emittedPermissions.has(request.id)
+          ) {
+            emittedPermissions.set(request.id, permissionDirectory);
+            emit('permission.asked', projectKilo2Permission(request), directory);
+          }
         }
+      } finally {
+        reads.close();
       }
       return;
     }
@@ -376,13 +418,13 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       event.type.startsWith('session.step.') ||
       event.type.startsWith('session.tool.') ||
       event.type.startsWith('session.execution.');
-    const eventAbort = new AbortController();
-    const eventSignal = AbortSignal.any([signal, eventAbort.signal]);
-    const sessionPromise = readSession(id, refreshSession, eventSignal);
+    const reads = createReadScope();
+    const eventSignal = reads.signal;
+    const sessionPromise = reads.read(() => readSession(id, refreshSession, eventSignal));
     sessionPromise.catch(() => undefined);
     const syntheticPromise =
       event.type === 'session.synthetic'
-        ? (async () => {
+        ? reads.read(async () => {
             const messageID = syntheticEventIdSchema.parse(event.id).replace(/^evt_/, 'msg_');
             const message = kilo2MessageSchema.parse(
               await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
@@ -392,10 +434,12 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
             if (message.id !== messageID || message.type !== 'synthetic')
               throw new Error('Native notice identity mismatch');
             return message;
-          })()
+          })
         : undefined;
     syntheticPromise?.catch(() => undefined);
-    const messageHistoryPromise = readsMessageHistory ? messages(id, eventSignal) : undefined;
+    const messageHistoryPromise = readsMessageHistory
+      ? reads.read(() => messages(id, eventSignal))
+      : undefined;
     messageHistoryPromise?.catch(() => undefined);
     try {
       const info = await sessionPromise;
@@ -453,11 +497,14 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
           // It must not suppress a later full projection.
           if (stepStart && message.id !== event.data.assistantMessageID) continue;
           if (role === 'assistant' && parentID === undefined && !parentUnresolved && lookback) {
+            const cursor = lookback;
             try {
-              const found = await findEarlierParent(
-                id,
-                lookback,
-                AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
+              const found = await reads.read(() =>
+                findEarlierParent(
+                  id,
+                  cursor,
+                  AbortSignal.any([eventSignal, AbortSignal.timeout(2000)])
+                )
               );
               if ('parentID' in found) parentID = found.parentID;
               else {
@@ -467,7 +514,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
                 );
               }
             } catch (error) {
-              if (signal.aborted) throw error;
+              if (signal.aborted || eventSignal.aborted) throw error;
               log(
                 `kilo2 feed phase=parent_lookup_failed sessionID=${id} messageID=${message.id} error=${error instanceof Error ? error.message : String(error)}`
               );
@@ -504,7 +551,7 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         }
       }
     } finally {
-      eventAbort.abort();
+      reads.close();
       if (event.type === 'session.retry.scheduled') {
         const retry = retryStatusSchema.parse(event.data);
         emit(

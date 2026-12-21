@@ -58,8 +58,11 @@ export type BenchmarkCaseStop = { reason: BenchmarkCaseStopReason; status: numbe
  * an absent header is allowed for those. If the gateway ever answers an admitted call
  * without its admission header, this rule must change together with the wire contract.
  */
-export function trustedCaseStop(response: Response): BenchmarkCaseStop | null {
-  const admission = response.headers.get(BENCHMARK_ADMISSION_HEADER);
+export function trustedCaseStop(
+  response: Response,
+  admissionHeader: string = BENCHMARK_ADMISSION_HEADER
+): BenchmarkCaseStop | null {
+  const admission = response.headers.get(admissionHeader);
   if (admission !== null && admission !== 'refused') return null;
   const value = response.headers.get(BENCHMARK_CASE_STOP_HEADER);
   return isBenchmarkCaseStopReason(value) ? { reason: value, status: response.status } : null;

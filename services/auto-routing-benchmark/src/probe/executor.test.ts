@@ -1,5 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_MODEL_REQUEST_ID_HEADER,
+} from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CatalogModel } from '../platform-models';
 import {
@@ -933,7 +937,11 @@ describe('runCancellableProbeCase', () => {
     const forwarded = JSON.parse(await sent[0].clone().text());
     expect(forwarded.endpoint).toBe('responses');
     expect(forwarded.execution).toEqual(cancellableExecution);
-    expect(forwarded.inference).toEqual(cancellableInference);
+    expect(forwarded.inference).toEqual({
+      ...cancellableInference,
+      admissionHeader: BENCHMARK_ADMISSION_HEADER,
+      modelRequestIdHeader: BENCHMARK_MODEL_REQUEST_ID_HEADER,
+    });
     expect(forwarded.timeoutMs).toBe(PROBE_TIMEOUT_MS);
     expect(JSON.parse(forwarded.body)).toMatchObject({ model });
   });

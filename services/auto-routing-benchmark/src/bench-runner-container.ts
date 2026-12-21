@@ -1,5 +1,6 @@
 import { Container } from '@cloudflare/containers';
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BenchmarkInferenceApiSchema,
@@ -81,6 +82,14 @@ const CaseInferenceSchema = z.object({
   authorization: z.string().regex(/^Bearer \S+$/),
   invocation: z.string().regex(/^[A-Za-z0-9_-]+$/),
   invocationHeader: z
+    .string()
+    .regex(/^[a-z0-9!#$%&'*+.^_`|~-]+$/)
+    .optional(),
+  admissionHeader: z
+    .string()
+    .regex(/^[a-z0-9!#$%&'*+.^_`|~-]+$/)
+    .optional(),
+  modelRequestIdHeader: z
     .string()
     .regex(/^[a-z0-9!#$%&'*+.^_`|~-]+$/)
     .optional(),
@@ -819,6 +828,9 @@ export class BenchRunnerContainer extends Container<Env> {
     const parsed = ProbeRequestSchema.safeParse(payload);
     if (!parsed.success) return runnerState('invalid', 400);
     const { execution, endpoint, inference, body, timeoutMs } = parsed.data;
+    const admissionHeader = inference.admissionHeader ?? BENCHMARK_ADMISSION_HEADER;
+    const modelRequestIdHeader =
+      inference.modelRequestIdHeader ?? BENCHMARK_MODEL_REQUEST_ID_HEADER;
     if (await this.isGenerationCancelled(execution)) return runnerState('cancelled', 409);
     const admission = await this.admission(execution);
     if (!admission.live) {
@@ -846,7 +858,7 @@ export class BenchRunnerContainer extends Container<Env> {
         headers: {
           authorization: inference.authorization,
           [inference.invocationHeader ?? BENCHMARK_CASE_HEADER]: inference.invocation,
-          [BENCHMARK_MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
+          [modelRequestIdHeader]: crypto.randomUUID(),
           'content-type': 'application/json',
           accept: 'text/event-stream',
         },
@@ -861,7 +873,7 @@ export class BenchRunnerContainer extends Container<Env> {
       }
       // A Worker refusal (no payer, paused, superseded) carries a trusted stop; an admitted
       // upstream reply never does, so a provider body cannot stop the case.
-      const stop = trustedCaseStop(response);
+      const stop = trustedCaseStop(response, admissionHeader);
       const headers: Record<string, string> = {
         'content-type': response.headers.get('content-type') ?? 'application/json',
       };

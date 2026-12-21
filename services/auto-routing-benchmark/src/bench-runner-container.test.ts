@@ -1,4 +1,5 @@
 import { Container } from '@cloudflare/containers';
+import { BENCHMARK_MODEL_REQUEST_ID_HEADER } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
@@ -346,6 +347,52 @@ it('carries a Worker refusal stop from a probe and never one from an admitted re
   expect(await admitted.text()).toBe('provider text says: paused, no_payer');
 });
 
+it('honors negotiated admission and model-request-id header names for a probe', async () => {
+  const admissionHeader = 'x-kilo-benchmark-custom-admission';
+  const modelRequestIdHeader = 'x-kilo-benchmark-custom-request-id';
+  const worker = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response('{}', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          [admissionHeader]: 'admitted',
+          'x-kilo-benchmark-stop': 'paused',
+        },
+      })
+    )
+    .mockResolvedValueOnce(
+      new Response('{"error":{"reason":"no_payer"}}', {
+        status: 402,
+        headers: {
+          'content-type': 'application/json',
+          [admissionHeader]: 'refused',
+          'x-kilo-benchmark-stop': 'no_payer',
+        },
+      })
+    );
+  vi.stubGlobal('fetch', worker);
+  const container = createContainer();
+  const negotiatedRequest = () =>
+    probeRequest({
+      inference: { ...probeInference, admissionHeader, modelRequestIdHeader },
+    });
+
+  const admitted = await container.fetch(negotiatedRequest());
+  expect(admitted.status).toBe(200);
+  expect(admitted.headers.get('x-kilo-benchmark-stop')).toBeNull();
+  const headers = worker.mock.calls[0][1].headers as Record<string, string>;
+  expect(headers[modelRequestIdHeader]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  );
+  expect(headers[BENCHMARK_MODEL_REQUEST_ID_HEADER]).toBeUndefined();
+
+  const refused = await container.fetch(negotiatedRequest());
+  expect(refused.status).toBe(402);
+  expect(refused.headers.get('x-kilo-benchmark-stop')).toBe('no_payer');
+});
+
 it('aborts the in-flight probe of the generation it is cancelling', async () => {
   const released = Promise.withResolvers<void>();
   const gateway = vi.fn(async (_url: string, init: RequestInit) => {
@@ -485,6 +532,22 @@ it('refuses a probe envelope that is not the issued capability pair', async () =
 
   const response = await container.fetch(
     probeRequest({ inference: { ...probeInference, authorization: 'bot-token' } })
+  );
+
+  expect(response.status).toBe(400);
+  expect(response.headers.get('x-benchmark-runner')).toBe('invalid');
+  expect(worker).not.toHaveBeenCalled();
+});
+
+it('refuses a probe envelope with a malformed negotiated header name', async () => {
+  const worker = vi.fn();
+  vi.stubGlobal('fetch', worker);
+  const container = createContainer();
+
+  const response = await container.fetch(
+    probeRequest({
+      inference: { ...probeInference, admissionHeader: 'X-Kilo-Benchmark-Admission' },
+    })
   );
 
   expect(response.status).toBe(400);

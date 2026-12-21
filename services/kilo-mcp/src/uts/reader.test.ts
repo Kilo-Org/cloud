@@ -212,6 +212,14 @@ describe('UTS reader workload-oidc service account admission', () => {
     );
     expect(noOrg).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
 
+    const legacyBot = await signedReader.read(
+      mint({ sub: 'bot-sa-legacy-org-account', org: orgId }),
+      new Request(developmentResource, { method: 'POST' }),
+      signedDeployment,
+      () => {}
+    );
+    expect(legacyBot.kind).toBe('accepted');
+
     const humanSub = await signedReader.read(
       mint({ sub: 'user-human-123', org: orgId }),
       new Request('http://localhost:8815/mcp', { method: 'POST' }),

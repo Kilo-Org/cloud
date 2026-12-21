@@ -25,13 +25,21 @@ export function internalBotUserEmail<Slug extends string>(
   return `${slug}-internal-bot@${BOT_EMAIL_DOMAIN}`;
 }
 
-/** Managed service accounts are organization-owned bot users with a lowercase UUID suffix. */
+/**
+ * Managed service accounts are organization-owned bot users. New ids use a lowercase UUID suffix;
+ * existing stored rows may carry legacy `bot-sa-` prefixed ids accepted by the UTS SQL constraint
+ * (`LIKE 'bot-sa-%'`, length up to 128).
+ */
 export const SERVICE_ACCOUNT_USER_ID_PREFIX = 'bot-sa-';
 export const SERVICE_ACCOUNT_EMAIL_DOMAIN = BOT_EMAIL_DOMAIN;
+export const SERVICE_ACCOUNT_USER_ID_MAX_LENGTH = 128;
 export const SERVICE_ACCOUNT_USER_ID_PATTERN =
   /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export const ServiceAccountUserIdSchema = z.string().regex(SERVICE_ACCOUNT_USER_ID_PATTERN);
+export const ServiceAccountUserIdSchema = z
+  .string()
+  .max(SERVICE_ACCOUNT_USER_ID_MAX_LENGTH)
+  .refine(isServiceAccountUserId, 'must be a service account user id');
 
 export function serviceAccountUserId(serviceAccountId: string): string {
   return `${SERVICE_ACCOUNT_USER_ID_PREFIX}${serviceAccountId}`;
@@ -42,7 +50,11 @@ export function serviceAccountEmail(serviceAccountId: string): string {
 }
 
 export function isServiceAccountUserId(userId: string): boolean {
-  return SERVICE_ACCOUNT_USER_ID_PATTERN.test(userId);
+  return (
+    SERVICE_ACCOUNT_USER_ID_PATTERN.test(userId) ||
+    (userId.startsWith(SERVICE_ACCOUNT_USER_ID_PREFIX) &&
+      userId.length <= SERVICE_ACCOUNT_USER_ID_MAX_LENGTH)
+  );
 }
 
 /**

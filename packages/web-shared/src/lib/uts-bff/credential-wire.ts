@@ -52,7 +52,7 @@ export const CredentialRowSchema = CreatedPatSchema.pick({
 }).extend({
   stops_at: z.iso.datetime({ offset: true }).optional(),
   last_used_at: z.iso.datetime({ offset: true }).nullable(),
-  bot_user_id: z.string().nullable().optional(),
+  bot_user_id: ServiceAccountUserIdSchema.nullable().optional(),
 });
 
 export const CredentialListSchema = z.strictObject({ keys: z.array(CredentialRowSchema) });

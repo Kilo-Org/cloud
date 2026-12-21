@@ -170,6 +170,7 @@ import {
   INTERNAL_BOT_USER_ID_PREFIX,
   InternalBotUserIdSchema,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_MAX_LENGTH,
   SERVICE_ACCOUNT_USER_ID_PATTERN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   ServiceAccountUserIdSchema,
@@ -2544,23 +2545,33 @@ describe('the canonical bot identity contract', () => {
     expect(BOT_EMAIL_DOMAIN).toBe('kilocode.internal');
   });
 
-  it('enforces the canonical lowercase UUID service account id everywhere', () => {
+  it('accepts canonical and legacy service account ids and rejects unrelated ids', () => {
     const valid = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    const maxLengthLegacy = `${SERVICE_ACCOUNT_USER_ID_PREFIX}${'a'.repeat(
+      SERVICE_ACCOUNT_USER_ID_MAX_LENGTH - SERVICE_ACCOUNT_USER_ID_PREFIX.length
+    )}`;
     expect(SERVICE_ACCOUNT_USER_ID_PATTERN.source).toBe(
       '^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     );
-    expect(isServiceAccountUserId(valid)).toBe(true);
-    expect(ServiceAccountUserIdSchema.parse(valid)).toBe(valid);
-    for (const malformed of [
+    for (const accepted of [
+      valid,
       'bot-sa-not-a-uuid',
-      'bot-sa-11111111-1111-4111-8111-11111111111',
-      'bot-sa-11111111-1111-4111-8111-1111111111111',
       `bot-sa-${SERVICE_ACCOUNT_UUID.toUpperCase()}`,
-      `bot-internal-${SERVICE_ACCOUNT_UUID}`,
-      'oauth/google-12345',
+      'bot-sa-legacy-org-account',
+      maxLengthLegacy,
     ]) {
-      expect(isServiceAccountUserId(malformed)).toBe(false);
-      expect(ServiceAccountUserIdSchema.safeParse(malformed).success).toBe(false);
+      expect(isServiceAccountUserId(accepted)).toBe(true);
+      expect(ServiceAccountUserIdSchema.parse(accepted)).toBe(accepted);
+    }
+    for (const rejected of [
+      `bot-internal-${SERVICE_ACCOUNT_UUID}`,
+      `bot-webhook-${SERVICE_ACCOUNT_UUID}`,
+      `bot-ci-${SERVICE_ACCOUNT_UUID}`,
+      'oauth/google-12345',
+      `${maxLengthLegacy}a`,
+    ]) {
+      expect(isServiceAccountUserId(rejected)).toBe(false);
+      expect(ServiceAccountUserIdSchema.safeParse(rejected).success).toBe(false);
     }
   });
 

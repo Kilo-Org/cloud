@@ -20,8 +20,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
   serviceAccountEmail,
   serviceAccountUserId,
 } from '@kilocode/uts-contracts';
@@ -29,13 +27,6 @@ import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizati
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-export {
-  SERVICE_ACCOUNT_EMAIL_DOMAIN,
-  SERVICE_ACCOUNT_USER_ID_PREFIX,
-  isServiceAccountUserId,
-  serviceAccountEmail,
-  serviceAccountUserId,
-};
 export const DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
 export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
 export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';

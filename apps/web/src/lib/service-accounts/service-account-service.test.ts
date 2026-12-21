@@ -4,13 +4,13 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import {
-  createOrganizationServiceAccount,
   isServiceAccountUserId,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   serviceAccountEmail,
   serviceAccountUserId,
-} from './service-account-service';
+} from '@kilocode/uts-contracts';
+import { createOrganizationServiceAccount } from './service-account-service';
 
 it('creates a service account with both email fields populated before backfill', async () => {
   const owner = await insertTestUser();
@@ -38,6 +38,7 @@ describe('service-account-service identity helpers', () => {
     const userId = serviceAccountUserId(sampleId);
     expect(userId).toBe(`${SERVICE_ACCOUNT_USER_ID_PREFIX}${sampleId}`);
     expect(isServiceAccountUserId(userId)).toBe(true);
+    expect(isServiceAccountUserId('bot-sa-legacy-org-account')).toBe(true);
     expect(serviceAccountEmail(sampleId)).toBe(`sa-${sampleId}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`);
   });
 

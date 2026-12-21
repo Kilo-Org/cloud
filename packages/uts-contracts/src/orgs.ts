@@ -1,6 +1,7 @@
 import { STS_WEB_UTS_ORGS_LIST } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_SIGNIN_ADMISSIONS_SETTLED, type UtsSignInAdmission } from './signin-admission';
+import { ServiceAccountUserIdSchema } from './bot-identities';
 import {
   OrgRoleSchema,
   SourceVersionSchema,
@@ -39,7 +40,7 @@ export const UTS_ORGS_LIST_MAX = 500;
 export const UTS_ORG_SERVICE_ACCOUNTS_MAX = 100;
 
 export const UtsOrgServiceAccountSchema = z.strictObject({
-  kiloUserId: z.string().min(1).max(128),
+  kiloUserId: ServiceAccountUserIdSchema,
   name: z.string().min(1).max(100),
 });
 export type UtsOrgServiceAccount = z.output<typeof UtsOrgServiceAccountSchema>;

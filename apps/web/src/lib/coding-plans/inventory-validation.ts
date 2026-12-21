@@ -12,14 +12,13 @@ import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-share
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   BytePlusControlPlaneError,
+  hasBytePlusManagementCredentials,
   listBytePlusSeatsByUsername,
 } from '@/lib/coding-plans/byteplus-control-plane';
 import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
-import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logWarning = sentryLogger('coding-plans-inventory-validation', 'warning');
@@ -94,16 +93,7 @@ async function validateBytePlusCodingPlanCredential(
   planId: CodingPlanId,
   upstreamUsername: string
 ): Promise<CodingPlanCredentialValidationResult> {
-  if (
-    !(
-      serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
-      getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
-    ) ||
-    !(
-      serverSecretFromSts('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID') ||
-      getEnvVariable('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID').trim()
-    )
-  ) {
+  if (!hasBytePlusManagementCredentials()) {
     logBytePlusValidationFailure('configuration', 'missing_management_credentials', {
       code: 'configuration',
     });

@@ -8,6 +8,7 @@ import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-valid
 const mockDirectModel = jest.fn((modelId: string) => ({ directModelId: modelId }));
 
 jest.mock('@/lib/coding-plans/byteplus-control-plane', () => ({
+  ...jest.requireActual('@/lib/coding-plans/byteplus-control-plane'),
   BytePlusControlPlaneError: class BytePlusControlPlaneError extends Error {
     code = 'application';
   },
@@ -206,6 +207,34 @@ describe('validateCodingPlanCredential', () => {
       username: 'byteplus-plan-123',
       bizInfo: 'Lite',
     });
+  });
+
+  it.each([
+    ['access key id', 'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'],
+    ['secret access key', 'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY'],
+  ])('rejects BytePlus validation when the %s is blank', async (_, name) => {
+    process.env[name] = ' \t';
+
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      })
+    ).resolves.toEqual({ valid: false });
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(listBytePlusSeatsByUsername).not.toHaveBeenCalled();
+    expect(mockLogWarning).toHaveBeenCalledWith(
+      'BytePlus coding plan inventory validation failed',
+      {
+        providerId: 'byteplus-coding',
+        stage: 'configuration',
+        reason: 'missing_management_credentials',
+        code: 'configuration',
+      }
+    );
   });
 
   it('accepts BytePlus Pro credentials through the same direct provider validation', async () => {

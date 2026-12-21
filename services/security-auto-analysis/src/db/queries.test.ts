@@ -2,6 +2,13 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  isActiveSecurityAnalysisLifecycle,
+  isSecurityAnalysisPreStartSkipFailureCode,
+  isTerminalSecurityAnalysisLifecycle,
+  normalizeSecurityAnalysisQueueStatus,
+  queueStatusForSecurityAnalysisLifecycle,
+} from '@kilocode/db';
 import { resolveSecurityAgentModels } from '../types.js';
 import {
   claimRowsForOwner,
@@ -126,6 +133,35 @@ describe('resolveAutoAnalysisActor', () => {
     });
     expect(user.state.selectCount).toBe(1);
     expect(user.state.orderBy).toHaveLength(0);
+  });
+});
+
+describe('canonical security analysis lifecycle contract', () => {
+  it('projects every started lifecycle state deterministically onto the queue status', () => {
+    expect(queueStatusForSecurityAnalysisLifecycle('pending')).toBe('pending');
+    expect(queueStatusForSecurityAnalysisLifecycle('running')).toBe('running');
+    expect(queueStatusForSecurityAnalysisLifecycle('completed')).toBe('completed');
+    expect(queueStatusForSecurityAnalysisLifecycle('failed')).toBe('failed');
+    expect(queueStatusForSecurityAnalysisLifecycle(null)).toBeNull();
+  });
+
+  it('classifies active and terminal finding states consistently', () => {
+    expect(isActiveSecurityAnalysisLifecycle('pending')).toBe(true);
+    expect(isActiveSecurityAnalysisLifecycle('running')).toBe(true);
+    expect(isActiveSecurityAnalysisLifecycle('completed')).toBe(false);
+    expect(isTerminalSecurityAnalysisLifecycle('completed')).toBe(true);
+    expect(isTerminalSecurityAnalysisLifecycle('failed')).toBe(true);
+    expect(isTerminalSecurityAnalysisLifecycle(null)).toBe(false);
+    expect(normalizeSecurityAnalysisQueueStatus('unexpected')).toBe('pending');
+    expect(normalizeSecurityAnalysisQueueStatus('queued')).toBe('queued');
+  });
+
+  it('classifies pre-start skip failure codes that must not project a terminal finding', () => {
+    expect(isSecurityAnalysisPreStartSkipFailureCode('SKIPPED_ALREADY_IN_PROGRESS')).toBe(true);
+    expect(isSecurityAnalysisPreStartSkipFailureCode('SKIPPED_NO_LONGER_ELIGIBLE')).toBe(true);
+    expect(isSecurityAnalysisPreStartSkipFailureCode('REOPEN_LOOP_GUARD')).toBe(true);
+    expect(isSecurityAnalysisPreStartSkipFailureCode('INVALID_CONFIG')).toBe(false);
+    expect(isSecurityAnalysisPreStartSkipFailureCode(null)).toBe(false);
   });
 });
 
@@ -487,6 +523,22 @@ describe('updateQueueFromPending', () => {
     expect(query.sql).toContain('last_error_redacted IS DISTINCT FROM');
     expect(query.params).toContain(true);
     expect(query.params).toContain(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
+    // The canonical finding lifecycle is projected in the same statement.
+    expect(query.sql).toContain('finding_update AS');
+    expect(query.sql).toContain('UPDATE security_findings AS f');
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain("WHEN 'queued' THEN NULL");
+    expect(query.sql).toContain('ignored_reason NOT LIKE');
+    // Pre-start skip settlements leave the canonical finding lifecycle untouched.
+    expect(query.sql).toContain('q.failure_code');
+    expect(query.sql).toContain('NOT IN');
+    expect(query.params).toEqual(
+      expect.arrayContaining([
+        'SKIPPED_ALREADY_IN_PROGRESS',
+        'SKIPPED_NO_LONGER_ELIGIBLE',
+        'REOPEN_LOOP_GUARD',
+      ])
+    );
   });
 
   it('does not guard ordinary queue transitions', async () => {
@@ -505,6 +557,30 @@ describe('updateQueueFromPending', () => {
     const query = render(execute, 0);
     expect(query.sql).toContain('failure_code IS DISTINCT FROM');
     expect(query.params).toContain(false);
+    expect(query.sql).toContain('finding_update AS');
+    expect(query.sql).toContain("WHEN 'failed' THEN 'failed'");
+    expect(query.sql).toContain('analysis_completed_at');
+  });
+
+  it('projects requeues and terminal settlements onto active findings only', async () => {
+    const requeue = createClaimDb([{ rows: [{ attempt_count: 2 }] }]);
+    await updateQueueFromPending(requeue.db, {
+      rowId: 'queue-row-1',
+      claimToken: 'claim-token',
+      status: 'queued',
+      failureCode: null,
+      errorMessage: null,
+      incrementAttempt: false,
+      nextRetryAt: null,
+    });
+    const requeueSql = render(requeue.execute, 0).sql;
+    expect(requeueSql).toContain('UPDATE security_findings AS f');
+    expect(requeueSql).toContain("WHEN 'queued' THEN NULL");
+    expect(requeueSql).toContain("WHEN 'failed' THEN 'failed'");
+    expect(requeueSql).toContain("WHEN 'completed' THEN 'completed'");
+    expect(requeueSql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(requeueSql).toContain('q.failure_code');
+    expect(requeueSql).toContain('NOT IN');
   });
 });
 
@@ -557,6 +633,15 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       failedRunningCount: 2,
     });
     expect(execute).toHaveBeenCalledTimes(5);
+    const statements = execute.mock.calls.map(call => dialect.sqlToQuery(call[0] as SQL).sql);
+    // Recovery projects canonical finding status into the queue and uses the
+    // same guarded finding transition for terminal outcomes.
+    expect(statements[0]).toContain('UPDATE security_analysis_queue AS q');
+    expect(statements[0]).toContain('f.analysis_status');
+    expect(statements[1]).toContain('UPDATE security_findings AS f');
+    expect(statements[2]).toContain('UPDATE security_findings AS f');
+    expect(statements[4]).toContain('UPDATE security_findings AS f');
+    expect(statements[4]).toContain("WHEN 'failed' THEN 'failed'");
   });
 
   it('leaves fresh rows untouched when reconciliation queries return no stale rows', async () => {

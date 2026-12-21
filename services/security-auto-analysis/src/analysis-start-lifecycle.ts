@@ -11,6 +11,11 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { sql, type SQL } from 'drizzle-orm';
+import {
+  normalizeSecurityAnalysisQueueStatus,
+  securityAnalysisFindingProjectionFromQueueSql,
+  securityAnalysisNotSupersededGuardSql,
+} from '@kilocode/db';
 import type { AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export type AnalysisStartLifecycleClaim =
@@ -64,19 +69,6 @@ export type AnalysisCallbackLifecycleOutcome =
       failureCode: AutoAnalysisFailureCode | null;
       errorMessage: string | null;
     };
-
-type AnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
-
-/** The database column is text; normalize it to the states the queue actually uses. */
-function analysisQueueStatus(value: string): AnalysisQueueStatus {
-  return value === 'queued' ||
-    value === 'pending' ||
-    value === 'running' ||
-    value === 'completed' ||
-    value === 'failed'
-    ? value
-    : 'pending';
-}
 
 type TerminalAnalysisAuditOutcome =
   | { type: 'completed'; analysis: SecurityFindingAnalysis }
@@ -137,8 +129,6 @@ const terminalAuditFindingColumns = sql`
   session_id,
   analysis_completed_at::text AS analysis_completed_at
 `;
-
-const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%')`;
 
 function toAnalysisAuditOwner(
   finding: Pick<TerminalAuditFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
@@ -296,18 +286,16 @@ export async function transitionAnalysisCallbackLifecycle(
     const findingSet =
       outcome.type === 'completed'
         ? sql`
-            analysis_status = 'completed',
-            analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
-            analysis_error = NULL,
-            analysis_completed_at = now(),
-            updated_at = now()
+            ${securityAnalysisFindingProjectionFromQueueSql({
+              queueStatus: sql`'completed'::text`,
+              errorMessage: sql`NULL`,
+            })},
+            analysis = ${JSON.stringify(outcome.analysis)}::jsonb
           `
-        : sql`
-            analysis_status = 'failed',
-            analysis_error = ${outcome.errorMessage},
-            analysis_completed_at = now(),
-            updated_at = now()
-          `;
+        : securityAnalysisFindingProjectionFromQueueSql({
+            queueStatus: sql`'failed'::text`,
+            errorMessage: sql`${outcome.errorMessage}`,
+          });
     const queueStatus = outcome.type === 'completed' ? 'completed' : 'failed';
     const queueFailureCode = outcome.type === 'completed' ? null : outcome.failureCode;
     const queueErrorMessage = outcome.type === 'completed' ? null : outcome.errorMessage;
@@ -339,7 +327,7 @@ export async function transitionAnalysisCallbackLifecycle(
         SET ${findingSet}
         WHERE id = ${params.findingId}::uuid
           AND EXISTS (SELECT 1 FROM previous_finding)
-          AND ${ignoredReasonGuard}
+          AND ${securityAnalysisNotSupersededGuardSql}
         RETURNING ${terminalAuditFindingColumns}
       ),
       superseded_clear AS (
@@ -469,7 +457,7 @@ export async function transitionAnalysisStartLifecycle(
         SET ${findingSet}
         WHERE id = ${claim.findingId}::uuid
           AND EXISTS (SELECT 1 FROM queue_lock)
-          AND ${ignoredReasonGuard}
+          AND ${securityAnalysisNotSupersededGuardSql}
         RETURNING id
       ),
       queue_update AS (
@@ -491,7 +479,7 @@ export async function transitionAnalysisStartLifecycle(
     }
     return {
       transitioned: true,
-      fromState: analysisQueueStatus(row.from_state),
+      fromState: normalizeSecurityAnalysisQueueStatus(row.from_state),
       attemptCount: row.attempt_count ?? null,
     };
   }
@@ -523,7 +511,7 @@ export async function transitionAnalysisStartLifecycle(
         SET ${findingSet}
         WHERE id = ${claim.findingId}::uuid
           AND EXISTS (SELECT 1 FROM previous_finding)
-          AND ${ignoredReasonGuard}
+          AND ${securityAnalysisNotSupersededGuardSql}
         RETURNING ${terminalAuditFindingColumns}
       ),
       queue_update AS (
@@ -566,7 +554,7 @@ export async function transitionAnalysisStartLifecycle(
 
     return {
       transitioned: true,
-      fromState: analysisQueueStatus(row.from_state),
+      fromState: normalizeSecurityAnalysisQueueStatus(row.from_state),
       attemptCount: row.attempt_count ?? null,
     };
   });
@@ -591,35 +579,28 @@ function shouldIncrementAttempt(
 function startFindingSet(outcome: AnalysisStartLifecycleOutcome): SQL {
   if (outcome.type === 'triage-only-completed') {
     return sql`
-      analysis_status = 'completed',
-      analysis = ${JSON.stringify(outcome.analysis)}::jsonb,
-      analysis_error = NULL,
-      analysis_completed_at = now(),
-      updated_at = now()
+      ${securityAnalysisFindingProjectionFromQueueSql({
+        queueStatus: sql`'completed'::text`,
+        errorMessage: sql`NULL`,
+      })},
+      analysis = ${JSON.stringify(outcome.analysis)}::jsonb
     `;
   }
 
   if (outcome.type === 'start-failed') {
-    return outcome.queueStatus === 'failed'
-      ? sql`
-          analysis_status = 'failed',
-          analysis_error = ${outcome.errorMessage},
-          analysis_completed_at = now(),
-          updated_at = now()
-        `
-      : sql`
-          analysis_status = NULL,
-          analysis_error = NULL,
-          analysis_completed_at = NULL,
-          updated_at = now()
-        `;
+    return securityAnalysisFindingProjectionFromQueueSql({
+      queueStatus: sql`${outcome.queueStatus}::text`,
+      errorMessage: sql`${outcome.errorMessage}`,
+    });
   }
 
   return sql`
-    analysis_status = 'running',
+    ${securityAnalysisFindingProjectionFromQueueSql({
+      queueStatus: sql`'running'::text`,
+      errorMessage: sql`NULL`,
+    })},
     session_id = ${outcome.cloudAgentSessionId},
     cli_session_id = ${outcome.kiloSessionId},
-    analysis_started_at = coalesce(analysis_started_at, now()),
-    updated_at = now()
+    analysis_started_at = coalesce(analysis_started_at, now())
   `;
 }

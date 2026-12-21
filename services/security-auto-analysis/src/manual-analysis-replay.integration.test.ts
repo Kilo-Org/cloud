@@ -723,7 +723,7 @@ describe('manual analysis command replay', () => {
           ? expect.objectContaining({ status: 'ready' })
           : operation === 'reserve'
             ? 'written'
-            : { transitioned: true }
+            : expect.objectContaining({ transitioned: true })
       );
     }
   );

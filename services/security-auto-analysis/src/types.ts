@@ -18,27 +18,8 @@ export type AnalysisMode = SecurityAgentConfig['analysis_mode'];
 export type AutoAnalysisMinSeverity = SecurityAgentConfig['auto_analysis_min_severity'];
 export type AutoRemediationMinSeverity = SecurityAgentConfig['auto_remediation_min_severity'];
 
-export const AutoAnalysisFailureCodeSchema = z.enum([
-  'NETWORK_TIMEOUT',
-  'UPSTREAM_5XX',
-  'TEMP_TOKEN_FAILURE',
-  'START_CALL_AMBIGUOUS',
-  'REQUEUE_TEMPORARY_PRECONDITION',
-  'ACTOR_RESOLUTION_FAILED',
-  'GITHUB_TOKEN_UNAVAILABLE',
-  'INVALID_CONFIG',
-  'MISSING_OWNERSHIP',
-  'PERMISSION_DENIED_PERMANENT',
-  'UNSUPPORTED_SEVERITY',
-  'INSUFFICIENT_CREDITS',
-  'STATE_GUARD_REJECTED',
-  'SKIPPED_ALREADY_IN_PROGRESS',
-  'SKIPPED_NO_LONGER_ELIGIBLE',
-  'REOPEN_LOOP_GUARD',
-  'RUN_LOST',
-]);
-
-export type AutoAnalysisFailureCode = z.infer<typeof AutoAnalysisFailureCodeSchema>;
+export { AutoAnalysisFailureCodeSchema } from '@kilocode/db';
+export type { AutoAnalysisFailureCode } from '@kilocode/db';
 
 export type QueueOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
 export type ActorResolutionMode = 'owner' | 'member_fallback';

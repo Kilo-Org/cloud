@@ -17,6 +17,7 @@ import {
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
   settlePreparedActiveRestartClaim,
+  updateQueueFromPending,
 } from './queries.js';
 import { transitionAnalysisCallbackLifecycle } from '../analysis-start-lifecycle.js';
 
@@ -1029,6 +1030,113 @@ describe('security analysis durable database invariants', () => {
     await expect(discoverDueOwners(client.db as never, 10)).resolves.not.toContainEqual({
       type: 'user',
       id: testUserId,
+    });
+  });
+
+  it('projects queue settlement and requeue onto the canonical finding lifecycle', async () => {
+    const terminalId = await insertFinding('queue-terminal-projection', 'pending');
+    const requeueId = await insertFinding('queue-requeue-projection', 'running');
+    const unstartedId = await insertFinding('queue-pre-start-failure', null);
+    const preStartSkipActiveId = await insertFinding('queue-pre-start-skip-active', 'running');
+    const inserted = await client.db
+      .insert(security_analysis_queue)
+      .values(
+        [terminalId, requeueId, unstartedId, preStartSkipActiveId].map((findingId, index) => ({
+          finding_id: findingId,
+          owned_by_user_id: testUserId,
+          queue_status: 'pending',
+          severity_rank: 1,
+          queued_at: '2026-05-18T08:00:00.000Z',
+          claimed_at: '2026-05-18T08:00:00.000Z',
+          claimed_by_job_id: `job-${index}`,
+          claim_token: `claim-${index}`,
+        }))
+      )
+      .returning({
+        id: security_analysis_queue.id,
+        findingId: security_analysis_queue.finding_id,
+      });
+    const idByFinding = new Map(inserted.map(row => [row.findingId, row.id]));
+    const claimByFinding = new Map([
+      [terminalId, 'claim-0'],
+      [requeueId, 'claim-1'],
+      [unstartedId, 'claim-2'],
+      [preStartSkipActiveId, 'claim-3'],
+    ]);
+
+    await expect(
+      updateQueueFromPending(client.db as never, {
+        rowId: idByFinding.get(terminalId)!,
+        claimToken: claimByFinding.get(terminalId)!,
+        status: 'failed',
+        failureCode: 'INVALID_CONFIG',
+        errorMessage: 'terminal projection failure',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    ).resolves.toEqual({ updated: true, attemptCount: 1 });
+    await expect(
+      updateQueueFromPending(client.db as never, {
+        rowId: idByFinding.get(requeueId)!,
+        claimToken: claimByFinding.get(requeueId)!,
+        status: 'queued',
+        failureCode: null,
+        errorMessage: null,
+        incrementAttempt: false,
+        nextRetryAt: null,
+      })
+    ).resolves.toEqual({ updated: true, attemptCount: 0 });
+    await expect(
+      updateQueueFromPending(client.db as never, {
+        rowId: idByFinding.get(unstartedId)!,
+        claimToken: claimByFinding.get(unstartedId)!,
+        status: 'failed',
+        failureCode: 'INVALID_CONFIG',
+        errorMessage: 'pre-start failure',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    ).resolves.toEqual({ updated: true, attemptCount: 1 });
+    await expect(
+      updateQueueFromPending(client.db as never, {
+        rowId: idByFinding.get(preStartSkipActiveId)!,
+        claimToken: claimByFinding.get(preStartSkipActiveId)!,
+        status: 'completed',
+        failureCode: 'SKIPPED_ALREADY_IN_PROGRESS',
+        errorMessage: 'analysis already in progress',
+        incrementAttempt: false,
+        nextRetryAt: null,
+      })
+    ).resolves.toEqual({ updated: true, attemptCount: 0 });
+
+    const findings = await client.db
+      .select({
+        id: security_findings.id,
+        analysisStatus: security_findings.analysis_status,
+        analysisError: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(
+        inArray(security_findings.id, [terminalId, requeueId, unstartedId, preStartSkipActiveId])
+      );
+    const findingById = new Map(findings.map(row => [row.id, row]));
+    expect(findingById.get(terminalId)).toMatchObject({
+      analysisStatus: 'failed',
+      analysisError: 'terminal projection failure',
+    });
+    expect(findingById.get(requeueId)).toMatchObject({
+      analysisStatus: null,
+      analysisError: null,
+    });
+    // A pre-start failure never forces a terminal finding state.
+    expect(findingById.get(unstartedId)).toMatchObject({
+      analysisStatus: null,
+      analysisError: null,
+    });
+    // A pre-start skip for a duplicate queue row leaves another live analysis untouched.
+    expect(findingById.get(preStartSkipActiveId)).toMatchObject({
+      analysisStatus: 'running',
+      analysisError: null,
     });
   });
 

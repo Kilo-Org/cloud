@@ -1,5 +1,9 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  isActiveSecurityAnalysisLifecycle,
+  isTerminalSecurityAnalysisLifecycle,
+} from '@kilocode/db';
+import {
   CloudAgentCallbackFailureSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -90,7 +94,7 @@ export function classifyAnalysisCallback(
   if (
     attempt &&
     attempt.active !== attempt.expected &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
+    isActiveSecurityAnalysisLifecycle(finding.analysis_status)
   ) {
     return 'stale-attempt';
   }
@@ -103,7 +107,7 @@ export function classifyAnalysisCallback(
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
   if (finding.ignored_reason?.startsWith('superseded:')) return 'superseded';
-  if (finding.analysis_status === 'completed' || finding.analysis_status === 'failed') {
+  if (isTerminalSecurityAnalysisLifecycle(finding.analysis_status)) {
     return 'already-terminal';
   }
   return 'process';
@@ -518,10 +522,7 @@ export async function resolveAnalysisCallbackPrelude(params: {
     ? params.preloaded.activeAttemptToken
     : await getActiveAnalysisAttemptToken(params.db, params.findingId);
   const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
-  if (
-    !attemptToken &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
-  ) {
+  if (!attemptToken && isActiveSecurityAnalysisLifecycle(finding.analysis_status)) {
     return { status: 'stale-attempt' };
   }
 

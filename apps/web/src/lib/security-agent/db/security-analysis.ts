@@ -10,6 +10,13 @@ import {
   type SecurityFinding,
 } from '@kilocode/db/schema';
 import {
+  queueStatusForSecurityAnalysisLifecycle,
+  securityAnalysisFindingProjectionFromQueueSql,
+  securityAnalysisPreStartSkipGuardSql,
+  type AutoAnalysisFailureCode,
+  type SecurityAnalysisQueueStatus,
+} from '@kilocode/db';
+import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
@@ -86,26 +93,8 @@ function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFind
   return finding;
 }
 
-export type AutoAnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'failed' | 'completed';
-
-export type AutoAnalysisFailureCode =
-  | 'NETWORK_TIMEOUT'
-  | 'UPSTREAM_5XX'
-  | 'TEMP_TOKEN_FAILURE'
-  | 'SKIPPED_NO_LONGER_ELIGIBLE'
-  | 'REOPEN_LOOP_GUARD'
-  | 'SKIPPED_ALREADY_IN_PROGRESS'
-  | 'ACTOR_RESOLUTION_FAILED'
-  | 'GITHUB_TOKEN_UNAVAILABLE'
-  | 'INVALID_CONFIG'
-  | 'MISSING_OWNERSHIP'
-  | 'PERMISSION_DENIED_PERMANENT'
-  | 'UNSUPPORTED_SEVERITY'
-  | 'STATE_GUARD_REJECTED'
-  | 'REQUEUE_TEMPORARY_PRECONDITION'
-  | 'INSUFFICIENT_CREDITS'
-  | 'START_CALL_AMBIGUOUS'
-  | 'RUN_LOST';
+export type AutoAnalysisQueueStatus = SecurityAnalysisQueueStatus;
+export type { AutoAnalysisFailureCode };
 
 const severityRankBySeverity = {
   critical: 0,
@@ -178,30 +167,65 @@ export async function updateAnalysisStatus(
       updateData.analysis_completed_at = sql`now()`;
     }
 
-    if (status === 'completed' || status === 'failed') {
-      const rows = await updateTerminalAnalysisStatusWithAuditEvent(
-        findingId,
-        status,
-        updateData,
-        updates
-      );
-      return rows.length > 0;
-    }
+    const updated = await db.transaction(async tx => {
+      // Lock/project the queue row first so web and worker transitions share
+      // the queue-before-findings lock order.
+      await projectAnalysisStatusToQueue(tx, findingId, status, updates.error);
+      const rows =
+        status === 'completed' || status === 'failed'
+          ? await updateTerminalAnalysisStatusWithAuditEvent(
+              tx,
+              findingId,
+              status,
+              updateData,
+              updates
+            )
+          : await tx
+              .update(security_findings)
+              .set(updateData)
+              .where(analysisStatusUpdatePredicate(findingId))
+              .returning({ id: security_findings.id });
 
-    const rows = await db
-      .update(security_findings)
-      .set(updateData)
-      .where(analysisStatusUpdatePredicate(findingId))
-      .returning({ id: security_findings.id });
-
-    return rows.length > 0;
+      if (rows.length === 0) throw new AnalysisStatusUpdateGuardedError();
+      return true;
+    });
+    return updated;
   } catch (error) {
+    if (error instanceof AnalysisStatusUpdateGuardedError) return false;
     captureException(error, {
       tags: { operation: 'updateAnalysisStatus' },
       extra: { findingId, status, updatedFields: Object.keys(updates) },
     });
     throw error;
   }
+}
+
+/** Rolls back the queue projection when the guarded finding update matched no row. */
+class AnalysisStatusUpdateGuardedError extends Error {}
+
+/** Keep the queue row's scheduler projection aligned with the canonical finding state. */
+async function projectAnalysisStatusToQueue(
+  tx: DrizzleTransaction,
+  findingId: string,
+  status: SecurityFindingAnalysisStatus,
+  errorMessage?: string
+): Promise<void> {
+  const queueStatus = queueStatusForSecurityAnalysisLifecycle(status);
+  if (!queueStatus) return;
+  await tx
+    .update(security_analysis_queue)
+    .set({
+      queue_status: queueStatus,
+      ...(status === 'completed' ? { failure_code: null, last_error_redacted: null } : {}),
+      ...(status === 'failed' ? { last_error_redacted: errorMessage ?? null } : {}),
+      updated_at: sql`now()`,
+    })
+    .where(
+      and(
+        eq(security_analysis_queue.finding_id, findingId),
+        inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+      )
+    );
 }
 
 function analysisStatusUpdatePredicate(findingId: string) {
@@ -215,6 +239,7 @@ function analysisStatusUpdatePredicate(findingId: string) {
 }
 
 async function updateTerminalAnalysisStatusWithAuditEvent(
+  tx: DrizzleTransaction,
   findingId: string,
   status: 'completed' | 'failed',
   updateData: Record<string, unknown>,
@@ -223,32 +248,30 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
     analysis?: SecurityFindingAnalysis;
   }
 ): Promise<Array<{ id: string }>> {
-  return db.transaction(async tx => {
-    const [previousFinding] = await tx
-      .select()
-      .from(security_findings)
-      .where(analysisStatusUpdatePredicate(findingId))
-      .limit(1);
+  const [previousFinding] = await tx
+    .select()
+    .from(security_findings)
+    .where(analysisStatusUpdatePredicate(findingId))
+    .limit(1);
 
-    if (!previousFinding) return [];
+  if (!previousFinding) return [];
 
-    const [updatedFinding] = await tx
-      .update(security_findings)
-      .set(updateData)
-      .where(analysisStatusUpdatePredicate(findingId))
-      .returning();
+  const [updatedFinding] = await tx
+    .update(security_findings)
+    .set(updateData)
+    .where(analysisStatusUpdatePredicate(findingId))
+    .returning();
 
-    if (!updatedFinding) return [];
+  if (!updatedFinding) return [];
 
-    await insertAnalysisAuditEvent(tx, {
-      previousFinding,
-      updatedFinding,
-      status,
-      analysis: updates.analysis,
-    });
-
-    return [{ id: updatedFinding.id }];
+  await insertAnalysisAuditEvent(tx, {
+    previousFinding,
+    updatedFinding,
+    status,
+    analysis: updates.analysis,
   });
+
+  return [{ id: updatedFinding.id }];
 }
 
 async function insertAnalysisAuditEvent(
@@ -323,13 +346,30 @@ async function insertAnalysisAuditEvent(
  * the owner's concurrency cap in countRunningAnalyses().
  */
 export async function clearAnalysisStatus(findingId: string): Promise<void> {
-  await db
-    .update(security_findings)
-    .set({
-      analysis_status: null,
-      updated_at: sql`now()`,
-    })
-    .where(eq(security_findings.id, findingId));
+  await db.transaction(async tx => {
+    // Lock/project the queue row before the finding to match worker lock order.
+    await tx
+      .update(security_analysis_queue)
+      .set({
+        queue_status: 'completed',
+        failure_code: 'SKIPPED_NO_LONGER_ELIGIBLE',
+        last_error_redacted: null,
+        updated_at: sql`now()`,
+      })
+      .where(
+        and(
+          eq(security_analysis_queue.finding_id, findingId),
+          inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+        )
+      );
+    await tx
+      .update(security_findings)
+      .set({
+        analysis_status: null,
+        updated_at: sql`now()`,
+      })
+      .where(eq(security_findings.id, findingId));
+  });
 }
 
 export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
@@ -889,31 +929,32 @@ export async function transitionAutoAnalysisQueueFromCallback(params: {
   failureCode?: AutoAnalysisFailureCode;
   errorMessage?: string;
 }): Promise<void> {
-  const values: {
-    queue_status: AutoAnalysisQueueStatus;
-    failure_code: string | null;
-    last_error_redacted: string | null;
-    updated_at: ReturnType<typeof sql>;
-  } = {
-    queue_status: params.toStatus,
-    failure_code: params.failureCode ?? null,
-    last_error_redacted: params.errorMessage ?? null,
-    updated_at: sql`now()`,
-  };
-
-  await db
-    .update(security_analysis_queue)
-    .set(values)
-    .where(
-      and(
-        eq(security_analysis_queue.finding_id, params.findingId),
-        params.attemptToken
-          ? eq(security_analysis_queue.claim_token, params.attemptToken)
-          : undefined,
-        or(
-          eq(security_analysis_queue.queue_status, 'running'),
-          eq(security_analysis_queue.queue_status, 'pending')
-        )
-      )
-    );
+  await db.execute(sql`
+    WITH queue_update AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = ${params.toStatus},
+        failure_code = ${params.failureCode ?? null},
+        last_error_redacted = ${params.errorMessage ?? null},
+        updated_at = now()
+      WHERE finding_id = ${params.findingId}::uuid
+        ${params.attemptToken ? sql`AND claim_token = ${params.attemptToken}` : sql``}
+        AND queue_status IN ('pending', 'running')
+      RETURNING finding_id, queue_status, last_error_redacted, failure_code
+    ),
+    finding_update AS (
+      UPDATE security_findings AS f
+      SET ${securityAnalysisFindingProjectionFromQueueSql({
+        queueStatus: sql`q.queue_status`,
+        errorMessage: sql`q.last_error_redacted`,
+      })}
+      FROM queue_update AS q
+      WHERE f.id = q.finding_id
+        AND f.analysis_status IN ('pending', 'running')
+        AND ${securityAnalysisPreStartSkipGuardSql(sql`q.failure_code`)}
+        AND (f.ignored_reason IS NULL OR f.ignored_reason NOT LIKE 'superseded:%')
+      RETURNING f.id
+    )
+    SELECT 1
+  `);
 }

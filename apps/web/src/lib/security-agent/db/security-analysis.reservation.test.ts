@@ -14,6 +14,7 @@ import {
   tryAcquireAnalysisStartLease,
   tryReserveAnalysisRestartSlot,
   tryReserveAnalysisStartSlot,
+  updateAnalysisStatus,
 } from './security-analysis';
 import { SECURITY_ANALYSIS_OWNER_CAP } from '../core/constants';
 let owner: SecurityReviewOwner;
@@ -289,6 +290,41 @@ describe('tryAcquireAnalysisStartLease', () => {
       .from(security_findings)
       .where(eq(security_findings.id, findingId));
     expect(row.analysisStatus).toBeNull();
+  });
+});
+
+describe('updateAnalysisStatus queue projection', () => {
+  it('projects a running lifecycle write onto the active queue row', async () => {
+    const findingId = await insertFinding({});
+    await db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: userId,
+      queue_status: 'pending',
+      severity_rank: 1,
+      claim_token: randomUUID(),
+      queued_at: new Date().toISOString(),
+      claimed_at: new Date().toISOString(),
+      claimed_by_job_id: 'projection-job',
+    });
+
+    await expect(
+      updateAnalysisStatus(findingId, 'running', { sessionId: 'cloud-session-1' })
+    ).resolves.toBe(true);
+
+    const [finding] = await db
+      .select({
+        analysisStatus: security_findings.analysis_status,
+        sessionId: security_findings.session_id,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(finding).toEqual({ analysisStatus: 'running', sessionId: 'cloud-session-1' });
+
+    const [queueRow] = await db
+      .select({ status: security_analysis_queue.queue_status })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, findingId));
+    expect(queueRow).toEqual({ status: 'running' });
   });
 });
 

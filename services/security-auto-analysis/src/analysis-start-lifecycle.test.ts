@@ -320,6 +320,9 @@ describe('analysis lifecycle transition query shape', () => {
     expect(fake.transaction).not.toHaveBeenCalled();
     expect(fake.execute).toHaveBeenCalledTimes(1);
     expect(fake.statements[0]).toMatch(/claim_token = NULL/);
+    // Requeue projects the canonical lifecycle back to unstarted (NULL).
+    expect(fake.statements[0]).toContain("WHEN 'queued' THEN NULL");
+    expect(fake.statements[0]).toContain('analysis_completed_at');
     expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
   });
 

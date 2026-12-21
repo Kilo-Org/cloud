@@ -1,5 +1,6 @@
 export * from './schema';
 export * from './schema-types';
+export * from './security-analysis-lifecycle';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';
 export {

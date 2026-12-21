@@ -47,7 +47,15 @@ import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
-import { VIEWER_PING_FRAME, VIEWER_PONG_FRAME } from '@kilocode/session-ingest-contracts';
+import {
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+  prLinkHeadRefSchema,
+  prLinkHeadShaSchema,
+  prLinkNumberSchema,
+  prLinkPlatformSchema,
+  prLinkUrlSchema,
+} from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -142,11 +150,11 @@ const attachmentHeartbeatSessionSchema = z
     platform: z.string().optional(),
     prLink: z
       .object({
-        platform: z.string(),
-        prUrl: z.string(),
-        prNumber: z.number(),
-        headRef: z.string().optional(),
-        headSha: z.string().optional(),
+        platform: prLinkPlatformSchema,
+        prUrl: prLinkUrlSchema,
+        prNumber: prLinkNumberSchema,
+        headRef: prLinkHeadRefSchema.optional(),
+        headSha: prLinkHeadShaSchema.optional(),
       })
       .passthrough()
       .optional(),

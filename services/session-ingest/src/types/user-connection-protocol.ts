@@ -1,4 +1,16 @@
-import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  MAX_SESSION_GIT_URL_LENGTH,
+  MAX_SESSION_STATUS_LENGTH,
+  MAX_SESSION_STATUS_TIMESTAMP_LENGTH,
+  boundedSessionMetadataSchema,
+  gitBranchValueSchema,
+  prLinkHeadRefSchema,
+  prLinkHeadShaSchema,
+  prLinkNumberSchema,
+  prLinkPlatformSchema,
+  prLinkUrlSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   cloudBackgroundActivityChangedEventSchema,
   cloudSandboxStatusEventSchema,
@@ -59,13 +71,14 @@ export const MAX_HEARTBEAT_FRAME_SESSIONS = 2048;
 // caps an entity id at 256.
 export const MAX_HEARTBEAT_SESSION_ID_LENGTH = 256;
 // Statuses are idle, busy, question, permission, retry and scheduled;
-// `permission` is the longest at 10 characters.
-export const MAX_HEARTBEAT_STATUS_LENGTH = 64;
+// `permission` is the longest at 10 characters. Shares the wire status bound
+// with ingest.
+export const MAX_HEARTBEAT_STATUS_LENGTH = MAX_SESSION_STATUS_LENGTH;
 // Five times the 200-character titles the web rename route, the VS Code rename
 // helper and the mobile rename dialog allow; a generated title is one line.
 export const MAX_HEARTBEAT_TITLE_LENGTH = 1024;
 // A normalized git remote URL; the sibling `prLink.prUrl` uses the same bound.
-export const MAX_HEARTBEAT_GIT_URL_LENGTH = 2048;
+export const MAX_HEARTBEAT_GIT_URL_LENGTH = MAX_SESSION_GIT_URL_LENGTH;
 // A per-session branch; the create-session contract caps `gitBranch` and
 // `baseBranch` at 256.
 export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = MAX_GIT_BRANCH_LENGTH;
@@ -73,18 +86,13 @@ export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = MAX_GIT_BRANCH_LENGTH;
 export const MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH = 256;
 // An ISO-8601 timestamp at millisecond precision is 24 characters; keep room
 // for a producer that sends a longer zone offset.
-export const MAX_HEARTBEAT_SCHEDULED_AT_LENGTH = 64;
+export const MAX_HEARTBEAT_SCHEDULED_AT_LENGTH = MAX_SESSION_STATUS_TIMESTAMP_LENGTH;
 
 /**
  * A metadata string of at most `max` characters; a longer value is shortened
  * to the limit, and a cut never leaves a lone high surrogate.
  */
-const boundedMetadata = (max: number) =>
-  z
-    .string()
-    .transform(value =>
-      value.length > max ? value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : value
-    );
+const boundedMetadata = boundedSessionMetadataSchema;
 
 // Reads the advertised session count from a frame independently of the full
 // heartbeat contract, so a frame outside the limits above is reported with its
@@ -154,25 +162,19 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         // CLIs that predate this field.
         prLink: z
           .object({
-            platform: z.string().min(1).max(32),
-            prUrl: z.string().max(2048),
-            prNumber: z.number().int().positive(),
+            platform: prLinkPlatformSchema,
+            prUrl: prLinkUrlSchema,
+            prNumber: prLinkNumberSchema,
             // Branch the session pushed and the commit it pushed to that
             // branch. Optional for older CLIs; these fields supply per-session
             // evidence for verification. Like parallel ingest, null means no
             // evidence; normalize it to the legacy absent form without catching
             // other errors.
-            headRef: z
-              .string()
-              .min(1)
-              .max(256)
+            headRef: prLinkHeadRefSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),
-            headSha: z
-              .string()
-              .min(1)
-              .max(64)
+            headSha: prLinkHeadShaSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),

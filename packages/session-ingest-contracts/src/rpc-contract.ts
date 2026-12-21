@@ -11,6 +11,7 @@ import {
 import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { storedMessageIdSchema } from './message-id';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { MAX_SESSION_GIT_URL_LENGTH } from './session-metadata';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
 import { tokenUsageSchema } from './token-usage';
@@ -137,7 +138,7 @@ export const registerCloudAgentWorkspaceSchema = z
     sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
     sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
     name: z.string().min(1).max(200).optional(),
-    gitUrl: z.string().min(1).max(2048).optional(),
+    gitUrl: z.string().min(1).max(MAX_SESSION_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseSha: z

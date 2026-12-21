@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES,
+  MAX_SESSION_GIT_URL_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 
 import { SessionItemSchema } from './session-sync';
 
@@ -177,6 +181,25 @@ describe('SessionItemSchema session_pr_link validation', () => {
       }).success
     ).toBe(false);
   });
+
+  it.each([
+    ['platform', { platform: 'p'.repeat(33) }],
+    ['prUrl', { prUrl: `https://x/${'u'.repeat(2048)}` }],
+    ['headRef', { headRef: 'r'.repeat(257) }],
+    ['headSha', { headSha: 's'.repeat(65) }],
+  ])('rejects %s past the shared PR link bound', (_field, overrides) => {
+    expect(
+      SessionItemSchema.safeParse({
+        type: 'session_pr_link',
+        data: {
+          platform: 'github',
+          prUrl: 'https://github.com/acme/widgets/pull/42',
+          prNumber: 42,
+          ...overrides,
+        },
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe('SessionItemSchema session_status validation', () => {
@@ -342,6 +365,30 @@ describe('SessionItemSchema kilo_meta validation', () => {
       SessionItemSchema.safeParse({ type: 'kilo_meta', data: { platform: 'x'.repeat(257) } })
         .success
     ).toBe(false);
+  });
+
+  it('shortens an over-limit gitUrl to the shared bound without rejecting the item', () => {
+    const gitUrl = `https://example.invalid/${'r'.repeat(MAX_SESSION_GIT_URL_LENGTH)}`;
+    const result = SessionItemSchema.safeParse({
+      type: 'kilo_meta',
+      data: { platform: 'cli', gitUrl },
+    });
+    expect(result.success).toBe(true);
+    if (result.success && result.data.type === 'kilo_meta') {
+      expect(result.data.data.gitUrl).toBe(gitUrl.slice(0, MAX_SESSION_GIT_URL_LENGTH));
+    }
+  });
+
+  it('shortens an over-limit gitBranch and never leaves a lone high surrogate', () => {
+    const gitBranch = `${'a'.repeat(MAX_GIT_BRANCH_LENGTH - 1)}😀`;
+    const result = SessionItemSchema.safeParse({
+      type: 'kilo_meta',
+      data: { platform: 'cli', gitBranch },
+    });
+    expect(result.success).toBe(true);
+    if (result.success && result.data.type === 'kilo_meta') {
+      expect(result.data.data.gitBranch).toBe('a'.repeat(MAX_GIT_BRANCH_LENGTH - 1));
+    }
   });
 });
 

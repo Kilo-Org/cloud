@@ -139,6 +139,8 @@ describe('CLIOutboundMessageSchema', () => {
     { headSha: 'x'.repeat(65) },
     { platform: '' },
     { prNumber: -1 },
+    { prNumber: 2_147_483_648 },
+    { prUrl: '' },
     { prUrl: 'x'.repeat(2049) },
   ])('rejects malformed PR input rather than treating it as absent: %j', invalid => {
     expect(

@@ -1,20 +1,16 @@
-import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { hasPagesVerifiedPrimaryAddress } from './pages-verified-email';
-
-type ProviderRow = {
-  provider: AuthProviderId;
-  email: string;
-  hosted_domain: string | null;
-};
+import type { MailboxMethod } from '@/lib/user/verified-address';
 
 const row = (
-  provider: AuthProviderId,
+  provider: MailboxMethod['provider'],
   email: string,
   hosted_domain: string | null = null
-): ProviderRow => ({
+): MailboxMethod => ({
   provider,
   email,
   hosted_domain,
+  provider_account_id: `${provider}-subject`,
+  uts_import_proof: null,
 });
 
 describe('hasPagesVerifiedPrimaryAddress', () => {
@@ -87,6 +83,91 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
   ])('returns false when primaryEmail has %s', (_label, primaryEmail, hostedDomain) => {
     expect(
       hasPagesVerifiedPrimaryAddress(primaryEmail, [row('workos', primaryEmail, hostedDomain)])
+    ).toBe(false);
+  });
+
+  it('fails closed on malformed or non-production proof observations', () => {
+    const google = row('google', 'ada@kilo.test', 'kilo.test');
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [
+        {
+          ...google,
+          uts_import_proof: {
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'production',
+          } as never,
+        },
+      ])
+    ).toBe(false);
+
+    const staging = {
+      ...google,
+      uts_import_proof: {
+        provider: 'google',
+        providerAccountId: 'google-subject',
+        subject: 'google-subject',
+        issuer: 'https://accounts.google.com',
+        clientId: 'client',
+        googleHostedDomain: 'kilo.test',
+        verifiedEmail: 'ada@kilo.test',
+        observedAt: '2026-01-01T00:00:00.000Z',
+        sourceEnvironment: 'staging',
+      } as never,
+    };
+    expect(hasPagesVerifiedPrimaryAddress('ada@kilo.test', [staging])).toBe(true);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [staging], { servingProduction: true })
+    ).toBe(false);
+  });
+
+  it('enforces proof matching, handoff receipts, and production serving for WorkOS SSO rows', () => {
+    const workos = row('workos', 'ada@kilo.test', 'kilo.test');
+    const proof = (overrides: Record<string, unknown> = {}) => ({
+      provider: 'workos',
+      providerAccountId: 'workos-subject',
+      subject: 'workos-subject',
+      issuer: 'https://api.workos.com',
+      clientId: 'client',
+      verifiedEmail: null,
+      workosConnectionId: 'conn_1',
+      workosOrganizationId: 'org_1',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      sourceEnvironment: 'production',
+      ...overrides,
+    });
+
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [
+        { ...workos, uts_import_proof: proof() as never },
+      ])
+    ).toBe(true);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [
+        { ...workos, uts_import_proof: proof({ providerAccountId: 'other' }) as never },
+      ])
+    ).toBe(false);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [
+        { ...workos, uts_import_proof: { observedAt: '2026-01-01T00:00:00.000Z' } as never },
+      ])
+    ).toBe(false);
+    expect(
+      hasPagesVerifiedPrimaryAddress(
+        'ada@kilo.test',
+        [{ ...workos, uts_import_proof: proof({ sourceEnvironment: 'staging' }) as never }],
+        { servingProduction: true }
+      )
+    ).toBe(false);
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@kilo.test', [workos], {
+        handoffReceipts: [
+          {
+            provider: 'workos',
+            providerAccountId: 'workos-subject',
+            receiptAt: '2026-01-01T00:05:00.000Z',
+          },
+        ],
+      })
     ).toBe(false);
   });
 });

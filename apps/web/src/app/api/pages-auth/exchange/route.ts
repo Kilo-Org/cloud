@@ -21,7 +21,8 @@ import {
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
-import { getUserAuthProviders } from '@/lib/user';
+import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -128,14 +129,16 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * session.
  *
  * `verified_email` is the account's primary address, present only when a
- * sign-in method that verifies addresses carries it
+ * sign-in method that verifies addresses carries a trusted proof
  * (`hasPagesVerifiedPrimaryAddress`): Google, Anaconda, Email, or a
  * domain-verified WorkOS SSO row whose `hosted_domain` matches the address's
- * domain. SCIM-only WorkOS rows (`hosted_domain: null`) and unverified
- * providers do not count. Without that proof the key is absent, never null or
- * empty: Pages honors an invitation by email only for a verified address. An
- * account with no provider rows has no proof, so it gets no key. The address
- * is in the response body only; nothing here logs it.
+ * domain. Stored proof observations, unresolved handoff receipts, and mailbox
+ * quarantine are enforced fail-closed. SCIM-only WorkOS rows
+ * (`hosted_domain: null`) and unverified providers do not count. Without that
+ * proof the key is absent, never null or empty: Pages honors an invitation by
+ * email only for a verified address. An account with no provider rows has no
+ * proof, so it gets no key. The address is in the response body only; nothing
+ * here logs it.
  *
  * Each status has one meaning, and Pages reads the status to decide what failed. A caller that is
  * not a configured deployment gets 401 `invalid_client` before the code or token is checked; no
@@ -234,11 +237,17 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(403, 'account_unavailable');
   }
 
-  const [organizations, providers] = await Promise.all([
+  const [organizations, providers, quarantine] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
+    readAccountMailboxProofQuarantine(user.id),
   ]);
-  const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const verified =
+    !quarantine.quarantined &&
+    hasPagesVerifiedPrimaryAddress(user.google_user_email, providers, {
+      servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+      handoffReceipts: quarantine.handoffReceipts,
+    });
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')

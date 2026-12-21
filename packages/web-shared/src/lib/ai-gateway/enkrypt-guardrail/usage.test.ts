@@ -5,8 +5,11 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   scheduleOrganizationLowBalanceAlert: jest.fn(),
   scheduleOrganizationUsageAutoTopUp: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: jest.fn(async () => undefined),
+}));
 
-import { describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import {
@@ -25,6 +28,7 @@ import {
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
 import type { EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { reconcileEnkryptCreditsDebit } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 import * as organizationUsageScheduling from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   enkryptLedgerRows,
@@ -42,6 +46,12 @@ import {
   recordEnkryptUsageLocally,
   type EnkryptUsageRecord,
 } from './usage';
+
+const mockedReconcileCreditsDebit = jest.mocked(reconcileEnkryptCreditsDebit);
+
+beforeEach(() => {
+  mockedReconcileCreditsDebit.mockClear();
+});
 
 async function organizationBalance(organizationId: string) {
   const [row] = await db
@@ -955,6 +965,117 @@ describe('recordEnkryptUsage', () => {
         recipients: ['billing@example.com'],
         minimumBalanceMicrodollars: 8_000,
       })
+    );
+  });
+
+  it('reconciles the debited microdollars after a recorded local write', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ creditsCost: 7 });
+
+    expect(await recordEnkryptUsageLocally(writeFor(usageRecord))).toBe('recorded');
+
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledTimes(1);
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledWith(
+      usageRecord.organizationId,
+      7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('does not reconcile a duplicate local write', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write = writeFor(usageRecord);
+    expect(await recordEnkryptUsageLocally(write)).toBe('recorded');
+    mockedReconcileCreditsDebit.mockClear();
+
+    expect(await recordEnkryptUsageLocally(write)).toBe('duplicate');
+
+    expect(mockedReconcileCreditsDebit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['zero', 0],
+    ['null', null],
+  ])('does not reconcile a %s-cost local write', async (_name, creditsCost) => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ creditsCost });
+
+    expect(await recordEnkryptUsageLocally(writeFor(usageRecord))).toBe('recorded');
+
+    expect(mockedReconcileCreditsDebit).not.toHaveBeenCalled();
+  });
+
+  it('does not reconcile a benchmark local write', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({
+      creditsCost: 5,
+      benchmarkCase: true,
+    });
+
+    expect(await recordEnkryptUsageLocally(writeFor(usageRecord))).toBe('recorded');
+
+    expect(mockedReconcileCreditsDebit).not.toHaveBeenCalled();
+  });
+
+  it('reconciles each organization once with the microdollars a local batch debits', async () => {
+    const first = await enkryptUsageRecordForNewOrganization({ creditsCost: 7 });
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const other = await enkryptUsageRecordForNewOrganization({ creditsCost: 3 });
+
+    expect(
+      await recordEnkryptUsageBatchLocally([writeFor(first), writeFor(second), writeFor(other)])
+    ).toEqual(['recorded', 'recorded', 'recorded']);
+
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledTimes(2);
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledWith(
+      first.organizationId,
+      12 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledWith(
+      other.organizationId,
+      3 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('does not reconcile duplicate, zero-cost, or benchmark rows of a local batch', async () => {
+    const existing = await enkryptUsageRecordForNewOrganization();
+    const duplicate = writeFor(existing);
+    expect(await recordEnkryptUsageBatchLocally([duplicate])).toEqual(['recorded']);
+    mockedReconcileCreditsDebit.mockClear();
+    const zeroCost = await enkryptUsageRecordForNewOrganization({ creditsCost: 0 });
+    const nullCost = await enkryptUsageRecordForNewOrganization({ creditsCost: null });
+    const benchmark = await enkryptUsageRecordForNewOrganization({
+      creditsCost: 5,
+      benchmarkCase: true,
+    });
+
+    expect(
+      await recordEnkryptUsageBatchLocally([
+        duplicate,
+        writeFor(zeroCost),
+        writeFor(nullCost),
+        writeFor(benchmark),
+      ])
+    ).toEqual(['duplicate', 'recorded', 'recorded', 'recorded']);
+
+    expect(mockedReconcileCreditsDebit).not.toHaveBeenCalled();
+  });
+
+  it('reconciles only the positive recorded rows of a local batch', async () => {
+    const existing = await enkryptUsageRecordForNewOrganization();
+    const duplicate = writeFor(existing);
+    expect(await recordEnkryptUsageBatchLocally([duplicate])).toEqual(['recorded']);
+    mockedReconcileCreditsDebit.mockClear();
+    const positive = await enkryptUsageRecordForNewOrganization({ creditsCost: 6 });
+    const benchmark = await enkryptUsageRecordForNewOrganization({
+      creditsCost: 5,
+      benchmarkCase: true,
+    });
+
+    expect(
+      await recordEnkryptUsageBatchLocally([duplicate, writeFor(benchmark), writeFor(positive)])
+    ).toEqual(['duplicate', 'recorded', 'recorded']);
+
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledTimes(1);
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledWith(
+      positive.organizationId,
+      6 * MICRODOLLARS_PER_ENKRYPT_CREDIT
     );
   });
 });

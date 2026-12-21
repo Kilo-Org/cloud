@@ -30,6 +30,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publisher', () => {
   );
   return { ...actual, enqueueEnkryptUsage: jest.fn(actual.enqueueEnkryptUsage) };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: jest.fn(async () => undefined),
+}));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';

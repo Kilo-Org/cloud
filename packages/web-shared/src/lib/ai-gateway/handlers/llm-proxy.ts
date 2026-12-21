@@ -404,7 +404,11 @@ export async function handleLlmProxyRequest(
             clientRequestId: headers.clientRequestId,
             parts: extractRequestParts(requestBodyParsed),
           })),
-          request.signal
+          request.signal,
+          {
+            organizationId: enkryptInput.organizationId,
+            creditReservation: enkryptInput.creditReservation,
+          }
         );
 
   const logClientDisconnect = () => {

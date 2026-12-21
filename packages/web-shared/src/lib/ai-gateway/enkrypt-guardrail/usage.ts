@@ -29,6 +29,7 @@ import {
   recordEnkryptUsageBatchInPrimaryRegion,
   recordEnkryptUsageInPrimaryRegion,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage-primary-region';
+import { reconcileEnkryptCreditsDebit } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 import {
   enqueueEnkryptUsage,
   enqueueEnkryptUsageBatch,
@@ -52,7 +53,7 @@ import {
  */
 export const MICRODOLLARS_PER_ENKRYPT_CREDIT = 100;
 
-/** At least one Enkrypt credit is charged for each attempted guardrail call. */
+/** Microdollars reserved for one guardrail call; the ledger debits its reported credits cost. */
 export const ENKRYPT_MIN_CALL_COST_MICRODOLLARS = MICRODOLLARS_PER_ENKRYPT_CREDIT;
 
 /** Most Enkrypt calls one admitted request may make across its blocking and log-only scans. */
@@ -90,11 +91,6 @@ export type EnkryptUsageRecord = EnkryptGuardrailCall & {
 export function enkryptCreditsToMicrodollars(creditsCost: number | null): number {
   if (creditsCost === null || !Number.isFinite(creditsCost) || creditsCost <= 0) return 0;
   return Math.round(creditsCost * MICRODOLLARS_PER_ENKRYPT_CREDIT);
-}
-
-/** Microdollars charged for one attempted call: its reported cost, at least one credit. */
-export function enkryptCallChargeMicrodollars(creditsCost: number | null): number {
-  return Math.max(ENKRYPT_MIN_CALL_COST_MICRODOLLARS, enkryptCreditsToMicrodollars(creditsCost));
 }
 
 function buildUsageWrite(usageRecord: EnkryptUsageRecord): {
@@ -546,6 +542,9 @@ export async function recordEnkryptUsageLocally(
     return { status: 'recorded' as const, organizationUsage: consumption.organizationUsage };
   });
 
+  if (outcome.status === 'recorded' && chargedMicrodollars > 0) {
+    await reconcileEnkryptCreditsDebit(usageWrite.organizationId, chargedMicrodollars);
+  }
   if (outcome.organizationUsage) {
     scheduleOrganizationLowBalanceAlert(usageWrite.organizationId, outcome.organizationUsage);
     scheduleOrganizationUsageAutoTopUp(outcome.organizationUsage);
@@ -844,8 +843,13 @@ export async function recordEnkryptUsageBatchLocally(
         sourceId: string;
       }
     >();
+    const organizationDebits = new Map<string, number>();
     usageWrites.forEach((usageWrite, index) => {
       if (statuses[index] !== 'recorded' || chargedMicrodollars[index] === 0) return;
+      organizationDebits.set(
+        usageWrite.organizationId,
+        (organizationDebits.get(usageWrite.organizationId) ?? 0) + chargedMicrodollars[index]
+      );
       const key = `${usageWrite.organizationId}\0${usageWrite.kiloUserId}`;
       const existing = debits.get(key);
       if (existing) {
@@ -888,9 +892,14 @@ export async function recordEnkryptUsageBatchLocally(
           : consumption.organizationUsage
       );
     }
-    return { statuses, organizationUsages };
+    return { statuses, organizationUsages, organizationDebits };
   });
 
+  await Promise.all(
+    [...outcome.organizationDebits].map(([organizationId, debitedMicrodollars]) =>
+      reconcileEnkryptCreditsDebit(organizationId, debitedMicrodollars)
+    )
+  );
   for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
     scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
     scheduleOrganizationUsageAutoTopUp(organizationUsage);

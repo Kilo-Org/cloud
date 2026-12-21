@@ -24,6 +24,7 @@ import {
   ENKRYPT_MAX_SCAN_CHARACTERS,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
+import { ENKRYPT_MAX_CALLS_PER_REQUEST } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import {
   splitEnkryptInputGuardrail,
@@ -1198,6 +1199,11 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
         clientRequestId: null,
         config: SCAN_CONFIGS[step.config ?? 'default'][kind],
         parts,
+        creditReservation: {
+          reservationId: '',
+          reservedMicrodollars: 0,
+          maxCalls: ENKRYPT_MAX_CALLS_PER_REQUEST,
+        },
       },
       {
         apiKey: key,

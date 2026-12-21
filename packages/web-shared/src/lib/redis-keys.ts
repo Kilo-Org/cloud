@@ -52,10 +52,6 @@ export const enkryptCallsMinuteRedisKey = (minute: number) =>
 export const enkryptReservedCreditsRedisKey = (organizationId: string) =>
   redisKey(`enkrypt:reserved-credits:v2:${organizationId}`);
 
-/** Last organization balance observed by the Enkrypt credit reservation script. */
-export const enkryptReservedCreditsBalanceRedisKey = (organizationId: string) =>
-  redisKey(`enkrypt:reserved-credits-balance:v2:${organizationId}`);
-
 /** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);

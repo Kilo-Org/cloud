@@ -70,6 +70,9 @@ import {
 } from '@kilocode/usage-contracts';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: jest.fn(async () => undefined),
+}));
 const mockedIsUSRegion = jest.mocked(isUSRegion);
 const nativeFetch = globalThis.fetch;
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;

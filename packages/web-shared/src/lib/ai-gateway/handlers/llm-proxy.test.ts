@@ -449,7 +449,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/input-guardrail
 const mockRedisValues = new Map<string, string>();
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const client = {
-    eval: jest.fn(),
+    eval: jest.fn(async (script: string, _keys: string[], args: (string | number)[]) => {
+      if (script.includes("'r:' .. tostring(reserve) .. ':' .. ARGV[5]")) {
+        const balance = Number(args[0]);
+        const desired = Number(args[1]);
+        const minCost = Number(args[2]);
+        return Math.min(desired, Math.floor(balance / minCost) * minCost);
+      }
+      return undefined;
+    }),
     get: jest.fn(async () => null),
     mget: jest.fn(async (keys: string[]) => keys.map(key => mockRedisValues.get(key) ?? null)),
     set: jest.fn(async (key: string, value: unknown, options?: { nx?: true }) => {

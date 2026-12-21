@@ -12,16 +12,13 @@ import {
   getRedisClient,
   type RedisClient,
 } from '@kilocode/web-shared/lib/redis';
-import {
-  enkryptReservedCreditsBalanceRedisKey,
-  enkryptReservedCreditsRedisKey,
-} from '@kilocode/web-shared/lib/redis-keys';
+import { enkryptReservedCreditsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   ENKRYPT_MAX_CALLS_PER_REQUEST,
   ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { admitEnkryptGuardrail, ENKRYPT_CREDIT_RESERVATION_TTL_MS } from './admission';
-import { releaseEnkryptCredits } from './credit-reservation';
+import { reconcileEnkryptCreditsDebit, releaseEnkryptCredits } from './credit-reservation';
 import { createFakeRedis } from './test-redis';
 
 jest.mock('@kilocode/web-shared/lib/autoTopUpInFlight');
@@ -30,7 +27,10 @@ jest.mock('@kilocode/web-shared/lib/redis');
 const mockedIsAutoTopUpInFlight = jest.mocked(isAutoTopUpInFlight);
 const mockedGetRedisClient = jest.mocked(getRedisClient);
 const mockedGetDeferredRedisClient = jest.mocked(getDeferredRedisClient);
-const redisEval = jest.fn();
+const redisEval = jest.fn<
+  Promise<unknown>,
+  [string, readonly (string | number)[], readonly (string | number)[]]
+>();
 
 const oneCreditReservation = {
   reservationId: expect.any(String),
@@ -149,11 +149,11 @@ describe('admitEnkryptGuardrail', () => {
     });
     const reservationId =
       admission.kind === 'admitted'
-        ? admission.inputGuardrail?.creditReservation.reservationId
-        : undefined;
+        ? (admission.inputGuardrail?.creditReservation.reservationId ?? '')
+        : '';
     expect(redisEval).toHaveBeenCalledWith(
       expect.stringContaining("'r:' .. tostring(reserve) .. ':' .. ARGV[5]"),
-      [enkryptReservedCreditsRedisKey('org-1'), enkryptReservedCreditsBalanceRedisKey('org-1')],
+      [enkryptReservedCreditsRedisKey('org-1')],
       [
         balance,
         ENKRYPT_MAX_CALLS_PER_REQUEST * ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
@@ -162,6 +162,10 @@ describe('admitEnkryptGuardrail', () => {
         reservationId,
       ]
     );
+  });
+
+  it('sizes the reservation TTL for the longest allowed scan and the billing lag', () => {
+    expect(ENKRYPT_CREDIT_RESERVATION_TTL_MS).toBeGreaterThanOrEqual(300_000 + 5 * 60_000);
   });
 
   it('gives each request its own independently expiring reservation entry', async () => {
@@ -259,7 +263,7 @@ describe('admitEnkryptGuardrail', () => {
     expect(afterExpiry.kind).toBe('admitted');
   });
 
-  it('reconciles spent holds with a balance read that already reflects the debit', async () => {
+  it('reconciles spent holds against the actual Enkrypt debit', async () => {
     const startBalance = 2 * ENKRYPT_MIN_CALL_COST_MICRODOLLARS;
     const first = await admitEnkryptGuardrail(
       organizationCaller,
@@ -275,19 +279,49 @@ describe('admitEnkryptGuardrail', () => {
     });
 
     await releaseEnkryptCredits('org-1', reservation, ENKRYPT_MIN_CALL_COST_MICRODOLLARS);
-
-    // Once the debit is visible in the balance, the spent hold is no longer subtracted twice.
-    const afterBilling = await admitEnkryptGuardrail(
+    const beforeDebit = await admitEnkryptGuardrail(
       organizationCaller,
       account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
       noGroups
     );
-    expect(afterBilling).toEqual({
+    expect(beforeDebit.kind).toBe('rejected');
+
+    await reconcileEnkryptCreditsDebit('org-1', ENKRYPT_MIN_CALL_COST_MICRODOLLARS);
+
+    const afterDebit = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+    expect(afterDebit).toEqual({
       kind: 'admitted',
       inputGuardrail: expect.objectContaining({
         creditReservation: oneCreditReservation,
       }),
     });
+  });
+
+  it('keeps a spent hold through an unrelated balance drop', async () => {
+    const startBalance = 2 * ENKRYPT_MIN_CALL_COST_MICRODOLLARS;
+    const first = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, startBalance),
+      noGroups
+    );
+    expect(first.kind).toBe('admitted');
+    if (first.kind !== 'admitted' || !first.inputGuardrail) return;
+    await releaseEnkryptCredits(
+      'org-1',
+      first.inputGuardrail.creditReservation,
+      ENKRYPT_MIN_CALL_COST_MICRODOLLARS
+    );
+
+    const afterUnrelatedDrop = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+    expect(afterUnrelatedDrop.kind).toBe('rejected');
   });
 
   it('keeps a partially spent hold while billing has not posted', async () => {
@@ -351,6 +385,103 @@ describe('admitEnkryptGuardrail', () => {
       noGroups
     );
     expect(next.kind).toBe('rejected');
+  });
+
+  it('recovers the committed reservation amount when a reservation reply is lost', async () => {
+    const hold = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, 4 * ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+    expect(hold.kind).toBe('admitted');
+    if (hold.kind !== 'admitted' || !hold.inputGuardrail) return;
+    await releaseEnkryptCredits(
+      'org-1',
+      hold.inputGuardrail.creditReservation,
+      4 * ENKRYPT_MIN_CALL_COST_MICRODOLLARS
+    );
+
+    const delegate = (
+      script: string,
+      keys: readonly (string | number)[],
+      args: readonly (string | number)[]
+    ) => scriptRedis.client.eval(script, keys, args);
+    redisEval
+      .mockImplementationOnce(
+        async (
+          script: string,
+          keys: readonly (string | number)[],
+          args: readonly (string | number)[]
+        ) => {
+          await delegate(script, keys, args);
+          throw new Error('reply lost');
+        }
+      )
+      .mockImplementation(delegate);
+
+    const admission = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, 5 * ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+    expect(admission).toEqual({
+      kind: 'admitted',
+      inputGuardrail: expect.objectContaining({
+        creditReservation: {
+          reservationId: expect.any(String),
+          reservedMicrodollars: ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
+          maxCalls: 1,
+        },
+      }),
+    });
+  });
+
+  it('releases a committed reservation by id when its reply is ambiguous', async () => {
+    redisEval.mockImplementation(async (script, keys, args) => {
+      await scriptRedis.client.eval(script, keys, args);
+      return 'unexpected';
+    });
+
+    const admission = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+
+    expect(admission.kind).toBe('rejected');
+    expect(scriptRedis.value(enkryptReservedCreditsRedisKey('org-1'))).toBeUndefined();
+  });
+
+  it('rejects and releases when a reservation reply times out', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    redisEval.mockImplementation(async (script, keys, args) => {
+      await scriptRedis.client.eval(script, keys, args);
+      throw timeout;
+    });
+
+    const admission = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+
+    expect(admission.kind).toBe('rejected');
+    expect(scriptRedis.value(enkryptReservedCreditsRedisKey('org-1'))).toBeUndefined();
+  });
+
+  it('releases a reservation by id even when its reserved amount is unknown', async () => {
+    const admission = await admitEnkryptGuardrail(
+      organizationCaller,
+      account(inputGuardrail, ENKRYPT_MIN_CALL_COST_MICRODOLLARS),
+      noGroups
+    );
+    expect(admission.kind).toBe('admitted');
+    if (admission.kind !== 'admitted' || !admission.inputGuardrail) return;
+    const reservation = admission.inputGuardrail.creditReservation;
+
+    await releaseEnkryptCredits('org-1', { ...reservation, reservedMicrodollars: 0 }, 0);
+
+    expect(scriptRedis.value(enkryptReservedCreditsRedisKey('org-1'))).toBeUndefined();
   });
 
   it('keeps the minimum balance and clamps the fallback call cap to the balance when Redis reservation fails', async () => {

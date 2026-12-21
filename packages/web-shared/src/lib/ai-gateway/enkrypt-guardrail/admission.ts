@@ -21,11 +21,12 @@ import {
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import {
-  enkryptReservedCreditsBalanceRedisKey,
-  enkryptReservedCreditsRedisKey,
-} from '@kilocode/web-shared/lib/redis-keys';
+  getDeferredRedisClient,
+  getRedisClient,
+  type RedisClient,
+} from '@kilocode/web-shared/lib/redis';
+import { enkryptReservedCreditsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   EnkryptCreditReservation,
@@ -35,7 +36,8 @@ import {
   ENKRYPT_MAX_CALLS_PER_REQUEST,
   ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import { ENKRYPT_GUARDRAIL_TIMEOUT_MS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import { ENKRYPT_LIMIT_BOUNDS } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import { releaseEnkryptCredits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 
 type EnkryptInputGuardrailScope = Pick<
   EnkryptGuardrailRequest,
@@ -51,72 +53,52 @@ type EnkryptGuardrailAdmission =
 /** How long asynchronous guardrail billing may lag behind the scan that reserved credits. */
 const ENKRYPT_BILLING_LAG_MS = 5 * 60_000;
 
-/** Bounded TTL of an organization's credit reservation, covering the scan and billing lag. */
+/**
+ * Bounded TTL of an organization's credit reservation, covering the longest allowed scan and the
+ * billing lag that spent holds cover.
+ */
 export const ENKRYPT_CREDIT_RESERVATION_TTL_MS =
-  ENKRYPT_GUARDRAIL_TIMEOUT_MS + ENKRYPT_BILLING_LAG_MS;
+  ENKRYPT_LIMIT_BOUNDS.timeout_ms.max + ENKRYPT_BILLING_LAG_MS;
 
 /**
  * The key is a sorted set with one member per active or spent reservation, `state:amount:id`,
  * scored by its own expiry timestamp. `r` entries are in-flight reservations; `s` entries are
- * spent holds kept until the debit becomes visible in the organization balance, with expiry as a
- * backstop for billing lag. Expired entries are pruned by score, so a steady stream of new
- * reservations never extends the hold of an older spent reservation past its billing-lag window.
+ * spent holds kept until their Enkrypt debit posts, with expiry as a backstop for billing lag.
+ * Expired entries are pruned by score, so a steady stream of new reservations never extends the
+ * hold of an older spent reservation past its billing-lag window.
  *
- * The balance key is the last organization balance seen by this script. A balance drop since then
- * is a debit the balance read now reflects, so it releases spent holds up to that drop before
- * available balance is computed.
+ * The script is idempotent by reservation id: a retried command for a reservation that already
+ * committed returns its committed amount instead of adding a second entry.
  */
 const RESERVE_CREDITS_SCRIPT = `
 local nowParts = redis.call('TIME')
 local now = tonumber(nowParts[1]) * 1000 + math.floor(tonumber(nowParts[2]) / 1000)
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-local balance = tonumber(ARGV[1])
-local previous = redis.call('GET', KEYS[2])
-if previous then
-  local visible = tonumber(previous) - balance
-  if visible and visible > 0 then
-    local entries = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
-    local index = 1
-    while index <= #entries and visible > 0 do
-      local member = entries[index]
-      local state, amountText, id = string.match(member, '^([rs]):([^:]+):(.+)$')
-      if state == 's' then
-        local amount = tonumber(amountText)
-        if amount then
-          redis.call('ZREM', KEYS[1], member)
-          if amount > visible then
-            redis.call('ZADD', KEYS[1], entries[index + 1], 's:' .. tostring(amount - visible) .. ':' .. id)
-            visible = 0
-          else
-            visible = visible - amount
-          end
-        end
-      end
-      index = index + 2
+local existing = redis.call('ZRANGE', KEYS[1], 0, -1)
+for _, member in ipairs(existing) do
+  local state, amountText, id = string.match(member, '^([rs]):([^:]+):(.+)$')
+  if state == 'r' and id == ARGV[5] then
+    local amount = tonumber(amountText)
+    if amount then
+      return amount
     end
   end
 end
 local current = 0
-for _, member in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+for _, member in ipairs(existing) do
   local state, amountText, id = string.match(member, '^([rs]):([^:]+):(.+)$')
   local amount = tonumber(amountText)
   if amount then
     current = current + amount
   end
 end
+local balance = tonumber(ARGV[1])
 local available = balance - current
 local minCost = tonumber(ARGV[3])
 local units = math.floor(available / minCost)
 if units <= 0 then
   if redis.call('ZCARD', KEYS[1]) == 0 then
     redis.call('DEL', KEYS[1])
-    redis.call('DEL', KEYS[2])
-  else
-    redis.call('SET', KEYS[2], tostring(balance))
-    local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-    if #latest >= 2 then
-      redis.call('PEXPIREAT', KEYS[2], latest[2])
-    end
   end
   return 0
 end
@@ -126,8 +108,6 @@ local expiryString = string.format('%.0f', expiry)
 redis.call('ZADD', KEYS[1], expiryString, 'r:' .. tostring(reserve) .. ':' .. ARGV[5])
 local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')
 redis.call('PEXPIREAT', KEYS[1], latest[2])
-redis.call('SET', KEYS[2], tostring(balance))
-redis.call('PEXPIREAT', KEYS[2], latest[2])
 return reserve
 `;
 
@@ -144,8 +124,11 @@ function parseReservedMicrodollars(reply: unknown): number | null {
 
 /**
  * Reserves up to one request's maximum call budget (clamped by the organization's unreserved
- * balance) atomically in Redis. Redis failures degrade to the full per-request call cap so the
- * minimum-balance and call-cap protections still apply without Redis.
+ * balance) atomically in Redis. A failed reply is retried with the same id, so a command that
+ * committed despite a lost reply returns its committed amount instead of reserving twice or
+ * overstating the call cap. A timed-out or invalid reply is released by id and rejected, since
+ * its committed amount is unknown. Other Redis failures degrade to the per-request call cap
+ * bounded by the balance.
  */
 async function reserveEnkryptCredits(
   organizationId: string,
@@ -162,44 +145,65 @@ async function reserveEnkryptCredits(
       Math.min(maxCalls, Math.floor(balanceMicrodollars / ENKRYPT_MIN_CALL_COST_MICRODOLLARS))
     ),
   };
-  try {
-    const client = await getRedisClient();
-    const reply = await client.eval(
-      RESERVE_CREDITS_SCRIPT,
-      [
-        enkryptReservedCreditsRedisKey(organizationId),
-        enkryptReservedCreditsBalanceRedisKey(organizationId),
-      ],
-      [
-        balanceMicrodollars,
-        desiredMicrodollars,
-        ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
-        ENKRYPT_CREDIT_RESERVATION_TTL_MS,
-        reservationId,
-      ]
-    );
-    const reservedMicrodollars = parseReservedMicrodollars(reply);
-    if (reservedMicrodollars === null) {
+  const keys = [enkryptReservedCreditsRedisKey(organizationId)];
+  const args = [
+    balanceMicrodollars,
+    desiredMicrodollars,
+    ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
+    ENKRYPT_CREDIT_RESERVATION_TTL_MS,
+    reservationId,
+  ];
+  let reservedMicrodollars: number | null = null;
+  let scriptExecuted = false;
+  let possiblyCommitted = false;
+  let failureMessage: string | undefined;
+  const attempt = async (getClient: () => Promise<RedisClient>): Promise<boolean> => {
+    try {
+      const client = await getClient();
+      const reply = await client.eval(RESERVE_CREDITS_SCRIPT, keys, args);
+      scriptExecuted = true;
+      reservedMicrodollars = parseReservedMicrodollars(reply);
+      return reservedMicrodollars !== null;
+    } catch (error) {
+      failureMessage = error instanceof Error ? error.message : String(error);
+      if (
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      ) {
+        possiblyCommitted = true;
+      }
+      return false;
+    }
+  };
+  if (!(await attempt(getRedisClient)) && reservedMicrodollars === null) {
+    await attempt(getDeferredRedisClient);
+  }
+  if (reservedMicrodollars === null) {
+    const ambiguous = scriptExecuted || possiblyCommitted;
+    const result = ambiguous ? { ...fallback, maxCalls: 0 } : fallback;
+    if (ambiguous) {
+      await releaseEnkryptCredits(organizationId, result, 0);
+    }
+    if (failureMessage !== undefined) {
+      warnExceptInTest('[enkrypt-guardrail] credit reservation failed', {
+        organization_id: organizationId,
+        error: failureMessage,
+      });
+    } else {
       warnExceptInTest('[enkrypt-guardrail] credit reservation returned an invalid value', {
         organization_id: organizationId,
       });
-      return fallback;
     }
-    return {
-      reservationId,
-      reservedMicrodollars,
-      maxCalls: Math.min(
-        maxCalls,
-        Math.floor(reservedMicrodollars / ENKRYPT_MIN_CALL_COST_MICRODOLLARS)
-      ),
-    };
-  } catch (error) {
-    warnExceptInTest('[enkrypt-guardrail] credit reservation failed; using the default call cap', {
-      organization_id: organizationId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return fallback;
+    return result;
   }
+  return {
+    reservationId,
+    reservedMicrodollars,
+    maxCalls: Math.min(
+      maxCalls,
+      Math.floor(reservedMicrodollars / ENKRYPT_MIN_CALL_COST_MICRODOLLARS)
+    ),
+  };
 }
 
 function organizationBalanceMicrodollars(payer: BalancePayer | undefined): number {
@@ -280,6 +284,9 @@ export async function admitEnkryptGuardrail(
   }
   const creditReservation = await reserveEnkryptCredits(organizationId, balanceMicrodollars);
   if (creditReservation.maxCalls <= 0) {
+    if (creditReservation.reservedMicrodollars > 0) {
+      await releaseEnkryptCredits(organizationId, creditReservation, 0);
+    }
     return reject();
   }
   return {

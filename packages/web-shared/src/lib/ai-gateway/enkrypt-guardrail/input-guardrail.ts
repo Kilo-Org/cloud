@@ -3,8 +3,6 @@ import 'server-only';
 import { after } from 'next/server';
 import {
   ENKRYPT_MAX_CALLS_PER_REQUEST,
-  ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
-  enkryptCallChargeMicrodollars,
   enkryptCreditsToMicrodollars,
   recordEnkryptUsage,
   recordEnkryptUsageBatch,
@@ -316,7 +314,8 @@ function failedGuardrailRuntime(
  */
 export function startEnkryptInputGuardrail(
   scan: Promise<EnkryptGuardrailRequest | null> | null,
-  signal: AbortSignal
+  signal: AbortSignal,
+  admitted?: { organizationId: string; creditReservation: EnkryptCreditReservation }
 ): EnkryptInputGuardrail {
   if (scan === null) return SKIPPED_INPUT_GUARDRAIL;
 
@@ -333,12 +332,10 @@ export function startEnkryptInputGuardrail(
     const refreshes: Promise<void>[] = [];
     const reservation = resolved.creditReservation;
     let remainingCalls = reservation.maxCalls ?? ENKRYPT_MAX_CALLS_PER_REQUEST;
-    let attemptedCalls = 0;
     const budget = {
       hasCapacity: (): boolean => remainingCalls > 0,
       consume: (): void => {
         remainingCalls -= 1;
-        attemptedCalls += 1;
       },
     };
     const admitCall = (): boolean => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute);
@@ -481,15 +478,15 @@ export function startEnkryptInputGuardrail(
         await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
       },
       async releaseCredits() {
-        if (reservation.reservedMicrodollars <= 0) return;
+        if (reservation.reservationId === '') return;
         const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
         const usageRecords = results.flatMap(result => result.usageRecords);
-        const spent =
-          usageRecords.reduce(
-            (total, usageRecord) => total + enkryptCallChargeMicrodollars(usageRecord.creditsCost),
-            0
-          ) +
-          Math.max(0, attemptedCalls - usageRecords.length) * ENKRYPT_MIN_CALL_COST_MICRODOLLARS;
+        const spent = usageRecords.reduce(
+          (total, usageRecord) =>
+            total +
+            (usageRecord.benchmarkCase ? 0 : enkryptCreditsToMicrodollars(usageRecord.creditsCost)),
+          0
+        );
         await releaseEnkryptCredits(resolved.organizationId, reservation, spent);
       },
       async requestLogs(shouldCaptureResponse = true) {
@@ -540,11 +537,24 @@ export function startEnkryptInputGuardrail(
   let pendingReservation: {
     organizationId: string;
     reservation: EnkryptCreditReservation;
-  } | null = null;
+  } | null =
+    admitted && admitted.creditReservation.reservationId !== ''
+      ? {
+          organizationId: admitted.organizationId,
+          reservation: admitted.creditReservation,
+        }
+      : null;
   const runtime = scan
     .then(async resolved => {
-      if (!resolved) return null;
-      if (resolved.creditReservation.reservedMicrodollars > 0) {
+      if (!resolved) {
+        const reservation = pendingReservation;
+        pendingReservation = null;
+        if (reservation) {
+          await releaseEnkryptCredits(reservation.organizationId, reservation.reservation, 0);
+        }
+        return null;
+      }
+      if (resolved.creditReservation.reservationId !== '') {
         pendingReservation = {
           organizationId: resolved.organizationId,
           reservation: resolved.creditReservation,
@@ -566,8 +576,8 @@ export function startEnkryptInputGuardrail(
   after(
     runtime.then(async started => {
       if (!started) return;
-      // Settle the reservation before billing can post, so a later admission can reconcile the
-      // spent hold with a balance read that reflects the debit.
+      // Settle the reservation before billing can post, so the spent hold is reconciled against
+      // the debit that follows.
       await started.releaseCredits();
       await started.recordUsage();
     })

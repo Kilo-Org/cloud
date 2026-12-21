@@ -4,6 +4,10 @@ import type * as NextWork from 'next/dist/server/app-render/work-async-storage.e
 import type * as NextAfter from 'next/dist/server/after/after-context';
 import type * as EnkryptUsage from './usage';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: jest.fn(async () => undefined),
+}));
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EnkryptUsageWriteSchema } from '@kilocode/usage-contracts';
 import {

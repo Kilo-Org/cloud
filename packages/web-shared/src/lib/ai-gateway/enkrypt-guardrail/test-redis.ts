@@ -83,13 +83,15 @@ function tokenize(script: string): Token[] {
       continue;
     }
     if (/[A-Za-z_]/.test(char)) {
-      const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(script.slice(index))!;
+      const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(script.slice(index));
+      if (!match) throw new Error('invalid identifier');
       tokens.push({ type: 'name', value: match[0] });
       index += match[0].length;
       continue;
     }
     if (/[0-9]/.test(char)) {
-      const match = /^[0-9]+(?:\.[0-9]+)?/.exec(script.slice(index))!;
+      const match = /^[0-9]+(?:\.[0-9]+)?/.exec(script.slice(index));
+      if (!match) throw new Error('invalid number');
       tokens.push({ type: 'number', value: match[0] });
       index += match[0].length;
       continue;
@@ -332,7 +334,7 @@ function luaToString(value: LuaValue): string {
   if (value === null) return 'nil';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') {
-    return Number.isInteger(value) ? String(value) : String(value);
+    return String(value);
   }
   if (typeof value === 'string') return value;
   if (value instanceof LuaTable) return value.items.map(luaToString).join('\t');
@@ -378,8 +380,14 @@ function evalBinary(op: string, left: LuaValue, right: LuaValue): LuaValue {
   if (op === '~=') return left !== right;
   if (op === '..') return luaToString(left) + luaToString(right);
   if (op === '<' || op === '>' || op === '<=' || op === '>=') {
-    const a = typeof left === 'string' && typeof right === 'string' ? left : luaToNumber(left);
-    const b = typeof right === 'string' && typeof left === 'string' ? right : luaToNumber(right);
+    if (typeof left === 'string' && typeof right === 'string') {
+      if (op === '<') return left < right;
+      if (op === '>') return left > right;
+      if (op === '<=') return left <= right;
+      return left >= right;
+    }
+    const a = luaToNumber(left);
+    const b = luaToNumber(right);
     if (a === null || b === null) return false;
     if (op === '<') return a < b;
     if (op === '>') return a > b;
@@ -673,9 +681,11 @@ export function createFakeRedis(options: { now?: number } = {}) {
             }
             break;
           case 'for': {
-            const iterable = single(
-              evalExpr(statement.values[0] ?? { kind: 'literal', value: null })
-            );
+            const iterableExpression: Expr = statement.values[0] ?? {
+              kind: 'literal',
+              value: null,
+            };
+            const iterable = single(evalExpr(iterableExpression));
             if (!(iterable instanceof LuaIterator)) throw new Error('unsupported for iterator');
             for (let itemIndex = 0; itemIndex < iterable.table.items.length; itemIndex += 1) {
               env[statement.names[0]] = itemIndex + 1;
@@ -712,7 +722,6 @@ export function createFakeRedis(options: { now?: number } = {}) {
     ): Promise<unknown> {
       const result = evalScript(script, keys.map(String), args.map(String));
       if (result instanceof LuaTable) return result.items;
-      if (result instanceof LuaMulti) return result.values;
       return result;
     },
     async del(...keys: string[]): Promise<number> {

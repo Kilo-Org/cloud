@@ -1,3 +1,4 @@
+import { CODE_REVIEW_IN_FLIGHT_STATUSES } from '@kilocode/app-shared/code-review';
 import { cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
@@ -6,9 +7,8 @@ export const MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER = 3;
 export const MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER = 1;
 export const FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS = 5_000_000;
 
-const PENDING_CODE_REVIEW_STATUS = 'pending' as const;
-const QUEUED_CODE_REVIEW_STATUS = 'queued' as const;
-const RUNNING_CODE_REVIEW_STATUS = 'running' as const;
+const [PENDING_CODE_REVIEW_STATUS, QUEUED_CODE_REVIEW_STATUS, RUNNING_CODE_REVIEW_STATUS] =
+  CODE_REVIEW_IN_FLIGHT_STATUSES;
 
 /**
  * Statuses a review can hold while it still has work outstanding.
@@ -20,11 +20,7 @@ const RUNNING_CODE_REVIEW_STATUS = 'running' as const;
  * in the dispatch conditions, because each status is compared on a different
  * timestamp.
  */
-export const NON_TERMINAL_CODE_REVIEW_STATUSES = [
-  PENDING_CODE_REVIEW_STATUS,
-  QUEUED_CODE_REVIEW_STATUS,
-  RUNNING_CODE_REVIEW_STATUS,
-] as const;
+export const NON_TERMINAL_CODE_REVIEW_STATUSES = CODE_REVIEW_IN_FLIGHT_STATUSES;
 
 type NonTerminalCodeReviewStatus = (typeof NON_TERMINAL_CODE_REVIEW_STATUSES)[number];
 
@@ -96,6 +92,11 @@ export type PendingCodeReviewCreatedAtWindow = {
   createdAtAfter?: SQL;
 };
 
+/** Canonical review liveness timestamp shared by staleness, dispatch, alerting, and telemetry. */
+export function codeReviewActivityTimestampSql(): SQL {
+  return sql`COALESCE(${cloud_agent_code_reviews.started_at}, ${cloud_agent_code_reviews.updated_at}, ${cloud_agent_code_reviews.created_at})`;
+}
+
 export function staleQueuedCodeReviewCutoffSql() {
   return sql`now() - interval '${sql.raw(String(STALE_QUEUED_CODE_REVIEW_MINUTES))} minutes'`;
 }
@@ -143,11 +144,7 @@ export function activeCodeReviewWorkCondition(
   return sql`(
     (
       ${inFlightCodeReviewStatusSql(RUNNING_CODE_REVIEW_STATUS)}
-      AND COALESCE(
-        ${cloud_agent_code_reviews.started_at},
-        ${cloud_agent_code_reviews.updated_at},
-        ${cloud_agent_code_reviews.created_at}
-      ) >= ${staleRunningCutoff}
+      AND ${codeReviewActivityTimestampSql()} >= ${staleRunningCutoff}
     )
     OR (
       ${inFlightCodeReviewStatusSql(QUEUED_CODE_REVIEW_STATUS)}

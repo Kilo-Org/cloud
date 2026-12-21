@@ -1,12 +1,50 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+
+type PasskeyProofScope = 'unconsumed' | 'all';
+
+/**
+ * Builds the CTE list that deletes passkey ceremony/proof rows bound to the given
+ * user ids. This is the single source of truth for the ceremony/proof table set:
+ * every path that removes passkey authority must clear all of these tables.
+ *
+ * Open challenges and continuations are always deleted. Tickets and management
+ * authorizations are restricted to unconsumed rows for session revocation, while
+ * passkey deletion removes every row for the user.
+ */
+function passkeyCeremonyCleanupCtes(userIds: SQL, proofScope: PasskeyProofScope): SQL {
+  const proofFilter = proofScope === 'unconsumed' ? sql` AND consumed_at IS NULL` : sql``;
+  return sql`
+    deleted_challenges AS (
+      DELETE FROM passkey_challenges
+      WHERE kilo_user_id IN (${userIds}) AND consumed_at IS NULL
+      RETURNING id
+    ),
+    deleted_sign_in_tickets AS (
+      DELETE FROM passkey_sign_in_tickets
+      WHERE kilo_user_id IN (${userIds})${proofFilter}
+      RETURNING id
+    ),
+    deleted_management_authorizations AS (
+      DELETE FROM passkey_management_authorizations
+      WHERE kilo_user_id IN (${userIds})${proofFilter}
+      RETURNING id
+    ),
+    deleted_continuations AS (
+      DELETE FROM web_browser_continuations
+      WHERE user_id IN (${userIds})
+      RETURNING proof_hash
+    )
+  `;
+}
 
 /**
  * Revokes live sessions for one user or a batch, other than the pepper-bound
  * browser and API credentials: step-up proofs, pending or approved device
  * authorization requests, device sessions with their unconsumed refresh tokens,
- * native attested keys, and unconsumed app-shell hand-off tokens. Run it inside
- * the caller's transaction.
+ * native attested keys, unconsumed app-shell hand-off tokens, and the passkey
+ * ceremony/proof rows bound to those users. Run it inside the caller's
+ * transaction.
  *
  * Returns the ids of the device sessions it revoked, so the caller can drop
  * them from this instance's device-session cache after commit.
@@ -22,6 +60,7 @@ export async function revokeUserSessions(
     userIds.map(id => sql`${id}`),
     sql`, `
   );
+  const ceremonyCleanup = passkeyCeremonyCleanupCtes(userIdList, 'unconsumed');
 
   const result = await tx.execute(sql`
     WITH
@@ -62,21 +101,7 @@ export async function revokeUserSessions(
         WHERE kilo_user_id IN (${userIdList}) AND consumed_at IS NULL
         RETURNING id
       ),
-      deleted_continuations AS (
-        DELETE FROM web_browser_continuations
-        WHERE user_id IN (${userIdList})
-        RETURNING proof_hash
-      ),
-      deleted_sign_in_tickets AS (
-        DELETE FROM passkey_sign_in_tickets
-        WHERE kilo_user_id IN (${userIdList}) AND consumed_at IS NULL
-        RETURNING id
-      ),
-      deleted_management_authorizations AS (
-        DELETE FROM passkey_management_authorizations
-        WHERE kilo_user_id IN (${userIdList}) AND consumed_at IS NULL
-        RETURNING id
-      )
+      ${ceremonyCleanup}
     SELECT id FROM revoked_sessions
   `);
 
@@ -115,28 +140,10 @@ export async function deleteUserPasskeys(
   // The credential delete blocks on the row lock an in-flight passkey assertion holds until it
   // mints its sign-in ticket. Deleting the ceremonies in a second statement gives them a fresh
   // snapshot, so that ticket is still removed with the credential.
+  const ceremonyCleanup = passkeyCeremonyCleanupCtes(sql`${kiloUserId}`, 'all');
   await tx.execute(sql`
     WITH
-      deleted_challenges AS (
-        DELETE FROM passkey_challenges
-        WHERE kilo_user_id = ${kiloUserId} AND consumed_at IS NULL
-        RETURNING id
-      ),
-      deleted_sign_in_tickets AS (
-        DELETE FROM passkey_sign_in_tickets
-        WHERE kilo_user_id = ${kiloUserId}
-        RETURNING id
-      ),
-      deleted_management_authorizations AS (
-        DELETE FROM passkey_management_authorizations
-        WHERE kilo_user_id = ${kiloUserId}
-        RETURNING id
-      ),
-      deleted_continuations AS (
-        DELETE FROM web_browser_continuations
-        WHERE user_id = ${kiloUserId}
-        RETURNING proof_hash
-      )
+      ${ceremonyCleanup}
     SELECT 1
   `);
 

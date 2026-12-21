@@ -104,15 +104,19 @@ const BitbucketCommitSideSchema = z.object({
     .optional(),
 });
 
-/** The PR detail JSON carries more fields than the mapped subset. */
-const BitbucketPullRequestDetailSchema = z.object({
+/** The pull-request fields shared by the read and write layers. */
+export const BitbucketPullRequestBaseSchema = z.object({
   id: z.number(),
-  title: z.string(),
   state: z.enum(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']),
+  source: BitbucketCommitSideSchema.nullable().optional(),
+});
+
+/** The PR detail JSON carries more fields than the mapped subset. */
+const BitbucketPullRequestDetailSchema = BitbucketPullRequestBaseSchema.extend({
+  title: z.string(),
   draft: z.boolean().nullable().optional(),
   summary: z.object({ raw: z.string().nullable().optional() }).nullable().optional(),
   author: BitbucketUserSchema.nullable().optional(),
-  source: BitbucketCommitSideSchema.nullable().optional(),
   destination: BitbucketCommitSideSchema.nullable().optional(),
   task_count: z.number().nullable().optional(),
   merge_state: z.string().nullable().optional(),
@@ -175,7 +179,7 @@ const BitbucketBuildStatusSchema = z.object({
     .optional(),
 });
 
-const BitbucketTaskSchema = z.object({
+export const BitbucketTaskSchema = z.object({
   id: z.number(),
   resolved_on: z.string().nullable().optional(),
   comment: z.object({ id: z.number() }).nullable().optional(),

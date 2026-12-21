@@ -26,6 +26,7 @@ import {
   type DirectByokProvider,
   type DirectByokUpstream,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { ANTHROPIC_VERSION } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import {
   getGcpVertexRawPredictUrl,
@@ -39,8 +40,7 @@ import {
   type ByokPrivateModelRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 
-/** The version Anthropic's own API requires on Messages requests; compatible upstreams ignore it. */
-export const ANTHROPIC_VERSION = '2023-06-01';
+export { ANTHROPIC_VERSION };
 
 /** The stored private provider credentials do not parse, so no request can authenticate. */
 export class InvalidByokPrivateProviderCredentialsError extends Error {

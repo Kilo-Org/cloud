@@ -105,6 +105,22 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     }
   );
 
+  it.each(['owner', 'admin', 'billing_manager'] as const)(
+    'links Teams %s to Auto routing instead of Model Access',
+    async role => {
+      mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: role, plan: 'teams' } });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar);
+
+      expect(html).toContain(
+        'href="/organizations/test-org/providers-and-models">Auto routing</a>'
+      );
+      expect(html).not.toContain('Model Access');
+      expect(html).not.toContain('/organizations/test-org/audit-logs');
+    }
+  );
+
   it('keeps owner-level links tied to the effective organization role for platform admins', async () => {
     mockIsKiloAdmin = true;
     mockUseOrganizationWithMembers.mockReturnValue({
@@ -166,7 +182,7 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).toContain('/organizations/test-org/request-logs');
     expect(html).toContain('/organizations/test-org/subscriptions');
     expect(html).toContain('/organizations/test-org/service-accounts');
-    expect(html).toContain('/organizations/test-org/providers-and-models');
+    expect(html).toContain('href="/organizations/test-org/providers-and-models">Model Access</a>');
     expect(html).toContain('/organizations/test-org/audit-logs');
     expect(html).toContain('/organizations/test-org/payment-details');
   });

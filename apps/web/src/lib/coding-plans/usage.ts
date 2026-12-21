@@ -8,8 +8,7 @@ import {
 import { getCodingPlanPrice, type CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { getMiniMaxUsage } from '@/lib/coding-plans/minimax-usage';
-import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { hasBytePlusManagementCredentials } from '@/lib/coding-plans/byteplus-control-plane';
 import { getRedisClient, getReplicaReadRedisClient } from '@kilocode/web-shared/lib/redis';
 import { codingPlanUsageRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -86,15 +85,7 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
 
   if (
     plan.providerId === 'byteplus-coding' &&
-    (!subscription.hasUpstreamUsageId ||
-      !(
-        serverSecretFromSts('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY') ||
-        getEnvVariable('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY')
-      ) ||
-      !(
-        serverSecretFromSts('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID') ||
-        getEnvVariable('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID').trim()
-      ))
+    (!subscription.hasUpstreamUsageId || !hasBytePlusManagementCredentials())
   ) {
     return null;
   }

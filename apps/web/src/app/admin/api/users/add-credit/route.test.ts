@@ -709,4 +709,55 @@ describe('POST /admin/api/users/add-credit', () => {
       }),
     ]);
   });
+
+  it('redacts recipient email and description from success logs while keeping operability fields', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const canaryEmail = 'canary-recipient-credits@canary.invalid';
+    const canaryDescription = 'CANARY_DESCRIPTION_DO_NOT_LOG';
+    const recipient = await insertTestUser({ google_user_email: canaryEmail });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await POST(
+        request({
+          email: canaryEmail,
+          credit_category: 'custom',
+          amount_usd: 7,
+          description: canaryDescription,
+        })
+      );
+      expect(response.status).toBe(200);
+      const logged = logSpy.mock.calls.flat().join(' ');
+      expect(logged).toContain(`Recipient user id: ${recipient.id}`);
+      expect(logged).toContain('Credit amount: $7');
+      expect(logged).toContain('Credit Category: custom');
+      expect(logged).not.toContain(canaryEmail);
+      expect(logged).not.toContain(canaryDescription);
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain(canaryEmail);
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('redacts recipient email from error warn logs while preserving the admin response message', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const canaryEmail = 'canary-blocked-credits@canary.invalid';
+    await insertTestUser({ google_user_email: canaryEmail, blocked_reason: 'abuse' });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await POST(
+        request({ email: canaryEmail, credit_category: 'custom', amount_usd: 7 })
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: `User with email ${canaryEmail} is blocked`,
+      });
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain(canaryEmail);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

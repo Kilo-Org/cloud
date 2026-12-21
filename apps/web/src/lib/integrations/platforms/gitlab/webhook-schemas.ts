@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { GITLAB_ACTION, type GitLabAction } from '../../core/constants';
 
 const GitLabUserSchema = z.object({
   id: z.number(),
@@ -73,19 +74,7 @@ const MergeRequestObjectAttributesSchema = z.object({
   title: z.string(),
   description: z.string().nullable().optional(),
   state: z.enum(['opened', 'closed', 'merged', 'locked']),
-  action: z
-    .enum([
-      'open',
-      'close',
-      'reopen',
-      'update',
-      'merge',
-      'approved',
-      'unapproved',
-      'approval',
-      'unapproval',
-    ])
-    .optional(),
+  action: z.enum(Object.values(GITLAB_ACTION) as [GitLabAction, ...GitLabAction[]]).optional(),
   source_branch: z.string(),
   target_branch: z.string(),
   source_project_id: z.number(),

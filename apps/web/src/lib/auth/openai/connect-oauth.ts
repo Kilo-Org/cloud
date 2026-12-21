@@ -13,6 +13,7 @@ import {
   OPENAI_REDIRECT_URI,
   OPENAI_RESOURCE,
   OPENAI_TOKEN_SHARING_SCOPE,
+  openAiConnectIntentSchema,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -86,11 +87,7 @@ export const standaloneOpenAiConnectFactsSchema = z.strictObject({
       value => value === '/byok' || /^\/organizations\/[A-Za-z0-9_-]+\/byok$/.test(value),
       'Invalid ChatGPT BYOK return path'
     ),
-  openAiLink: z.strictObject({
-    kind: z.literal('connect'),
-    fingerprint: z.string().min(1),
-    intentId: z.string().uuid(),
-  }),
+  openAiLink: openAiConnectIntentSchema,
 });
 
 export type StandaloneOpenAiConnectFacts = z.infer<typeof standaloneOpenAiConnectFactsSchema>;

@@ -79,7 +79,7 @@ export function createStatusSockets(
         })
       );
     } catch {
-      socket.close(1011, 'Status delivery failed');
+      closeWebSocketQuietly(socket, 1011, 'Status delivery failed');
     }
   };
 

@@ -168,6 +168,7 @@ import type {
   WatchPrStatus,
   EnkryptFailureCategory,
   EnkryptSyncCounts,
+  EnkryptSyncOutcome,
   EnkryptVerifications,
   UserDeletionTaskProgress,
   UserDeletionManualEvidence,
@@ -7156,7 +7157,7 @@ export const modelStats = pgTable(
 export type ModelStats = typeof modelStats.$inferSelect;
 export type NewModelStats = typeof modelStats.$inferInsert;
 
-export type EnkryptSyncOutcome = 'running' | 'succeeded' | 'failed';
+export type { EnkryptSyncOutcome };
 
 export const enkrypt_sync_state = pgTable(
   'enkrypt_sync_state',

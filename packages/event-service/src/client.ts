@@ -58,6 +58,7 @@ async function fetchConnectionTicket(wsBase: string, token: string): Promise<str
     const response = await fetch(ticketEndpointFor(wsBase), {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
+      redirect: 'error',
       signal,
     });
     if (response.status === 401 || response.status === 403) {

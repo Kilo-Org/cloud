@@ -423,7 +423,7 @@ function latestRunField<T>(field: SQL<T>): SQL<T | null> {
   return sql<T | null>`(
     SELECT ${field}
     FROM ${cloud_agent_session_runs}
-    WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+    WHERE ${eq(cloud_agent_session_runs.cloud_agent_session_id, cli_sessions_v2.cloud_agent_session_id)}
     ORDER BY ${cloud_agent_session_runs.queued_at} DESC NULLS LAST,
       ${cloud_agent_session_runs.message_id} DESC
     LIMIT 1

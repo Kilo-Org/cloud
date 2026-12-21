@@ -9,6 +9,7 @@ import {
   isSecurityConfigPatchDirty,
   isValidDayCount,
   parseDayCount,
+  SlaDayCountSchema,
 } from './settings';
 
 describe('Security Agent helpers', () => {
@@ -228,6 +229,14 @@ describe('isValidDayCount', () => {
 
   it('rejects NaN', () => {
     expect(isValidDayCount(Number.NaN)).toBe(false);
+  });
+
+  it('shares the same 1-365 bounds with SlaDayCountSchema', () => {
+    expect(SlaDayCountSchema.safeParse(1).success).toBe(true);
+    expect(SlaDayCountSchema.safeParse(365).success).toBe(true);
+    expect(SlaDayCountSchema.safeParse(0).success).toBe(false);
+    expect(SlaDayCountSchema.safeParse(366).success).toBe(false);
+    expect(SlaDayCountSchema.safeParse(1.5).success).toBe(false);
   });
 });
 

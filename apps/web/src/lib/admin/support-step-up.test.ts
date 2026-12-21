@@ -11,13 +11,15 @@ jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => {
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 import type {
   requireSupportWriteUseStepUp as RequireSupportWriteUseStepUpValue,
+  supportEmergencyIssueTargetId as SupportEmergencyIssueTargetIdValue,
   supportStepUpPort as SupportStepUpPortValue,
 } from '@kilocode/web-shared/lib/admin/support-step-up';
 
 let supportStepUpPort: typeof SupportStepUpPortValue;
 let requireSupportWriteUseStepUp: typeof RequireSupportWriteUseStepUpValue;
+let supportEmergencyIssueTargetId: typeof SupportEmergencyIssueTargetIdValue;
 beforeAll(async () => {
-  ({ requireSupportWriteUseStepUp, supportStepUpPort } =
+  ({ requireSupportWriteUseStepUp, supportStepUpPort, supportEmergencyIssueTargetId } =
     await import('@kilocode/web-shared/lib/admin/support-step-up'));
 });
 
@@ -108,6 +110,45 @@ describe('support step-up adapter', () => {
     );
     expect(mockedEvaluate).toHaveBeenCalledTimes(1);
   });
+  test('binds an emergency-issue proof to the defaulted or clamped window', async () => {
+    expect(supportEmergencyIssueTargetId('organization-1')).toBe('organization-1/duration/900s');
+    expect(supportEmergencyIssueTargetId('organization-1', 300)).toBe(
+      'organization-1/duration/300s'
+    );
+    expect(supportEmergencyIssueTargetId('organization-1', 99999)).toBe(
+      'organization-1/duration/900s'
+    );
+
+    for (const durationSeconds of [undefined, 300, 99999]) {
+      mockedEvaluate.mockReset();
+      mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
+      const expected = supportEmergencyIssueTargetId('organization-1', durationSeconds);
+      expect(
+        await stepUpCode(
+          supportStepUpPort.requireFresh({
+            userId: 'user-1',
+            action: 'support_emergency_issue',
+            actionClass: 'support_write',
+            organizationId: 'organization-1',
+            durationSeconds,
+            credential: 'session',
+            webSessionId: 'session-1',
+            route: 'admin.supportAccess.emergencyIssue',
+            method: 'mutation',
+            surface: 'trpc',
+          })
+        )
+      ).toBe('MFA_REQUIRED');
+      expect(mockedEvaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: expect.objectContaining({
+            target: { kind: 'organization', id: expected },
+          }),
+        })
+      );
+    }
+  });
+
   test('binds the proof to the organization it acts on', async () => {
     mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
     await stepUpCode(requireFresh('session'));

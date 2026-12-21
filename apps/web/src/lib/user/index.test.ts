@@ -49,6 +49,8 @@ import {
   organizations,
   user_feedback,
   cloud_agent_feedback,
+  code_indexing_manifest,
+  code_indexing_search,
   cloud_agent_webhook_triggers,
   user_admin_notes,
   magic_link_tokens,
@@ -238,6 +240,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
 import { randomBytes, randomUUID } from 'crypto';
 import { v7 } from 'uuid';
@@ -365,6 +368,10 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
+const mockDeleteOrganizationIndex = jest.fn<Promise<void>, [string]>();
+jest.mock('@/lib/code-indexing/storage', () => ({
+  getIndexStorage: () => ({ deleteOrganizationIndex: mockDeleteOrganizationIndex }),
+}));
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
   recordAffiliateAttributionAndQueueParentEvent
 );
@@ -398,9 +405,15 @@ function chatGptConnectionColumns(accessToken: string) {
 }
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+const originalVercel = process.env.VERCEL;
+const originalVercelEnv = process.env.VERCEL_ENV;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  // The test env file labels itself as a Vercel environment; clear the labels so
+  // local signup tests exercise the forwarded-hop fallback unless they opt in.
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
   mockDeliverAccountImport.mockReset().mockResolvedValue({ result: { outcome: 'imported' } });
   mockLoadWebAccountMirror
     .mockReset()
@@ -427,6 +440,10 @@ afterEach(() => {
   globalThis.__kilocodeBouncerAuth = undefined;
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  if (originalVercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalVercel;
+  if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = originalVercelEnv;
 });
 
 describe('User', () => {
@@ -434,6 +451,7 @@ describe('User', () => {
   beforeEach(() => {
     mockCapture.mockReset();
     mockSendNewSignInMethodEmail.mockClear();
+    mockDeleteOrganizationIndex.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -529,6 +547,8 @@ describe('User', () => {
     await db.delete(kiloclaw_instances);
     await db.delete(agent_environment_profile_skills);
     await db.delete(agent_environment_profile_mcp_servers);
+    await db.delete(code_indexing_manifest);
+    await db.delete(code_indexing_search);
     await db.delete(cloud_agent_webhook_triggers);
     await db.delete(cloud_agent_environment_setup_runs);
     await db.delete(cloud_agent_environments);
@@ -1746,7 +1766,7 @@ describe('User', () => {
             },
             undefined,
             false,
-            new Headers({ 'x-forwarded-for': '203.0.113.61' })
+            new Headers({ 'x-vercel-forwarded-for': '203.0.113.61' })
           );
 
           expect(result.success).toBe(true);
@@ -1776,7 +1796,7 @@ describe('User', () => {
           },
           undefined,
           false,
-          new Headers({ 'x-forwarded-for': '203.0.113.62' })
+          new Headers({ 'x-vercel-forwarded-for': '203.0.113.62' })
         );
 
         expect(result.success).toBe(true);
@@ -4539,6 +4559,174 @@ describe('User', () => {
           .from(openai_chatgpt_connections)
           .where(eq(openai_chatgpt_connections.kilo_user_id, user.id))
       ).toHaveLength(0);
+    });
+
+    it.each([
+      ['a UUID account id', randomUUID()],
+      ['a legacy non-UUID account id', `oauth/google/Legacy.CodeIndex.${randomUUID()}`],
+    ])(
+      'purges the personal code-index vectors and manifest for %s without touching organizations',
+      async (_label, accountId) => {
+        const user = await insertTestUser({
+          id: accountId,
+          google_user_email: `code-index-delete-${randomUUID()}@example.com`,
+        });
+        const other = await insertTestUser({
+          google_user_email: `code-index-other-${randomUUID()}@example.com`,
+        });
+        const organization = await createTestOrganization(
+          `Code index delete ${randomUUID()}`,
+          user.id,
+          0
+        );
+        const personalIndexId = getUserUUID(user);
+        const otherPersonalIndexId = getUserUUID(other);
+        await db.insert(code_indexing_manifest).values([
+          {
+            organization_id: personalIndexId,
+            kilo_user_id: user.id,
+            project_id: 'acme/personal',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/secret-personal.ts',
+            chunk_count: 2,
+          },
+          {
+            // Legacy personal rows keyed only by the derived index id.
+            organization_id: personalIndexId,
+            kilo_user_id: null,
+            project_id: 'acme/personal',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/secret-legacy.ts',
+            chunk_count: 1,
+          },
+          {
+            organization_id: organization.id,
+            kilo_user_id: null,
+            project_id: 'acme/org',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/org-owned.ts',
+            chunk_count: 4,
+          },
+          {
+            organization_id: otherPersonalIndexId,
+            kilo_user_id: other.id,
+            project_id: 'acme/other',
+            git_branch: 'main',
+            file_hash: randomUUID(),
+            file_path: 'src/other.ts',
+            chunk_count: 1,
+          },
+        ]);
+        await db.insert(code_indexing_search).values({
+          organization_id: personalIndexId,
+          kilo_user_id: user.id,
+          query: 'canary search query',
+          project_id: 'acme/personal',
+          metadata: { canary: true },
+        });
+
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+        expect(mockDeleteOrganizationIndex.mock.calls).toEqual([[personalIndexId]]);
+        expect(
+          await db
+            .select({ organizationId: code_indexing_manifest.organization_id })
+            .from(code_indexing_manifest)
+            .where(
+              inArray(code_indexing_manifest.organization_id, [
+                personalIndexId,
+                otherPersonalIndexId,
+                organization.id,
+              ])
+            )
+        ).toEqual(
+          expect.arrayContaining([
+            { organizationId: organization.id },
+            { organizationId: otherPersonalIndexId },
+          ])
+        );
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_search)
+            .where(eq(code_indexing_search.organization_id, personalIndexId))
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, organization.id))
+        ).toHaveLength(1);
+        expect(
+          await db
+            .select()
+            .from(code_indexing_manifest)
+            .where(eq(code_indexing_manifest.organization_id, otherPersonalIndexId))
+        ).toHaveLength(1);
+      }
+    );
+
+    it('does not require vector storage when an account has no personal code-index metadata', async () => {
+      const user = await insertTestUser({
+        google_user_email: `no-code-index-${randomUUID()}@example.com`,
+      });
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
+    });
+
+    it('rolls back and retries when personal vector purge fails', async () => {
+      const user = await insertTestUser({
+        google_user_email: `code-index-retry-${randomUUID()}@example.com`,
+      });
+      const personalIndexId = getUserUUID(user);
+      await db.insert(code_indexing_manifest).values({
+        organization_id: personalIndexId,
+        kilo_user_id: user.id,
+        project_id: 'acme/retry',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/retry.ts',
+        chunk_count: 1,
+      });
+      mockDeleteOrganizationIndex
+        .mockRejectedValueOnce(new Error('vector storage unavailable'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
+        'vector storage unavailable'
+      );
+
+      expect(await findUserById(user.id)).toBeDefined();
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toHaveLength(1);
+
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex.mock.calls).toEqual([
+        [personalIndexId],
+        [personalIndexId],
+      ]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toEqual([]);
     });
 
     it("removes the deleted user's own Claude billing connections and keeps the organization's one", async () => {
@@ -9184,19 +9372,35 @@ describe('User', () => {
       expect(feedback[0].feedback_text).toBe('Great product!');
     });
 
-    it('should nullify cloud_agent_feedback FK', async () => {
+    it('should delete cloud_agent_feedback rows and conversation content for the deleted user', async () => {
       const user = await insertTestUser();
-      await db.insert(cloud_agent_feedback).values({
-        kilo_user_id: user.id,
-        feedback_text: 'Cloud agent is great!',
-      });
+      const otherUser = await insertTestUser();
+      await db.insert(cloud_agent_feedback).values([
+        {
+          kilo_user_id: user.id,
+          cloud_agent_session_id: 'synthetic-session-1',
+          feedback_text: 'Synthetic feedback canary do-not-leak',
+          recent_messages: [
+            { role: 'user', text: 'synthetic conversation canary do-not-leak', ts: 1 },
+          ],
+        },
+        {
+          kilo_user_id: otherUser.id,
+          cloud_agent_session_id: 'synthetic-session-2',
+          feedback_text: 'Other user synthetic feedback',
+          recent_messages: [{ role: 'assistant', text: 'other user synthetic message', ts: 2 }],
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const feedback = await db.select().from(cloud_agent_feedback);
       expect(feedback).toHaveLength(1);
-      expect(feedback[0].kilo_user_id).toBeNull();
-      expect(feedback[0].feedback_text).toBe('Cloud agent is great!');
+      expect(feedback[0].kilo_user_id).toBe(otherUser.id);
+      expect(feedback[0].feedback_text).toBe('Other user synthetic feedback');
+      expect(feedback[0].recent_messages).toEqual([
+        { role: 'assistant', text: 'other user synthetic message', ts: 2 },
+      ]);
     });
 
     it('should nullify Stripe EFW case owner links while retaining enforcement audit history', async () => {
@@ -12166,6 +12370,9 @@ describe('User', () => {
     });
 
     test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      mockRecordAffiliateAttributionAndQueueParentEvent.mockResolvedValue(null);
+      mockSignupDecide.mockResolvedValue({ enforced: false, flags: [] });
+      mockUtsEmailExists.mockReset().mockResolvedValue(false);
       const email = `signup-ip-${randomUUID()}@example.test`;
       const result = await createOrUpdateUser(
         {

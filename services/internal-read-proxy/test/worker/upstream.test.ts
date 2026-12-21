@@ -265,6 +265,16 @@ describe('redactSensitive', () => {
     });
   });
 
+  it('preserves placeholders and auth schemes while redacting bracketed values', () => {
+    expect(redactSensitive('token: [secret]')).toBe('token: [secret]');
+    expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
+    expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
+    expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');
+    expect(redactSensitive('token: [part1]]part2')).toBe('token:[secret]');
+    expect(redactSensitive('token: [abc def')).toBe('token:[secret] def');
+    expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
+  });
+
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {
     expect(redactSensitive('x10.0.0.1y')).toBe('x[ip]y');
     expect(redactSensitive('addr 2001:db8:1:2:3:4:5:: end')).toBe('addr [ip] end');
@@ -319,6 +329,17 @@ describe('redactSensitive', () => {
     redactSensitive(`"${'\\\\"'.repeat(20_000)}"@example.com `);
     redactEmailAddresses(`"${'x\\"'.repeat(20_000)}"@example.com`);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs', () => {
+    const started = performance.now();
+    redactSensitive(`"${'token'.repeat(10_000)}":1`);
+    redactSensitive(`\\"${'token'.repeat(10_000)}\\":1`);
+    redactSensitive(`${'token'.repeat(10_000)} x:y`);
+    redactSensitive(`token:${' '.repeat(50_000)}Bearer x`);
+    redactSensitive(`Authorization:${' '.repeat(50_000)}Bearer x`);
+    redactSensitive('token: ['.repeat(10_000));
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {

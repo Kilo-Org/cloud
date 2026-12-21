@@ -90,6 +90,9 @@ jest.mock('@/lib/bot/platforms', () => ({
     documentationUrl: 'https://kilo.ai/docs',
     getConversationContext: () => mockGetConversationContext(),
     getRequesterInfo: (params: unknown) => mockGetRequesterInfo(params),
+    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
+    getIdentity: jest.fn(async () => ({ platform: 'github', teamId: 'team-1', userId: 'u-1' })),
+    promptLinkAccount: jest.fn(async () => {}),
   }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
@@ -431,6 +434,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
 
     expect(result.finalText).toContain('Could not resolve the GitHub repository for this thread');
     expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
     expect(mockAgentOptions).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitHubRepositoryContext).not.toHaveBeenCalled();
@@ -510,6 +514,7 @@ describe('Cloud Agent launch token', () => {
     expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
   });
 });
 
@@ -644,10 +649,9 @@ describe('organization model resolution', () => {
   });
 });
 
-it('starts inference authorization, model resolution, requester info, and system prompt setup concurrently', async () => {
+it('starts inference authorization, model resolution, and system prompt setup concurrently', async () => {
   let resolveAuthorization!: (value: null) => void;
   let resolveModel!: (value: string) => void;
-  let resolveRequester!: (value: { displayName: string; platform: string }) => void;
   let resolveConversation!: (value: string) => void;
   const authorizationPromise = new Promise<null>(resolve => {
     resolveAuthorization = resolve;
@@ -655,15 +659,11 @@ it('starts inference authorization, model resolution, requester info, and system
   const modelPromise = new Promise<string>(resolve => {
     resolveModel = resolve;
   });
-  const requesterPromise = new Promise<{ displayName: string; platform: string }>(resolve => {
-    resolveRequester = resolve;
-  });
   const conversationPromise = new Promise<string>(resolve => {
     resolveConversation = resolve;
   });
   jest.mocked(botInferenceAuthorization).mockReturnValueOnce(authorizationPromise);
   jest.mocked(resolveOrganizationBotModel).mockReturnValueOnce(modelPromise);
-  mockGetRequesterInfo.mockReturnValueOnce(requesterPromise);
   mockGetConversationContext.mockReturnValueOnce(conversationPromise);
 
   const resultPromise = runBotAgent(runParams());
@@ -671,13 +671,56 @@ it('starts inference authorization, model resolution, requester info, and system
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(botInferenceAuthorization).toHaveBeenCalledTimes(1);
     expect(resolveOrganizationBotModel).toHaveBeenCalledTimes(1);
-    expect(mockGetRequesterInfo).toHaveBeenCalledTimes(1);
     expect(mockGetConversationContext).toHaveBeenCalledTimes(1);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
   } finally {
     resolveAuthorization(null);
     resolveModel('model-slug');
-    resolveRequester({ displayName: 'Requester', platform: 'github' });
     resolveConversation('Conversation');
     await resultPromise;
   }
+});
+
+it('does not resolve requester info for a direct reply without spawning a session', async () => {
+  mockGenerate.mockResolvedValueOnce({ text: 'answer' });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('resolves requester info only when spawning and memoizes it across spawns in one run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+    const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+    const first = await spawnTool.execute(toolInput);
+    await spawnTool.execute(toolInput);
+    return { text: first.response };
+  });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockGetRequesterInfo).toHaveBeenCalledTimes(1);
+});
+
+it('does not resolve requester info when the Cloud Agent launch requires reconnect', async () => {
+  jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('continues spawning when requester info lookup fails', async () => {
+  mockGetRequesterInfo.mockRejectedValueOnce(new Error('requester lookup failed'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
 });

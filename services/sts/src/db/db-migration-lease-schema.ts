@@ -1,4 +1,5 @@
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { DbMigrationLeaseDropCause } from '../audit/events';
 
@@ -54,5 +55,12 @@ export const dbMigrationLease = sqliteTable(
   table => [
     index('db_migration_lease_workload_created').on(table.workload, table.createdAt),
     index('db_migration_lease_run_created').on(table.workload, table.runId, table.createdAt),
+    index('db_migration_lease_state_expires').on(table.state, table.expiresAt, table.dropCause),
+    index('db_migration_lease_drop_retry')
+      .on(table.dropRetryAt, table.slot)
+      .where(sql`${table.dropCause} IS NOT NULL`),
+    index('db_migration_lease_prune')
+      .on(table.endedAt, table.leaseId)
+      .where(sql`${table.dropCause} IS NULL AND ${table.endedAt} IS NOT NULL`),
   ]
 );

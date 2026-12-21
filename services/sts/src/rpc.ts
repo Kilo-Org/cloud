@@ -27,7 +27,7 @@ export function deadlineFailureReason(outcome: DeadlineOutcome<unknown>): string
  * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ A result
  * that lands after the deadline, while this context lives, is disposed too.
  */
-export async function callWithDeadline<T extends object | null>(
+export async function callWithDeadline<T extends object | null | void>(
   call: () => Promise<T>,
   deadlineMs: number
 ): Promise<DeadlineOutcome<T>> {

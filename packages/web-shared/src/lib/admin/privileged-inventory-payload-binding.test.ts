@@ -6,6 +6,7 @@ import {
   targetIdFieldForAdminProcedure,
   targetIdFromInput,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 describe('step-up payload binding', () => {
   test('a secret-write proof for one value never covers another', () => {
@@ -143,6 +144,23 @@ describe('step-up payload binding', () => {
       if (derivedId === null && fieldId === null) unbound.push(path);
     }
     expect(unbound).toEqual([]);
+  });
+
+  test('emergency-issue derived target matches the shared proof target for default, explicit, and capped durations', () => {
+    const derived = derivedTargetForAdminProcedure('admin.supportAccess.emergencyIssue');
+
+    expect(supportEmergencyIssueTargetId('org-1')).toBe('org-1/duration/900s');
+    expect(supportEmergencyIssueTargetId('org-1', 300)).toBe('org-1/duration/300s');
+    expect(supportEmergencyIssueTargetId('org-1', 99999)).toBe('org-1/duration/900s');
+
+    expect(derived?.id({ organizationId: 'org-1' })).toBe(supportEmergencyIssueTargetId('org-1'));
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 300 })).toBe(
+      supportEmergencyIssueTargetId('org-1', 300)
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 99999 })).toBe(
+      supportEmergencyIssueTargetId('org-1', 99999)
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 0 })).toBeNull();
   });
 
   test('malformed payloads name no target', () => {

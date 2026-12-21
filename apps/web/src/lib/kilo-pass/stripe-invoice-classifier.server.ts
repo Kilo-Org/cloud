@@ -3,6 +3,7 @@ import 'server-only';
 import type Stripe from 'stripe';
 
 import { getKnownStripePriceIdsForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
+import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { isServiceFeeInvoiceLine } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 
@@ -36,4 +37,23 @@ export function invoiceLooksLikeKiloPassByPriceId(invoice: Stripe.Invoice): bool
 /** Organization Pass metadata wins because it intentionally reuses personal Pass prices. */
 export function invoiceLooksLikeOrganizationKiloPass(invoice: Stripe.Invoice): boolean {
   return getOrganizationKiloPassMetadata(invoice.parent?.subscription_details?.metadata) !== null;
+}
+
+export type KiloPassInvoiceKind = 'organization' | 'personal';
+
+/**
+ * Single source of truth for routing and handling Kilo Pass invoices. Organization metadata
+ * always wins because organization Pass intentionally reuses personal Pass price IDs.
+ */
+export function classifyKiloPassInvoice(invoice: Stripe.Invoice): KiloPassInvoiceKind | null {
+  if (invoiceLooksLikeOrganizationKiloPass(invoice)) return 'organization';
+
+  if (
+    invoiceLooksLikeKiloPassByPriceId(invoice) ||
+    getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) !== null
+  ) {
+    return 'personal';
+  }
+
+  return null;
 }

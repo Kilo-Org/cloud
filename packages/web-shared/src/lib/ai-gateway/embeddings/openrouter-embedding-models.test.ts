@@ -168,6 +168,7 @@ describe('getKiloEmbeddingModelCatalogFromDatabase', () => {
         method: 'GET',
         headers: { accept: 'application/json' },
         cache: 'no-store',
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(timeoutSpy).toHaveBeenCalledWith(FETCH_TIMEOUT_MS);

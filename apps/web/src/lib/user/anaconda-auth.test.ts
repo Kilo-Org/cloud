@@ -79,7 +79,7 @@ describe('Anaconda authentication persistence and tracking', () => {
       anacondaAccount,
       undefined,
       false,
-      new Headers({ 'x-forwarded-for': '203.0.113.70' })
+      new Headers({ 'x-vercel-forwarded-for': '203.0.113.70' })
     );
     expect(result.success).toBe(true);
     if (!result.success) return;
@@ -105,7 +105,7 @@ describe('Anaconda authentication persistence and tracking', () => {
       anacondaAccount,
       undefined,
       false,
-      new Headers({ 'x-forwarded-for': '203.0.113.71' })
+      new Headers({ 'x-vercel-forwarded-for': '203.0.113.71' })
     );
     expect(signupResult.success).toBe(true);
     if (!signupResult.success) return;

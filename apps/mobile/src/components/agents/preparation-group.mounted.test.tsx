@@ -251,6 +251,47 @@ async function mount(candidate: PreparationAttempt) {
   return { ...mounted, group, renderedTextValues, update: updateGroup };
 }
 
+const WORKSPACE_RESET_TEXT =
+  'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+
+const WORKSPACE_RESET_ATTEMPT = restoreAttempt({
+  status: 'completed',
+  completedAt: 13_400,
+  steps: [
+    incompleteStep({
+      id: 'reset',
+      key: 'workspace_reset',
+      label: 'workspace reset',
+      status: 'completed',
+      latestDetail: WORKSPACE_RESET_TEXT,
+    }),
+  ],
+});
+
+describe('PreparationGroup workspace reset notice', () => {
+  it('shows the reset notice instead of the generic completion title', async () => {
+    const mounted = await mount(WORKSPACE_RESET_ATTEMPT);
+    expect(mounted.group().props.accessibilityLabel).toBe(WORKSPACE_RESET_TEXT);
+    expect(mounted.renderedTextValues()).toContain(WORKSPACE_RESET_TEXT);
+    expect(mounted.renderedTextValues()).not.toContain('Preparation complete');
+    expect(mounted.renderer.root.findAllByType('Check')).toHaveLength(1);
+    mounted.unmount();
+  });
+
+  it('lets a terminal failure outrank the reset notice', async () => {
+    const mounted = await mount(
+      restoreAttempt({
+        status: 'failed',
+        safeError: 'Setup command failed',
+        steps: WORKSPACE_RESET_ATTEMPT.steps,
+      })
+    );
+    expect(mounted.group().props.accessibilityLabel).toBe('Preparation failed');
+    expect(mounted.renderedTextValues()).not.toContain(WORKSPACE_RESET_TEXT);
+    mounted.unmount();
+  });
+});
+
 describe('PreparationGroup incomplete restore', () => {
   it('shows the restore status and warning icon instead of the green completion', async () => {
     const mounted = await mount(INCOMPLETE_ATTEMPT);

@@ -580,12 +580,14 @@ export async function handleLlmProxyRequest(
     if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
+  const routingUsage = modelResolution.kind === 'routed' ? modelResolution.routingUsage : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
   const providerMetadataCapture = createAiProviderMetadataCapture(
     usageId,
     headers.vercelRequestId,
-    getMaxTokens(requestBodyParsed)
+    getMaxTokens(requestBodyParsed),
+    routingUsage?.routing_candidates
   );
   if (enkryptGuardrail) {
     providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
@@ -661,7 +663,7 @@ export async function handleLlmProxyRequest(
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
-    routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
+    routing_usage: routingUsage,
     clientRequestId: headers.clientRequestId,
     usageId,
     providerMetadataCapture,

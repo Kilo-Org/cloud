@@ -220,6 +220,7 @@ import {
   getKilocodeRepoRecentlyClosedExternalPRs,
   getKilocodeRepoRecentlyMergedExternalPRs,
   ALL_REPO_IDS,
+  type RepoId,
 } from '@/lib/github/open-pull-request-counts';
 import { GitHubOrganizationInstallationLookupInputSchema } from '@/lib/admin/github-installation-lookup-input';
 import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
@@ -234,6 +235,8 @@ const SyncResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
 });
+
+const AdminGitHubReposSchema = z.array(z.enum(ALL_REPO_IDS as [RepoId, ...RepoId[]]));
 
 type SyncResponse = z.infer<typeof SyncResponseSchema>;
 
@@ -805,9 +808,7 @@ export const adminRouter = createTRPCRouter({
         z
           .object({
             includeDrafts: z.boolean().optional(),
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )
@@ -828,9 +829,7 @@ export const adminRouter = createTRPCRouter({
       .input(
         z
           .object({
-            repos: z
-              .array(z.enum(['kilocode', 'cloud', 'kilo-marketplace', 'kilocode-legacy']))
-              .optional(),
+            repos: AdminGitHubReposSchema.optional(),
           })
           .optional()
       )

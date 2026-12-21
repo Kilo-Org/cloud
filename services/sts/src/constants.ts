@@ -152,6 +152,12 @@ export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 export const SECRET_CRUD_CHALLENGE_DEADLINE_MS = 5_000;
 
 /**
+ * STS stops waiting for one approval-ledger Durable Object RPC after this long; a wedged cached
+ * stub rejects instead of hanging the Worker or stretching a delete gate past its budget.
+ */
+export const SECRET_CRUD_LEDGER_DEADLINE_MS = 5_000;
+
+/**
  * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
  * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
  * calls and the record holds only the rare slow one.

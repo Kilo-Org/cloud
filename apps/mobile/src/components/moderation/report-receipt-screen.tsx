@@ -1,3 +1,7 @@
+import {
+  MODERATION_APPEAL_STATUS,
+  MODERATION_TRIAGE_STATUS,
+} from '@kilocode/app-shared/moderation';
 import { type Href, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -60,19 +64,22 @@ const NEXT_STEP_KEYS = {
  * is shown by its row without a sentence this screen cannot derive.
  */
 function nextStepKey(triageStatus: string, appealStatus: string): string | null {
-  if (appealStatus === 'submitted') {
+  if (appealStatus === MODERATION_APPEAL_STATUS.submitted) {
     return NEXT_STEP_KEYS.appeal;
   }
-  if (appealStatus === 'accepted' || appealStatus === 'rejected') {
+  if (
+    appealStatus === MODERATION_APPEAL_STATUS.accepted ||
+    appealStatus === MODERATION_APPEAL_STATUS.rejected
+  ) {
     return NEXT_STEP_KEYS.final;
   }
-  if (appealStatus !== 'none') {
+  if (appealStatus !== MODERATION_APPEAL_STATUS.none) {
     return null;
   }
-  if (triageStatus === 'received') {
+  if (triageStatus === MODERATION_TRIAGE_STATUS.received) {
     return NEXT_STEP_KEYS.received;
   }
-  if (triageStatus === 'open') {
+  if (triageStatus === MODERATION_TRIAGE_STATUS.open) {
     return NEXT_STEP_KEYS.inReview;
   }
   return null;
@@ -170,8 +177,9 @@ export function ReportReceiptScreen() {
   }
 
   const appealable =
-    receipt.data.appealStatus === 'none' &&
-    (receipt.data.triageStatus === 'actioned' || receipt.data.triageStatus === 'rejected');
+    receipt.data.appealStatus === MODERATION_APPEAL_STATUS.none &&
+    (receipt.data.triageStatus === MODERATION_TRIAGE_STATUS.actioned ||
+      receipt.data.triageStatus === MODERATION_TRIAGE_STATUS.rejected);
 
   const nextStep = nextStepKey(receipt.data.triageStatus, receipt.data.appealStatus);
 

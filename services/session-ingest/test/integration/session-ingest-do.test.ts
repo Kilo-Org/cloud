@@ -2578,6 +2578,274 @@ describe('SessionIngestDO integration', () => {
       }
     });
 
+    it('reads compact inline message infos without per-message SQLite body reads', async () => {
+      const messageFor = (sessionId: string, id: string, created: number, system = '') => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+        system,
+      });
+      type CompactInfo = {
+        id: string;
+        sessionID: string;
+        role: 'user';
+        time: { created: number };
+        agent: string;
+        model: { providerID: string; modelID: string };
+        system: string;
+      };
+
+      async function seedAndCount(sessionId: string, infos: CompactInfo[]) {
+        const stub = getStub(kiloUserId, sessionId);
+        await stub.ingest(
+          infos.map(data => ({ type: 'message' as const, data })),
+          kiloUserId,
+          sessionId,
+          1
+        );
+        return { stub, ...(await countRead(stub, { limit: infos.length })) };
+      }
+
+      async function countRead(
+        stub: DurableObjectStub<SessionIngestDO>,
+        params: { limit: number; before?: string }
+      ) {
+        return runInDurableObject(stub, async (instance, state) => {
+          const sqlStorage: SqlStorage = Object.getPrototypeOf(state.storage.sql);
+          const exec = sqlStorage.exec;
+          let sqlExecutions = 0;
+          sqlStorage.exec = function (this: SqlStorage, ...args: Parameters<SqlStorage['exec']>) {
+            sqlExecutions += 1;
+            return exec.apply(this, args);
+          };
+          try {
+            const result = await instance.readKiloSdkMessages(params);
+            return { result, sqlExecutions };
+          } finally {
+            sqlStorage.exec = exec;
+          }
+        });
+      }
+
+      const oneSessionId = 'ses_sdk_page_cinfo_one_00000001';
+      const oneInfos = [messageFor(oneSessionId, 'msg_cinfo_000', 100)];
+      const one = await seedAndCount(oneSessionId, oneInfos);
+      expect(one.result).toEqual({
+        messages: [{ info: oneInfos[0], parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+
+      const manySessionId = 'ses_sdk_page_cinfo_many_0000001';
+      const manyInfos = Array.from({ length: 32 }, (_, index) =>
+        messageFor(manySessionId, `msg_cinfo_${String(index).padStart(3, '0')}`, 100 + index)
+      );
+      const many = await seedAndCount(manySessionId, manyInfos);
+      expect(many.result).toEqual({
+        messages: manyInfos.map(info => ({ info, parts: [] })),
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      // Each additional compact message adds only its part-range read, not a body point read.
+      expect(many.sqlExecutions - one.sqlExecutions).toBe(31);
+
+      const mixedSessionId = 'ses_sdk_page_cinfo_mixed_000001';
+      const mixedInfos = Array.from({ length: 32 }, (_, index) => {
+        const system =
+          index === 0
+            ? 'é'.repeat(100)
+            : index === 1
+              ? 'é'.repeat(450)
+              : index === 2
+                ? 'x'.repeat(1100)
+                : '';
+        return messageFor(
+          mixedSessionId,
+          `msg_cinfo_${String(index).padStart(3, '0')}`,
+          100 + index,
+          system
+        );
+      });
+      // The first message fits the 1 KiB ceiling in UTF-8 bytes; the second fits in
+      // characters but not bytes, and the third exceeds it either way.
+      expect(encoder.encode(JSON.stringify(mixedInfos[0])).byteLength).toBeLessThanOrEqual(1024);
+      expect(JSON.stringify(mixedInfos[1]).length).toBeLessThanOrEqual(1024);
+      expect(encoder.encode(JSON.stringify(mixedInfos[1])).byteLength).toBeGreaterThan(1024);
+      expect(encoder.encode(JSON.stringify(mixedInfos[2])).byteLength).toBeGreaterThan(1024);
+      const mixed = await seedAndCount(mixedSessionId, mixedInfos);
+      expect(mixed.result).toEqual({
+        messages: mixedInfos.map(info => ({ info, parts: [] })),
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      // Only the two over-ceiling messages keep their body point reads.
+      expect(mixed.sqlExecutions - many.sqlExecutions).toBe(2);
+
+      const latestPage = await countRead(many.stub, { limit: 10 });
+      expect(latestPage.result.messages.map(entry => entry.info.id)).toEqual(
+        manyInfos.slice(22).map(info => info.id)
+      );
+      expect(latestPage.result.nextCursor).toBeTruthy();
+      const earlierPage = await countRead(many.stub, {
+        limit: 22,
+        before: latestPage.result.nextCursor!,
+      });
+      expect(earlierPage.result.messages.map(entry => entry.info.id)).toEqual(
+        manyInfos.slice(0, 22).map(info => info.id)
+      );
+      expect(earlierPage.result.nextCursor).toBeNull();
+      expect(
+        [...earlierPage.result.messages, ...latestPage.result.messages].map(entry => entry.info.id)
+      ).toEqual(manyInfos.map(info => info.id));
+    });
+
+    it('reloads compact message infos after R2 reads and follows replaced R2 references', async () => {
+      const messageFor = (sessionId: string, id: string, created: number, system = '') => ({
+        id,
+        sessionID: sessionId,
+        role: 'user' as const,
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'provider', modelID: 'model' },
+        system,
+      });
+
+      async function readWithHeadHook(
+        stub: DurableObjectStub<SessionIngestDO>,
+        limit: number,
+        onHead: (state: DurableObjectState, key: string) => void
+      ) {
+        return runInDurableObject(stub, async (instance, state) => {
+          const originalEnv: unknown = Reflect.get(instance, 'env');
+          if (typeof originalEnv !== 'object' || originalEnv === null) {
+            throw new Error('Expected Durable Object env binding');
+          }
+          const bucket = env.SESSION_INGEST_R2;
+          let hooked = false;
+          Object.defineProperty(instance, 'env', {
+            value: {
+              ...originalEnv,
+              SESSION_INGEST_R2: {
+                head: async (key: string) => {
+                  if (!hooked) {
+                    hooked = true;
+                    onHead(state, key);
+                  }
+                  return bucket.head(key);
+                },
+                get: (key: string) => bucket.get(key),
+              },
+            },
+            configurable: true,
+          });
+          try {
+            const result = await instance.readKiloSdkMessages({ limit });
+            return { result, hooked };
+          } finally {
+            Object.defineProperty(instance, 'env', {
+              value: originalEnv,
+              configurable: true,
+            });
+          }
+        });
+      }
+
+      const freshSessionId = 'ses_sdk_page_cinfo_fresh_000001';
+      const freshStub = getStub(kiloUserId, freshSessionId);
+      const staleInfo = messageFor(freshSessionId, 'msg_cinfo_old', 100, 'stale inline');
+      const freshInfo = { ...staleInfo, system: 'fresh inline' };
+      const r2Info = messageFor(freshSessionId, 'msg_cinfo_r2', 200, 'from r2');
+      const r2Key = `items/${freshSessionId}/compact-r2-message`;
+      try {
+        await env.SESSION_INGEST_R2.put(r2Key, JSON.stringify(r2Info));
+        await freshStub.ingest(
+          [{ type: 'message' as const, data: staleInfo }],
+          kiloUserId,
+          freshSessionId,
+          1
+        );
+        await freshStub.ingest(
+          [{ type: 'message' as const, data: r2Info }],
+          kiloUserId,
+          freshSessionId,
+          1,
+          1000,
+          { [`message/${r2Info.id}`]: r2Key }
+        );
+        const fresh = await readWithHeadHook(freshStub, 2, (state, key) => {
+          if (key !== r2Key) throw new Error('Expected the R2-backed message head');
+          state.storage.sql.exec(
+            'UPDATE ingest_items SET item_data = ? WHERE item_id = ?',
+            JSON.stringify(freshInfo),
+            `message/${freshInfo.id}`
+          );
+        });
+        expect(fresh.hooked).toBe(true);
+        expect(fresh.result).toEqual({
+          messages: [
+            { info: freshInfo, parts: [] },
+            { info: r2Info, parts: [] },
+          ],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(r2Key);
+      }
+
+      const replacedSessionId = 'ses_sdk_page_cinfo_replaced_0001';
+      const replacedStub = getStub(kiloUserId, replacedSessionId);
+      const replacedInfo = messageFor(replacedSessionId, 'msg_cinfo_replaced', 100, 'current r2');
+      const missingKey = `items/${replacedSessionId}/missing-old-message`;
+      const currentKey = `items/${replacedSessionId}/current-new-message`;
+      try {
+        await env.SESSION_INGEST_R2.put(currentKey, JSON.stringify(replacedInfo));
+        await replacedStub.ingest(
+          [{ type: 'message' as const, data: replacedInfo }],
+          kiloUserId,
+          replacedSessionId,
+          1,
+          1000,
+          { [`message/${replacedInfo.id}`]: missingKey }
+        );
+        const replaced = await readWithHeadHook(replacedStub, 1, (state, key) => {
+          if (key !== missingKey) throw new Error('Expected the stale R2 reference head');
+          state.storage.sql.exec(
+            'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+            currentKey,
+            `message/${replacedInfo.id}`
+          );
+        });
+        expect(replaced.hooked).toBe(true);
+        expect(replaced.result).toEqual({
+          messages: [{ info: replacedInfo, parts: [] }],
+          nextCursor: null,
+          omittedItemCount: 0,
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(currentKey);
+      }
+
+      const missingSessionId = 'ses_sdk_page_cinfo_missing_00001';
+      const missingStub = getStub(kiloUserId, missingSessionId);
+      const missingInfo = messageFor(missingSessionId, 'msg_cinfo_missing', 100);
+      await missingStub.ingest(
+        [{ type: 'message' as const, data: missingInfo }],
+        kiloUserId,
+        missingSessionId,
+        1,
+        1000,
+        { [`message/${missingInfo.id}`]: `items/${missingSessionId}/missing-message` }
+      );
+      await expect(missingStub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        kind: 'retryable_failure',
+        phase: 'message_scan',
+      });
+    });
+
     it('clamps oversized direct DO page requests to the shared positive page maximum', async () => {
       const sessionId = 'ses_sdk_page_clamped_000000001';
       const stub = getStub(kiloUserId, sessionId);

@@ -103,6 +103,8 @@ export type NativeSignInDeps = {
   signIn: SignInAccess;
   methods: SignInMethods;
   attestation: AttestationService;
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  releaseStore?: () => void;
 };
 
 const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
@@ -1042,26 +1044,29 @@ async function settleIdentity(
   if (!response.success) return refusal('invalid_grant', 'the assertion does not match');
   const challenge = await challengeHashOf(response.data.response.clientDataJSON);
   if (challenge === null) return passkeyRefusal('unknown_challenge');
-  return deps.signIn(async store => {
-    const sessionToken = randomCredential();
-    const result = await signInWithPasskeyAssertion(
-      response.data,
-      challenge,
-      { config: deps.config, signIn: deps.signIn, methods: deps.methods },
-      store,
-      network,
-      await sha256(sessionToken),
-      { native: true }
-    );
-    if (result.outcome === 'temporarily_unavailable') return retryLater();
-    if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);
-    return {
-      sessionId: result.session.sessionId,
-      accountId: result.session.accountId,
-      authTime: result.session.authTime,
-      amr: result.session.amr,
-    };
-  });
+  const sessionToken = randomCredential();
+  const result = await signInWithPasskeyAssertion(
+    response.data,
+    challenge,
+    {
+      config: deps.config,
+      signIn: deps.signIn,
+      methods: deps.methods,
+      ...(deps.withStoreScope === undefined ? {} : { withStoreScope: deps.withStoreScope }),
+      ...(deps.releaseStore === undefined ? {} : { releaseStore: deps.releaseStore }),
+    },
+    network,
+    await sha256(sessionToken),
+    { native: true }
+  );
+  if (result.outcome === 'temporarily_unavailable') return retryLater();
+  if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);
+  return {
+    sessionId: result.session.sessionId,
+    accountId: result.session.accountId,
+    authTime: result.session.authTime,
+    amr: result.session.amr,
+  };
 }
 
 /**

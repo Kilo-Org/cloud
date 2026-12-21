@@ -3,7 +3,11 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { UsageRecordRequestSchema, type UsageRecordResponse } from '@kilocode/usage-contracts';
+import {
+  USAGE_WRITER_OVERLOADED_ERROR,
+  UsageRecordRequestSchema,
+  type UsageRecordResponse,
+} from '@kilocode/usage-contracts';
 import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import {
   createPhaseTimer,
@@ -114,7 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       : null;
   if (admission && !admission.admitted) {
     return NextResponse.json(
-      { error: 'Usage writer overloaded', reason: admission.reason },
+      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
       { status: 429 }
     );
   }

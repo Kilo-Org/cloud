@@ -183,6 +183,7 @@ async function postRefreshRequest(
 
   return fetch(OPENAI_TOKEN_ENDPOINT, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: refreshRequestHeaders(clientSecret),
       'Content-Type': 'application/x-www-form-urlencoded',

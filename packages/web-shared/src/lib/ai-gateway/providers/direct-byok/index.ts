@@ -837,7 +837,12 @@ export async function createAiSdkProvider(
       const headers = new Headers(init?.headers);
       headers.set('user-agent', COMPATIBLE_USER_AGENT);
       if (!awsBedrock || typeof init?.body !== 'string') {
-        return fetch(requestUrl, init ? { ...init, headers } : { headers });
+        return fetch(
+          requestUrl,
+          init
+            ? { ...init, headers, redirect: init.redirect === 'manual' ? 'manual' : 'error' }
+            : { headers, redirect: 'error' }
+        );
       }
       const signedHeaders = await signBedrockRequest({
         url: requestUrl,
@@ -846,7 +851,11 @@ export async function createAiSdkProvider(
         body: init.body,
         credentials: awsBedrock,
       });
-      return fetch(requestUrl, { ...init, headers: signedHeaders });
+      return fetch(requestUrl, {
+        ...init,
+        headers: signedHeaders,
+        redirect: init.redirect === 'manual' ? 'manual' : 'error',
+      });
     },
   });
 }

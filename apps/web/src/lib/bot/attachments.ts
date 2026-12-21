@@ -5,7 +5,6 @@ import {
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION,
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
-  CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT,
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
   type CloudAgentImageAllowedType,
@@ -17,6 +16,7 @@ import {
   releaseUnadmittedUploads,
   updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
+import { PendingUploadQuotaRefusalError } from '@/lib/r2/pending-upload-quota-refusal';
 import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import { captureException } from '@sentry/nextjs';
 import type { Attachment, Message } from 'chat';
@@ -302,14 +302,7 @@ function isLedgerRefusal(error: unknown): error is TRPCError {
 
 /** An admission refusal that freed capacity could allow a later pass to admit. */
 function isQuotaRefusal(error: unknown): boolean {
-  return (
-    error instanceof TRPCError &&
-    error.code === 'BAD_REQUEST' &&
-    (error.message ===
-      `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message` ||
-      error.message ===
-        `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`)
-  );
+  return error instanceof PendingUploadQuotaRefusalError;
 }
 
 type AttachmentUploadSlot = {

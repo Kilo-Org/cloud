@@ -1,6 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+import * as UtsContracts from '@kilocode/uts-contracts';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
@@ -10,9 +10,7 @@ import { TRPCError } from '@trpc/server';
  * live `kilo-web` browser session; a bearer caller is refused and mints at UTS itself.
  */
 
-export type EntryTicketTarget =
-  | { purpose: 'stream'; cloudAgentSessionId: string }
-  | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
+export type EntryTicketTarget = UtsContracts.CloudAgentEntryTicketTarget;
 
 /** `status` is the HTTP status the caller answers; 410 means "mint at UTS directly". */
 export class EntryTicketRefusal extends Error {
@@ -24,8 +22,6 @@ export class EntryTicketRefusal extends Error {
     super(message);
   }
 }
-
-const AUDIENCE = { stream: 'cloud-agent-stream', terminal: 'cloud-agent-terminal' } as const;
 
 /**
  * The request's already-read authentication, when the caller has it. Passing it lets a terminal
@@ -69,11 +65,12 @@ export async function mintUtsEntryTicket(params: {
   if (setup === null) throw new EntryTicketRefusal(503, 'Ticket issuance is unavailable');
 
   const { purpose } = params.target;
+  const { scope, audience } = UtsContracts.cloudAgentEntryTicketScopeAndAudience(purpose);
   const minted = await setup.client.mintAccountTicket(auth.utsBrowserSession.handle, {
-    scope: `cloud-agent-next:${purpose}`,
+    scope,
     purpose,
-    resource: AUDIENCE[purpose],
-    resource_id: cloudAgentEntryTicketResource(params.target),
+    resource: audience,
+    resource_id: UtsContracts.cloudAgentEntryTicketResource(params.target),
     ...(params.organizationId === undefined ? {} : { org: params.organizationId }),
   });
   if (minted.kind === 'ok') {

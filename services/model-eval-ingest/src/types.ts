@@ -82,10 +82,3 @@ export type PromotionTuple = {
   variant: string | null;
   modelStatsId: string;
 };
-
-export type SyncResult = {
-  inserted: number;
-  alreadyHad: number;
-  cacheRecomputes: number;
-  fetched: number;
-};

@@ -432,6 +432,59 @@ describe('workspace grant prefetch', () => {
     expect(mocks.ssoAuthorityForConnection).not.toHaveBeenCalled();
   });
 
+  it('releases the lookup store before authority and SSO calls and opens the transaction store after both settle', async () => {
+    const authority = deferred<OrgAuthorityAnswer | null>();
+    const sso = deferred<OrgAuthority>();
+    let open = 0;
+    const stores: IdentityStore[] = [];
+    mocks.withIdentityStore.mockImplementation(async (_connectionString, _ctx, work) => {
+      open++;
+      const store = {} as IdentityStore;
+      stores.push(store);
+      try {
+        return await work(store);
+      } finally {
+        open--;
+      }
+    });
+    mocks.resolveOrgAuthorityOrNull.mockReturnValue(authority.promise);
+    mocks.ssoAuthorityForConnection.mockReturnValue(sso.promise);
+    const grantDeps = deps();
+    const run = vi.fn(
+      async (
+        _store: IdentityStore,
+        _authority: OrgAuthorityAnswer | null,
+        _sessionSso: OrgAuthority | null | undefined
+      ) => 'done'
+    );
+    const sessionConnection = vi.fn(async () => ({ connection: 'conn_1' }));
+
+    const pending = withWorkspaceGrantPrefetch(
+      grantDeps,
+      { ownerId: 'dev:subject', organizationId: ORG },
+      sessionConnection,
+      run
+    );
+    await flush();
+    expect(sessionConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.ssoAuthorityForConnection).toHaveBeenCalledWith(grantDeps.ports.sso, 'conn_1');
+    expect(open).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+
+    sso.resolve({ kind: 'absent' });
+    await flush();
+    expect(open).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+
+    const authorityAnswer: OrgAuthorityAnswer = { kind: 'not_member' };
+    authority.resolve(authorityAnswer);
+    await expect(pending).resolves.toBe('done');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(stores).toHaveLength(2);
+    expect(run.mock.calls[0]?.[1]).toBe(authorityAnswer);
+    expect(open).toBe(0);
+  });
+
   it('skips session queries when authority fails before store opens and awaits in-flight queries before closing store', async () => {
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);

@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { captureMessage } from '@sentry/nextjs';
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptInputDetectorsSchema,
@@ -72,8 +73,8 @@ function resolveInputGuardrailSettings(
   organizationId: string,
   settings: OrganizationSettings | undefined
 ): { detectors: unknown } | null {
-  if (settings?.kilo_encrypt !== true) return null;
-  const section: unknown = settings.enkrypt?.input_guardrail;
+  if (!isKiloEncryptEnabled(settings)) return null;
+  const section: unknown = settings?.enkrypt?.input_guardrail;
   if (section === undefined) return null;
   const parsed = EnkryptInputGuardrailSettingsSchema.safeParse(section);
   if (!parsed.success) {

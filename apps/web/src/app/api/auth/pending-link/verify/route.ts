@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { magic_link_tokens } from '@kilocode/db/schema';
@@ -72,7 +73,7 @@ async function verifyPendingLinkCode(
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
@@ -82,7 +83,7 @@ async function verifyPendingLinkCode(
 
   const user = await findUserById(row.kilo_user_id);
   if (!user) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
   }
   attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
@@ -138,8 +139,8 @@ async function verifyPendingLinkCode(
   const completed = await completePendingLink(secret, row.kilo_user_id);
   if (completed.status === 'failed') {
     // The code is already settled, so there is no reservation left to release.
-    if (completed.reason === 'EXPIRED') {
-      return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    if (completed.reason === PENDING_LINK_FAILURES.expired) {
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
     }
     return NextResponse.json({ error: completed.reason }, { status: 403 });
   }

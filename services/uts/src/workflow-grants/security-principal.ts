@@ -4,6 +4,7 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   BotRuntimeLinkResultSchema,
   UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
@@ -28,6 +29,8 @@ import type {
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
 
+const WORK_GRANT_VALIDATION_TIMEOUT_MS = 5_000;
+
 async function requestWorkGrantWeb(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
@@ -41,7 +44,7 @@ async function requestWorkGrantWeb(
     scope,
     path,
     body: input,
-    timeoutMs: 5_000,
+    timeoutMs: WORK_GRANT_VALIDATION_TIMEOUT_MS,
     brokerProof,
   });
   return posted.status === 'sent' ? posted.response : null;
@@ -159,13 +162,17 @@ export function automationRuntimeLinkValidator(
           if (read.kind !== 'token') return 'unavailable';
           auth = read.token;
         }
-        const valid = await webhook.authorizeDispatch(
-          {
-            source,
-            cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
-            phase,
-          },
-          auth
+        const valid = await withTimeout(
+          webhook.authorizeDispatch(
+            {
+              source,
+              cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
+              phase,
+            },
+            auth
+          ),
+          WORK_GRANT_VALIDATION_TIMEOUT_MS,
+          'webhook runtime admission timed out'
         );
         return valid ? 'valid' : 'invalid';
       }

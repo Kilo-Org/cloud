@@ -8,14 +8,22 @@ import {
 import { ModelStatsBenchmarksSchema, type ModelStats } from '@kilocode/db/schema';
 import type * as Enkrypt from './enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
-import type { ModelStatsCacheEntry } from './model-stats-cache';
 import { fingerprintEnkryptScore } from './enkrypt-fingerprint';
 
-const mockOrderBy = jest.fn<Promise<ModelStatsCacheEntry[]>, []>();
+type CatalogRow = {
+  openrouterId: string;
+  isActive: boolean | null;
+  isStealth: boolean;
+  enkrypt: unknown;
+  terminalBench: unknown;
+  verification: unknown;
+};
+
+const mockOrderBy = jest.fn<Promise<CatalogRow[]>, []>();
 const mockSelect = jest.fn(() => ({
   from: () => ({ leftJoin: () => ({ orderBy: mockOrderBy }), orderBy: mockOrderBy }),
 }));
-const mockReplicaOrderBy = jest.fn<Promise<ModelStatsCacheEntry[]>, []>();
+const mockReplicaOrderBy = jest.fn<Promise<CatalogRow[]>, []>();
 const mockReplicaSelect = jest.fn(() => ({
   from: () => ({
     leftJoin: () => ({ orderBy: mockReplicaOrderBy }),
@@ -71,15 +79,18 @@ const scoreFields = [
 ] as const;
 const identity = { model_name: score.model_name, provider: score.provider, source: score.source };
 
-function row(overrides: Partial<ModelStats> = {}, verification?: unknown): ModelStatsCacheEntry {
+type RowOverrides = Partial<Pick<ModelStats, 'openrouterId' | 'isActive' | 'isStealth'>> & {
+  benchmarks?: unknown;
+};
+
+function row(overrides: RowOverrides = {}, verification?: unknown): CatalogRow {
+  const benchmarks = 'benchmarks' in overrides ? overrides.benchmarks : { enkrypt: benchmark };
   return {
-    stat: {
-      openrouterId: 'openai/model',
-      isActive: true,
-      isStealth: false,
-      benchmarks: { enkrypt: benchmark },
-      ...overrides,
-    } as ModelStats,
+    openrouterId: overrides.openrouterId ?? 'openai/model',
+    isActive: 'isActive' in overrides ? (overrides.isActive ?? null) : true,
+    isStealth: overrides.isStealth ?? false,
+    enkrypt: (benchmarks as ModelStats['benchmarks'])?.enkrypt,
+    terminalBench: undefined,
     verification,
   };
 }
@@ -202,7 +213,7 @@ describe('enkryptFor', () => {
   ])('withholds nonpublic rows %j', async overrides => {
     const entry = row(overrides);
     mockOrderBy.mockResolvedValue([entry]);
-    expect(enkryptFor(await getEnkryptBenchmarks(), entry.stat.openrouterId)).toBeUndefined();
+    expect(enkryptFor(await getEnkryptBenchmarks(), entry.openrouterId)).toBeUndefined();
   });
 
   it.each([

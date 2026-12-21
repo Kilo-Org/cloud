@@ -45,13 +45,17 @@ export async function isActiveDeviceSession(
 }
 
 export async function findActiveDeviceSession(
-  connectionString: string,
+  connection: string | DeviceSessionDb,
   deviceSessionId: string,
   userId: string
 ): Promise<boolean> {
+  if (!deviceSessionIdSchema.safeParse(deviceSessionId).success) return false;
+  if (typeof connection !== 'string') {
+    return isActiveDeviceSession(connection, deviceSessionId, userId);
+  }
   let db: DeviceSessionDb;
   try {
-    db = getWorkerDb(connectionString, { connectionTimeoutMillis: 2_000, query_timeout: 2_000 });
+    db = getWorkerDb(connection, { connectionTimeoutMillis: 2_000, query_timeout: 2_000 });
   } catch {
     throw new DeviceSessionLookupError();
   }

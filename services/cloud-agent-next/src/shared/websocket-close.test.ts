@@ -40,6 +40,12 @@ describe('sendableCloseReason', () => {
 });
 
 describe('closeWebSocketQuietly', () => {
+  it.each([1004, 1005, 1006, 1015, 2999, 5000])('closes with 1000 for unsendable code %i', code => {
+    const close = vi.fn();
+    closeWebSocketQuietly(fakeSocket(close), code, 'done');
+    expect(close).toHaveBeenCalledExactlyOnceWith(1000, 'done');
+  });
+
   it('sends a normalized code and a cut reason', () => {
     const close = vi.fn();
     closeWebSocketQuietly(fakeSocket(close), 1006, 'a'.repeat(200));

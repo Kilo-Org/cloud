@@ -8,6 +8,7 @@ import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizati
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
@@ -65,11 +66,10 @@ async function loadWidgetPrincipal(
     .from(kilocode_users)
     .innerJoin(
       device_sessions,
-      and(
-        eq(device_sessions.id, claims.deviceSessionId),
-        eq(device_sessions.kilo_user_id, kilocode_users.id),
-        isNull(device_sessions.revoked_at)
-      )
+      liveDeviceSessionCondition({
+        deviceSessionId: claims.deviceSessionId,
+        userId: claims.widgetUserId,
+      })
     )
     .innerJoin(
       device_refresh_tokens,

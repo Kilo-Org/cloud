@@ -3,7 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import { getCustomerInfo } from './customerInfo';
 import type { User, Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createAuditLog } from './organizations/organization-audit-logs';
 import { getPromoCreditCategory } from './promoCreditCategories';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -496,23 +496,6 @@ async function executeGrant({
     amount_usd,
     credit_transaction_id: new_credit_transaction_id,
   });
-}
-
-/**
- * Check if a user has received a promotional credit category
- */
-export async function hasReceivedPromotion(userId: string, promoId: string): Promise<boolean> {
-  const result = await db
-    .select({ id: credit_transactions.id })
-    .from(credit_transactions)
-    .where(
-      and(
-        eq(credit_transactions.kilo_user_id, userId),
-        eq(credit_transactions.credit_category, promoId)
-      )
-    )
-    .limit(1);
-  return result.length > 0;
 }
 
 const computeExpiryDateFromHours = (expiry_hours: number | undefined) =>

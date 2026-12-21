@@ -11,6 +11,7 @@ import {
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
+  buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketOrganizationCredentialLockKey,
   buildBitbucketWorkspaceAccessTokenAad,
   getMissingBitbucketWorkspaceAccessTokenScopes,
@@ -20,6 +21,7 @@ import {
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token';
 
@@ -367,5 +369,25 @@ describe('Bitbucket workspace workflow grant metadata contract', () => {
       workflowGrantSubjectId: null,
       hasWorkflowGrantMetadata: true,
     });
+  });
+});
+
+describe('Bitbucket Code Reviewer webhook callback path contract', () => {
+  const integrationId = '123e4567-e89b-42d3-a456-426614174000';
+
+  it('round-trips the canonical callback path through the shared builder and parser', () => {
+    const path = buildBitbucketCodeReviewWebhookCallbackPath(integrationId);
+
+    expect(path).toBe(`/api/webhooks/bitbucket/${integrationId}`);
+    expect(parseBitbucketCodeReviewWebhookCallbackPath(path)).toBe(integrationId);
+  });
+
+  it.each([
+    ['a different path prefix', `/api/webhooks/bitbucket-review/${integrationId}`],
+    ['a trailing slash', `/api/webhooks/bitbucket/${integrationId}/`],
+    ['a non-UUID integration id', '/api/webhooks/bitbucket/not-a-uuid'],
+    ['an extra path segment', `/api/webhooks/bitbucket/${integrationId}/extra`],
+  ])('rejects %s', (_, path) => {
+    expect(parseBitbucketCodeReviewWebhookCallbackPath(path)).toBeNull();
   });
 });

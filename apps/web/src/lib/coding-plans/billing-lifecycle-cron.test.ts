@@ -3,7 +3,6 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import {
   processCodingPlanCancellationAtPeriodEnd,
-  processCodingPlanRenewal,
   runCodingPlanBillingLifecycleCron,
 } from '@/lib/coding-plans/billing-lifecycle-cron';
 import { subscribeToCodingPlan, uploadKeysToInventory } from '@/lib/coding-plans';
@@ -686,14 +685,17 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(savedUser.microdollars_used).toBe(COST_MICRODOLLARS * 2);
   });
 
-  it('checks credit expirations only when due during renewal', async () => {
-    const { user, subscriptionId } = await createSubscription(COST_MICRODOLLARS * 2);
+  it('reconciles due credit expirations during scheduled renewal', async () => {
+    const { user } = await createSubscription(COST_MICRODOLLARS * 2);
+    await db
+      .update(kilocode_users)
+      .set({ next_credit_expiration_at: dueAt })
+      .where(eq(kilocode_users.id, user.id));
     jest.mocked(reconcileCreditExpirationsInTransaction).mockClear();
 
-    await expect(
-      processCodingPlanRenewal(db, subscriptionId, user.id, new Date().toISOString())
-    ).resolves.toBe('renewed');
+    const summary = await runCodingPlanBillingLifecycleCron(db);
 
+    expect(summary.renewals).toBe(1);
     expect(reconcileCreditExpirationsInTransaction).toHaveBeenCalledWith(
       { type: 'user', id: user.id },
       expect.anything(),
@@ -936,9 +938,8 @@ describe('Coding Plan billing lifecycle cron', () => {
       .set({ current_period_end: futureEnd, credit_renewal_at: futureEnd })
       .where(eq(coding_plan_subscriptions.id, subscriptionId));
 
-    await expect(
-      processCodingPlanRenewal(db, subscriptionId, user.id, new Date().toISOString())
-    ).resolves.toBe('waiting');
+    const summary = await runCodingPlanBillingLifecycleCron(db);
+    expect(summary.renewals).toBe(0);
 
     const terms = await db
       .select()

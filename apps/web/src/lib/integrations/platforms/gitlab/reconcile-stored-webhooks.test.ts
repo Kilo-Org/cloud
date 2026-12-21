@@ -174,6 +174,33 @@ describe('reconcileStoredGitLabWebhooks', () => {
     expect(mockCreateProjectWebhook.mock.calls[0]?.[2]).toBe(projectUrl(integrationId, 123));
   });
 
+  it.each([
+    ['an array', [{ hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' }]],
+    ['a primitive', 'malformed'],
+  ])(
+    'treats %s configured_webhooks metadata as an empty map',
+    async (_label, configuredWebhooks) => {
+      const persistConfiguredWebhooks = jest.fn().mockResolvedValue(undefined);
+
+      const summary = await reconcileStoredGitLabWebhooks({
+        integration: {
+          id: integrationId,
+          metadata: {
+            webhook_secret: 'webhook-secret',
+            configured_webhooks: configuredWebhooks,
+          },
+        },
+        userId: 'user-1',
+        storedSelectedRepositoryIds: [],
+        persistConfiguredWebhooks,
+      });
+
+      expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
+      expect(persistConfiguredWebhooks).toHaveBeenCalledWith({});
+      expect(summary).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+    }
+  );
+
   it('removes a tracked hook by its recorded ID when the repository leaves the scope', async () => {
     mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
     const persistConfiguredWebhooks = jest.fn().mockResolvedValue(undefined);

@@ -1,3 +1,4 @@
+import { PREPARATION_STEP_KEYS } from './preparation-steps';
 import type { PreparationAttempt, PreparationStepSnapshot } from './types';
 
 /**
@@ -6,8 +7,8 @@ import type { PreparationAttempt, PreparationStepSnapshot } from './types';
  * cold start happened.
  */
 const SYNTHETIC_PREPARATION_STEPS = new Set<PreparationStepSnapshot['key']>([
-  'sandbox_provision',
-  'sandbox_boot',
+  PREPARATION_STEP_KEYS.sandboxProvision,
+  PREPARATION_STEP_KEYS.sandboxBoot,
 ]);
 
 /**

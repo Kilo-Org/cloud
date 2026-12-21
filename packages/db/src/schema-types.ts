@@ -1,5 +1,6 @@
 import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
@@ -12,7 +13,11 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_PII_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+} from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -1895,9 +1900,10 @@ export type OrganizationMcpConnectTarget =
 export const OrganizationDataRegionSchema = z.enum(AUDIT_REGION_TAGS);
 export type OrganizationDataRegion = z.infer<typeof OrganizationDataRegionSchema>;
 
-// How Kilo clients may drive a browser for this organization's members: anything the
-// member configured, the bundled Playwright browser only, or no browser tools at all.
-export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', 'off'] as const;
+// How Kilo clients may drive a browser for this organization's members. The
+// canonical tuple lives in @kilocode/app-shared/organizations so the stored
+// schema and the audit-log detail validator cannot drift.
+export { ORGANIZATION_BROWSER_CONTROL_MODES };
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
@@ -3353,7 +3359,12 @@ export const EnkryptSyncCountsSchema = z.object({
 });
 
 export type EnkryptSyncCounts = z.infer<typeof EnkryptSyncCountsSchema>;
-
+/** Completed counters must match at least one benchmark and reconcile across all fetched ones. */
+export const areEnkryptSyncCountsConsistent = (counts: EnkryptSyncCounts): boolean =>
+  counts.matchedCount > 0 &&
+  counts.updatedCount <= counts.matchedCount &&
+  counts.fetchedCount ===
+    counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount;
 export const EnkryptFailureCategorySchema = z.enum([
   'configuration',
   'authentication',
@@ -3369,6 +3380,24 @@ export const EnkryptFailureCategorySchema = z.enum([
 ]);
 
 export type EnkryptFailureCategory = z.infer<typeof EnkryptFailureCategorySchema>;
+export const ENKRYPT_SYNC_OUTCOMES = ['running', 'succeeded', 'failed'] as const;
+export type EnkryptSyncOutcome = (typeof ENKRYPT_SYNC_OUTCOMES)[number];
+const EnkryptSyncTimestampSchema = z
+  .string()
+  .refine(value => Number.isFinite(Date.parse(value)))
+  .transform(value => new Date(value).toISOString())
+  .nullable();
+/** Persisted `enkrypt_sync_state` snapshot read by the sync health monitor. */
+export const EnkryptSyncStateSnapshotSchema = z.object({
+  last_attempt_at: EnkryptSyncTimestampSchema,
+  last_completed_at: EnkryptSyncTimestampSchema,
+  last_success_at: EnkryptSyncTimestampSchema,
+  last_outcome: z.enum(ENKRYPT_SYNC_OUTCOMES).nullable(),
+  last_failure_category: EnkryptFailureCategorySchema.nullable(),
+  last_counts: EnkryptSyncCountsSchema.nullable(),
+  last_success_counts: EnkryptSyncCountsSchema.nullable(),
+  baseline_matched_count: z.number().int().nonnegative().nullable(),
+});
 
 export const OpenCodePromptSchema = z.enum([
   'codex',
@@ -5005,12 +5034,7 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // The Kilo account cannot use the session's organization, so the runtime
   // cannot load the organization's model catalog.
   'organization_unavailable',
-  'github_installation_required',
-  'github_ip_allow_list',
-  'gitlab_project_access_required',
-  'byok_invalid_key',
-  'selected_model_unavailable',
-  'repeated_repository_clone_timeout',
+  ...CODE_REVIEW_ACTION_REQUIRED_REASONS,
   'user_cancelled',
   // The pull request was closed unmerged before the review started. The same
   // commit can be reopened and reviewed later, so this is not supersession.

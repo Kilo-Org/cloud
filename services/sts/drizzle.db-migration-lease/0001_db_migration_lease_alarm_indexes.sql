@@ -1,0 +1,3 @@
+CREATE INDEX `db_migration_lease_state_expires` ON `db_migration_lease` (`state`,`expires_at`,`drop_cause`);--> statement-breakpoint
+CREATE INDEX `db_migration_lease_drop_retry` ON `db_migration_lease` (`drop_retry_at`,`slot`) WHERE "db_migration_lease"."drop_cause" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX `db_migration_lease_prune` ON `db_migration_lease` (`ended_at`,`lease_id`) WHERE "db_migration_lease"."drop_cause" IS NULL AND "db_migration_lease"."ended_at" IS NOT NULL;

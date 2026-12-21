@@ -1,4 +1,10 @@
-import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
+import {
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  type AccountImportContinuityRead,
+} from '@kilocode/uts-contracts';
 import {
   parseApprovedContinuityProviders,
   UTS_ACCOUNT_IMPORT_PROVIDERS_ENV,
@@ -33,12 +39,12 @@ export function continuityContextFromEnv(
   if (approvedProviders.has('openai')) add('openai', issuers.openai, env.OPENAI_CLIENT_ID);
   if (approvedProviders.has('claude')) add('claude', issuers.claude, env.CLAUDE_SIGN_IN_CLIENT_ID);
   if (approvedProviders.has('anaconda'))
-    add('anaconda', 'https://auth.anaconda.com/api/auth', env.ANACONDA_CLIENT_ID);
+    add('anaconda', UTS_ANACONDA_ISSUER, env.ANACONDA_CLIENT_ID);
   if (approvedProviders.has('linkedin'))
-    add('linkedin', 'https://www.linkedin.com/oauth', env.LINKEDIN_CLIENT_ID);
-  if (approvedProviders.has('gitlab')) add('gitlab', 'https://gitlab.com', env.GITLAB_CLIENT_ID);
+    add('linkedin', UTS_LINKEDIN_ISSUER, env.LINKEDIN_CLIENT_ID);
+  if (approvedProviders.has('gitlab')) add('gitlab', UTS_GITLAB_ISSUER, env.GITLAB_CLIENT_ID);
   if (approvedProviders.has('apple') && env.APPLE_TEAM_ID) {
-    add('apple', 'https://appleid.apple.com', env.APPLE_CLIENT_ID, env.APPLE_TEAM_ID);
+    add('apple', UTS_APPLE_ISSUER, env.APPLE_CLIENT_ID, env.APPLE_TEAM_ID);
   }
   return { approvedProviders, registrations, sourceEnvironment };
 }

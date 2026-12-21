@@ -41,8 +41,13 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
   computeSecurityRemediationAnalysisFingerprint,
   decideSecurityRemediationEligibility,
+  isActiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isPrOpenedRemediationStatus,
+  isRetryableRemediationTerminalStatus,
   type SecurityRemediationAdmissionRejectionReason,
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
@@ -100,22 +105,6 @@ const REMEDIATION_PRELAUNCH_FAILURE_CODE = 'PRELAUNCH_TIMEOUT';
 const REMEDIATION_REGISTRATION_UNCONFIRMED_CODE = 'LAUNCH_REGISTRATION_UNCONFIRMED';
 const REMEDIATION_PRELAUNCH_READ_FAILURE_CODE = 'PRELAUNCH_READ_FAILED';
 const APPLY_AUTO_REMEDIATION_SCAN_LIMIT = 200;
-const ACTIVE_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
-const AUTOMATIC_DEDUPE_STATUSES = [
-  'queued',
-  'launching',
-  'running',
-  'pr_opened',
-  'blocked',
-  'no_changes_needed',
-] as const;
-const RETRYABLE_TERMINAL_STATUSES = [
-  'failed',
-  'blocked',
-  'no_changes_needed',
-  'cancelled',
-] as const;
-
 const PrepareSessionResponseSchema = z.object({
   result: z.object({
     data: z.object({
@@ -481,18 +470,16 @@ async function getBlockState(
 
   const relevant = excludeAttemptId ? rows.filter(row => row.id !== excludeAttemptId) : rows;
   return {
-    hasActiveAttempt: relevant.some(row =>
-      (ACTIVE_ATTEMPT_STATUSES as readonly string[]).includes(row.status)
-    ),
-    hasPrOpened: relevant.some(row => row.status === 'pr_opened'),
+    hasActiveAttempt: relevant.some(row => isActiveRemediationStatus(row.status)),
+    hasPrOpened: relevant.some(row => isPrOpenedRemediationStatus(row.status)),
     hasAutomaticTerminalForFingerprint: relevant.some(
       row =>
         analysisFingerprint !== null &&
         row.analysisFingerprint === analysisFingerprint &&
-        (AUTOMATIC_DEDUPE_STATUSES as readonly string[]).includes(row.status)
+        isAutomaticRemediationDedupeStatus(row.status)
     ),
     hasRetryableTerminalForFinding: relevant.some(row =>
-      (RETRYABLE_TERMINAL_STATUSES as readonly string[]).includes(row.status)
+      isRetryableRemediationTerminalStatus(row.status)
     ),
   };
 }
@@ -855,7 +842,9 @@ export async function admitRemediationAttempt(params: {
           .where(
             and(
               eq(security_remediation_attempts.remediation_id, remediation.id),
-              inArray(security_remediation_attempts.status, [...RETRYABLE_TERMINAL_STATUSES])
+              inArray(security_remediation_attempts.status, [
+                ...RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
+              ])
             )
           )
           .orderBy(desc(security_remediation_attempts.attempt_number))

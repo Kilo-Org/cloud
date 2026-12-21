@@ -917,6 +917,41 @@ describe('alarm housekeeping batching', () => {
     expect(count('mcp_protected_requests')).toBe(0);
     expect(await state.storage.getAlarm()).toBeNull();
   });
+
+  it('reopening replaces a later or stale stored alarm with the earliest expiry', async () => {
+    seedHistory('future', 1, FUTURE);
+
+    await state.storage.setAlarm(Date.parse(FUTURE) + 60 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+
+    await state.storage.setAlarm(Date.parse(NOW) - 6 * 60 * 1000);
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+  });
+
+  it('reopening preserves a fresh earlier stored alarm instead of delaying it', async () => {
+    seedHistory('future', 1, FUTURE);
+    const freshEarlier = Date.parse(NOW) - 2_000;
+    await state.storage.setAlarm(freshEarlier);
+
+    new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+
+    expect(await state.storage.getAlarm()).toBe(freshEarlier);
+  });
+
+  it('arming a new expiry replaces a stale past alarm', async () => {
+    const stale = Date.parse(NOW) - 6 * 60 * 1000;
+    await state.storage.setAlarm(stale);
+    const hash = await hashRefreshToken('u:g:stale-alarm');
+
+    await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, FUTURE, null);
+
+    expect(await state.storage.getAlarm()).toBe(Date.parse(FUTURE));
+  });
 });
 
 describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {

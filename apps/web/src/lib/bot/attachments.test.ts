@@ -3,6 +3,10 @@ import type { Attachment, Message } from 'chat';
 import type { randomUUID as RandomUUID } from 'crypto';
 import type { captureException as CaptureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
+import {
+  PendingUploadQuotaRefusalError,
+  pendingUploadAccountQuotaRefusal,
+} from '@/lib/r2/pending-upload-quota-refusal';
 import type { extractAndUploadAttachments as ExtractAndUploadAttachments } from './attachments';
 
 const mockR2Client = { send: jest.fn() };
@@ -446,10 +450,7 @@ describe('extractAndUploadAttachments', () => {
     mockAdmitPendingUploads.mockImplementation(async items =>
       items.map(() => ({
         admitted: false as const,
-        error: new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Maximum 25 uploads allowed per account',
-        }),
+        error: pendingUploadAccountQuotaRefusal(),
       }))
     );
 
@@ -563,10 +564,7 @@ describe('extractAndUploadAttachments', () => {
         index === 0
           ? {
               admitted: false as const,
-              error: new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Maximum 25 uploads allowed per account',
-              }),
+              error: pendingUploadAccountQuotaRefusal(),
             }
           : { admitted: true as const, objectKey: item.objectKey }
       )
@@ -607,10 +605,7 @@ describe('extractAndUploadAttachments', () => {
         index === 0
           ? {
               admitted: false as const,
-              error: new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Maximum 25 uploads allowed per account',
-              }),
+              error: pendingUploadAccountQuotaRefusal(),
             }
           : { admitted: true as const, objectKey: item.objectKey }
       )
@@ -636,10 +631,7 @@ describe('extractAndUploadAttachments', () => {
     mockAdmitPendingUploads.mockImplementation(async items =>
       items.map(() => ({
         admitted: false as const,
-        error: new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Maximum 25 uploads allowed per account',
-        }),
+        error: pendingUploadAccountQuotaRefusal(),
       }))
     );
 
@@ -752,10 +744,7 @@ describe('extractAndUploadAttachments', () => {
         index === 0
           ? {
               admitted: false as const,
-              error: new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Maximum 25 uploads allowed per account',
-              }),
+              error: pendingUploadAccountQuotaRefusal(),
             }
           : { admitted: true as const, objectKey: item.objectKey }
       )
@@ -1020,10 +1009,7 @@ describe('extractAndUploadAttachments', () => {
             ? { admitted: true as const, objectKey: item.objectKey }
             : {
                 admitted: false as const,
-                error: new TRPCError({
-                  code: 'BAD_REQUEST',
-                  message: 'Maximum 25 uploads allowed per account',
-                }),
+                error: new PendingUploadQuotaRefusalError('Maximum 25 uploads allowed per account'),
               }
         );
       }
@@ -1060,6 +1046,52 @@ describe('extractAndUploadAttachments', () => {
     expect(commandInput(0)).toMatchObject({
       Key: `user-1/cloud-agent/${MESSAGE_UUID}/${MARKDOWN_ID}.md`,
     });
+  });
+
+  it('declines a plain quota-message BAD_REQUEST without re-admission', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(IMAGE_ID)
+      .mockReturnValueOnce(FRESH_IDS[0])
+      .mockReturnValueOnce(MARKDOWN_ID)
+      .mockReturnValueOnce(FRESH_IDS[1]);
+    const failedFetch = jest.fn(async () => {
+      throw new Error('download failed');
+    });
+    mockAdmitPendingUploads.mockImplementation(async items => {
+      return items.map((item, index) =>
+        index === 0
+          ? { admitted: true as const, objectKey: item.objectKey }
+          : {
+              admitted: false as const,
+              error: new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Maximum 25 uploads allowed per account',
+              }),
+            }
+      );
+    });
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'image',
+          name: 'failed.png',
+          mimeType: 'image/png',
+          size: 1,
+          fetchData: failedFetch,
+        },
+        createAttachment({ type: 'file', name: 'saved.md', mimeType: 'text/plain' }),
+      ]),
+      'user-1'
+    );
+
+    expect(result).toEqual({
+      objectKeys: [],
+      declinedFilenames: ['failed.png', 'saved.md'],
+    });
+    expect(mockAdmitPendingUploads).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('retries resolving the R2 client after a transient failure instead of poisoning later attachments', async () => {

@@ -28,8 +28,12 @@ export const deliveryCounter = sqliteTable('delivery_counter', {
 /**
  * One row per (delivery, secret key) a BundleDO handed out: the delivered-key index the
  * secret-CRUD delete gate scans in O(matches) instead of re-reading up to 5,000 audit rows.
- * `own_folder` is 1 when the same event proved the key through this folder's own copy (a
- * direct `shared` fallback is 0). Rows cascade away with their audit row on prune.
+ * `own_folder` is 0 when the event proved the key without this folder's own copy: a direct
+ * `shared` fallback (`sources[i] === 'shared'`), a group-folder delivery
+ * (`sources[i] === 'group'`), or any `ref:/shared/<key>` source. Missing, short, or
+ * `unknown` provenance defaults to 1 (fail closed). Duplicate keys in one event merge with
+ * logical OR, so an event contributes at most one row per key. Rows cascade away with their
+ * audit row on prune.
  */
 export const bundleDeliveredKey = sqliteTable(
   'bundle_delivered_key',

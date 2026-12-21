@@ -1154,8 +1154,13 @@ async function getImpactConversionReportById(
   return report ?? null;
 }
 
+type ImpactConversionReportDispatchSource = Pick<
+  typeof impact_conversion_reports.$inferSelect,
+  'id' | 'conversion_id' | 'attempt_count' | 'request_payload'
+>;
+
 async function persistImpactConversionReportResult(params: {
-  report: typeof impact_conversion_reports.$inferSelect;
+  report: Pick<ImpactConversionReportDispatchSource, 'id' | 'conversion_id' | 'attempt_count'>;
   result: ImpactDispatchResult;
 }): Promise<void> {
   const { report } = params;
@@ -1247,6 +1252,12 @@ export async function dispatchImpactConversionReportById(
     return 'failed';
   }
 
+  return dispatchImpactConversionReport(report);
+}
+
+async function dispatchImpactConversionReport(
+  report: ImpactConversionReportDispatchSource
+): Promise<'delivered' | 'retried' | 'failed'> {
   if (!isImpactConversionPayload(report.request_payload)) {
     await db
       .update(impact_conversion_reports)
@@ -1285,7 +1296,7 @@ export async function dispatchQueuedImpactConversionReports(params?: {
 }): Promise<ImpactConversionReportDispatchSummary> {
   const limit = params?.limit ?? 100;
   const nowIso = new Date().toISOString();
-  const { rows } = await db.execute<{ id: string }>(sql`
+  const { rows } = await db.execute<ImpactConversionReportDispatchSource>(sql`
     WITH claimed AS (
       SELECT candidate.id
       FROM ${impact_conversion_reports} AS candidate
@@ -1307,7 +1318,7 @@ export async function dispatchQueuedImpactConversionReports(params?: {
         updated_at = now()
     FROM claimed
     WHERE report.id = claimed.id
-    RETURNING report.id
+    RETURNING report.id, report.conversion_id, report.request_payload, report.attempt_count
   `);
 
   const summary: ImpactConversionReportDispatchSummary = {
@@ -1318,7 +1329,10 @@ export async function dispatchQueuedImpactConversionReports(params?: {
   };
 
   for (const row of rows) {
-    const outcome = await dispatchImpactConversionReportById(row.id);
+    logImpactReferralDebug('Dispatching Impact referral conversion report', {
+      reportId: row.id,
+    });
+    const outcome = await dispatchImpactConversionReport(row);
     if (outcome === 'delivered') {
       summary.delivered++;
     } else if (outcome === 'retried') {

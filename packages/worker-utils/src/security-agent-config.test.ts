@@ -91,6 +91,8 @@ describe('parseSecurityAgentConfig', () => {
   it('throws on invalid SLA day values', () => {
     expect(() => parseSecurityAgentConfig({ sla_low_days: 1.5 })).toThrow();
     expect(() => parseSecurityAgentConfig({ sla_low_days: 0 })).toThrow();
+    expect(() => parseSecurityAgentConfig({ sla_low_days: 366 })).toThrow();
+    expect(parseSecurityAgentConfig({ sla_low_days: 365 }).sla_low_days).toBe(365);
   });
 
   it('tolerates malformed notification fields via catch defaults', () => {

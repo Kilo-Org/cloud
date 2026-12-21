@@ -72,10 +72,7 @@ import {
   repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  clearCodeReviewActionRequiredState,
-  getCodeReviewActionRequiredState,
-} from '@/lib/code-reviews/action-required';
+import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import { randomBytes } from 'node:crypto';
 import {
@@ -1715,7 +1712,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           didChange = toggle.changed;
           skippedRepositories = toggle.skippedRepositories;
         }
-        await clearCodeReviewActionRequiredState({ owner, platform });
 
         // Only audit a real state transition. Disabling a platform that never
         // had a config row is a no-op and must not log a false "Disabled" event.

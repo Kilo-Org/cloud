@@ -104,6 +104,7 @@ import {
   ORGANIZATION_KILO_PASS_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { monthlyWindowContaining, type IssuanceWindow } from './calculations';
+import { failureCodeFromUnknown } from '@kilocode/web-shared/lib/service-fees/values';
 
 export {
   getOrganizationKiloPassMetadata,
@@ -903,13 +904,6 @@ async function alertSeatCapacitySafely(params: {
   } catch {
     // Slack/Sentry failure must not change the seat-capacity fee outcome.
   }
-}
-
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
-    return error.message;
-  }
-  return fallback;
 }
 
 function hasCreatePreview(

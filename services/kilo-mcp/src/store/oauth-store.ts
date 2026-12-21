@@ -12,6 +12,7 @@ import {
 import type { RefreshReuseStore, RefreshTokenParts } from '../oauth/refresh-reuse';
 import { verifyTotp } from '../otp/totp';
 import type { TotpVerification } from '../otp/totp';
+import { shouldReplaceAlarm } from '../../../../packages/worker-utils/src/durable-object-alarm';
 import type { OtpSubmitOutcome, ProtectedRequestKind, ProtectedRequestsApi } from '../types';
 
 /**
@@ -38,9 +39,6 @@ const STORE_INSTANCE_NAME = 'kilo-mcp-oauth';
  * so an idle store never wakes on a timer.
  */
 const PURGE_RETRY_INTERVAL_MS = 5 * 60 * 1000;
-
-/** Grace window before a stored alarm is treated as abandoned and replaced. */
-const STALE_ALARM_GRACE_MS = 5 * 60 * 1000;
 
 /**
  * Most expired rows deleted from each purgeable table per alarm turn. Kept
@@ -107,10 +105,9 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
-      const scheduled = await ctx.storage.getAlarm();
-      if (scheduled === null || scheduled <= Date.now() - STALE_ALARM_GRACE_MS) {
-        const next = this.earliestExpiryMs();
-        if (next !== null) await ctx.storage.setAlarm(next);
+      const next = this.earliestExpiryMs();
+      if (next !== null && shouldReplaceAlarm(await ctx.storage.getAlarm(), next)) {
+        await ctx.storage.setAlarm(next);
       }
     });
   }
@@ -611,9 +608,7 @@ export class KiloMcpOAuthStore
   private async armForExpiry(expiresAtIso: string): Promise<void> {
     const at = Date.parse(expiresAtIso);
     if (!Number.isFinite(at)) return;
-    const scheduled = await this.ctx.storage.getAlarm();
-    const now = Date.now();
-    if (scheduled === null || scheduled > at || scheduled <= now - STALE_ALARM_GRACE_MS) {
+    if (shouldReplaceAlarm(await this.ctx.storage.getAlarm(), at)) {
       await this.ctx.storage.setAlarm(at);
     }
   }

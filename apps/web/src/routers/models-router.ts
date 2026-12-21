@@ -15,6 +15,7 @@ import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { getCloudAgentModelAvailability } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
@@ -160,9 +161,9 @@ export const modelsRouter = createTRPCRouter({
       try {
         const catalog = await loadSelectorList(input, ctx);
         if (!cloudAgentSelectedModel) return catalog;
-        const dispatchedModel = cloudAgentSelectedModel.replace(/^kilo\//, '');
-        const cloudAgentModelAvailable = catalog.data.some(
-          model => model.id === cloudAgentSelectedModel || model.id === dispatchedModel
+        const cloudAgentModelAvailable = getCloudAgentModelAvailability(
+          catalog.data,
+          cloudAgentSelectedModel
         );
         if (!cloudAgentModelAvailable) {
           console.warn(

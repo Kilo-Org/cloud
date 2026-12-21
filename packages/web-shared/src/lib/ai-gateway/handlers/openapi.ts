@@ -1,3 +1,9 @@
+import * as z from 'zod';
+import {
+  ModelValidationRequestSchema,
+  ModelValidationResponseSchema,
+} from './model-validation-contract';
+
 const OPENAPI_VERSION = '3.1.0';
 const JSON_SCHEMA_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
 const OPENAPI_CACHE_CONTROL = 'public, max-age=3600';
@@ -5,6 +11,14 @@ const OPENAPI_CACHE_CONTROL = 'public, max-age=3600';
 type JsonSchema = Record<string, unknown>;
 
 const schemaRef = (name: string): JsonSchema => ({ $ref: `#/components/schemas/${name}` });
+
+function componentSchema(schema: z.ZodType, io: 'input' | 'output'): JsonSchema {
+  const jsonSchema = {
+    ...(z.toJSONSchema(schema, { target: 'draft-2020-12', io }) as JsonSchema),
+  };
+  delete jsonSchema.$schema;
+  return jsonSchema;
+}
 
 function jsonResponse(description: string, schema: JsonSchema = { type: 'object' }): JsonSchema {
   return {
@@ -188,7 +202,6 @@ function generateGatewayOpenApiDocument() {
     tags: [
       { name: 'Inference', description: 'Chat, responses, messages, and Gemini inference.' },
       { name: 'Embeddings', description: 'Embedding inference and models.' },
-      { name: 'Completions', description: 'Fill-in-the-middle completions.' },
       { name: 'Audio', description: 'Audio transcription and transcription models.' },
       { name: 'SystemOne', description: 'SystemOne prompt classification endpoint.' },
       { name: 'Models', description: 'Model catalog, providers, endpoints, and validation.' },
@@ -430,36 +443,6 @@ function generateGatewayOpenApiDocument() {
                 additionalProperties: true,
               },
             },
-            usage: { type: 'object', additionalProperties: true },
-          },
-          additionalProperties: true,
-        },
-        FimCompletionRequest: {
-          type: 'object',
-          required: ['model', 'prompt', 'max_tokens'],
-          properties: {
-            model: { type: 'string' },
-            prompt: { type: 'string' },
-            suffix: { type: 'string' },
-            max_tokens: {
-              type: 'integer',
-              minimum: 1,
-              maximum: 1000,
-              description:
-                'Maximum number of tokens to generate. Required, and must be at most 1000; requests missing it or exceeding 1000 return 503.',
-            },
-            min_tokens: { type: 'integer' },
-            stop: { type: 'array', items: { type: 'string' } },
-            stream: { type: 'boolean' },
-          },
-          additionalProperties: true,
-        },
-        FimCompletionResponse: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            object: { type: 'string' },
-            choices: { type: 'array', items: { type: 'object', additionalProperties: true } },
             usage: { type: 'object', additionalProperties: true },
           },
           additionalProperties: true,
@@ -764,23 +747,8 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
-        ModelValidationRequest: {
-          type: 'object',
-          required: ['modelId'],
-          properties: {
-            modelId: { type: 'string', minLength: 1 },
-          },
-          additionalProperties: false,
-        },
-        ModelValidationResponse: {
-          type: 'object',
-          required: ['valid'],
-          properties: {
-            valid: { type: 'boolean' },
-            reason: { type: 'string', enum: ['unavailable'] },
-          },
-          additionalProperties: false,
-        },
+        ModelValidationRequest: componentSchema(ModelValidationRequestSchema, 'input'),
+        ModelValidationResponse: componentSchema(ModelValidationResponseSchema, 'output'),
         OrganizationModelsResponse: {
           type: 'object',
           required: ['data'],
@@ -1510,43 +1478,6 @@ function generateGatewayOpenApiDocument() {
           },
         },
       },
-      '/api/v1/fim/completions': {
-        post: {
-          operationId: 'createFimCompletion',
-          tags: ['Completions'],
-          summary: 'Create a fill-in-the-middle completion',
-          description: 'Fill-in-the-middle completions endpoint.',
-          security: bearerSecurity,
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': { schema: schemaRef('FimCompletionRequest') },
-            },
-          },
-          responses: {
-            '200': {
-              description: 'FIM completion JSON or server-sent event stream.',
-              content: {
-                'application/json': { schema: schemaRef('FimCompletionResponse') },
-                'text/event-stream': {
-                  schema: { type: 'string', description: 'Server-sent event stream.' },
-                },
-              },
-            },
-            ...errorResponses(
-              'BadRequest',
-              'Unauthorized',
-              'PaymentRequired',
-              'Forbidden',
-              'NotFound',
-              'TooManyRequests',
-              'InternalError',
-              'BadGateway',
-              'ServiceUnavailable'
-            ),
-          },
-        },
-      },
       '/api/v1/audio/transcriptions': {
         post: {
           operationId: 'createAudioTranscription',
@@ -1947,10 +1878,6 @@ function generateGatewayOpenApiDocument() {
           'getAudioTranscriptionsOAuthProtectedResourceMetadata',
           'Get RFC 9728 protected-resource metadata for audio transcriptions'
         ),
-      '/.well-known/oauth-protected-resource/api/v1/fim/completions': oauthEndpointMetadataPath(
-        'getFimCompletionsOAuthProtectedResourceMetadata',
-        'Get RFC 9728 protected-resource metadata for FIM completions'
-      ),
       '/.well-known/oauth-protected-resource/api/v1/systemone': oauthEndpointMetadataPath(
         'getSystemOneOAuthProtectedResourceMetadata',
         'Get RFC 9728 protected-resource metadata for SystemOne'

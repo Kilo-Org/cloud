@@ -27,6 +27,7 @@ import { MAX_ORGANIZATION_GROUP_MODEL_ID_LENGTH } from '@kilocode/web-shared/lib
 import {
   createOrganizationGroup,
   deleteOrganizationGroup,
+  getOrganizationGroupForManager,
   listOrganizationGroupsForManager,
   normalizeOrganizationGroupPolicy,
   removeOrganizationGroupPolicy,
@@ -213,6 +214,48 @@ describe('organization group manager listing', () => {
       { name: 'Delta', memberIds: [] },
       { name: 'Gamma', memberIds: [firstUserId, secondUserId, thirdUserId].sort() },
     ]);
+  });
+
+  it('loads and parses only the requested group', async () => {
+    const [organization] = await db
+      .insert(organizations)
+      .values({ name: 'Single Group Organization', plan: 'enterprise' })
+      .returning();
+    createdOrganizationIds.push(organization.id);
+
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: 'single-group-user',
+      role: 'member',
+    });
+    const [requestedGroup, malformedGroup] = await db
+      .insert(organization_groups)
+      .values([
+        { organization_id: organization.id, name: 'Requested', policies: [] },
+        {
+          organization_id: organization.id,
+          name: 'Malformed',
+          policies: [{ type: 'unknown-policy' }] as never,
+        },
+      ])
+      .returning();
+    await db.insert(organization_group_memberships).values({
+      organization_id: organization.id,
+      group_id: requestedGroup.id,
+      kilo_user_id: 'single-group-user',
+    });
+
+    const group = await getOrganizationGroupForManager(organization.id, requestedGroup.id);
+    expect(group).toMatchObject({
+      id: requestedGroup.id,
+      name: 'Requested',
+      memberIds: ['single-group-user'],
+    });
+
+    await expect(
+      getOrganizationGroupForManager(organization.id, '00000000-0000-4000-8000-000000000000')
+    ).resolves.toBeNull();
+    expect(malformedGroup.id).not.toBe(requestedGroup.id);
   });
 });
 

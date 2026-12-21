@@ -4,11 +4,14 @@ import {
   InternalReadProxyServiceErrorSchema,
 } from './internal-read-proxy';
 
+/** The internal-auth counter dataset written by workers and relayed to Axiom by o11y. */
+export const INTERNAL_AUTH_ANALYTICS_DATASET = 'kilo_internal_auth';
+
 export const INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS = [
   'auto_routing_classifier_metrics_v2',
   'kiloclaw_events',
   'kiloclaw_controller_telemetry',
-  'kilo_internal_auth',
+  INTERNAL_AUTH_ANALYTICS_DATASET,
   'o11y_api_metrics',
   'o11y_session_metrics',
   'session_sync_metrics',

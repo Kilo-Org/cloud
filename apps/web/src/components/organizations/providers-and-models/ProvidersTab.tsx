@@ -11,16 +11,17 @@ import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyTag,
-  ProviderPolicyTag,
-  RETAINS_PROMPTS_DESCRIPTION,
+  ProviderPolicyTags,
+  ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 
+// Filter values refer to training and retention, the inverse of the displayed protections.
 const providerPolicyFilterOptions = [
   { value: 'all', label: 'All' },
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
+  { value: 'no', label: 'Reported' },
+  { value: 'yes', label: 'Not guaranteed' },
 ] satisfies Array<{ value: ProviderPolicyFilter; label: string }>;
 
 function parseProviderPolicyFilter(value: string): ProviderPolicyFilter | null {
@@ -91,8 +92,9 @@ export function ProvidersTab({
             : 'Grant models offered by enabled providers through this policy.'}
         </p>
         <p>
-          Provider policy badges and filters reflect provider defaults. Training and prompt
-          retention policies can differ for individual models.
+          Badges and filters show provider defaults for no training and zero data retention (ZDR).
+          Policies can differ by model. ZDR can include retention for abuse monitoring or legal
+          obligations.
         </p>
         {filteredProviderRows.some(row => row.byokOnly) ? (
           <p>BYOK only: {BYOK_ONLY_DESCRIPTION}</p>
@@ -111,7 +113,7 @@ export function ProvidersTab({
                 <div className="text-sm font-medium">Filters</div>
                 <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
                   <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Trains</div>
+                    <div className="text-muted-foreground text-xs">No training</div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}
                       value={providerTrainsFilter}
@@ -124,11 +126,8 @@ export function ProvidersTab({
                     />
                   </div>
                   <div className="space-y-2">
-                    <div
-                      className="text-muted-foreground text-xs"
-                      title={RETAINS_PROMPTS_DESCRIPTION}
-                    >
-                      Retains
+                    <div className="text-muted-foreground text-xs" title={ZDR_DESCRIPTION}>
+                      ZDR
                     </div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}
@@ -239,11 +238,7 @@ export function ProvidersTab({
                                   {row.providerDisplayName}
                                 </div>
                                 <ByokOnlyTag value={row.byokOnly} />
-                                <ProviderPolicyTag value={row.trains} variant="trains" />
-                                <ProviderPolicyTag
-                                  value={row.retainsPrompts}
-                                  variant="retainsPrompts"
-                                />
+                                <ProviderPolicyTags provider={row} />
                               </div>
                               <div className="text-muted-foreground mt-0.5 truncate text-xs">
                                 {row.providerSlug}

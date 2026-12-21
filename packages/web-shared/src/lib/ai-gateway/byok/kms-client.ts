@@ -127,7 +127,7 @@ async function attemptKmsRequest(
       ...init,
       cache: 'no-store',
       headers: { ...init.headers, authorization: `Bearer ${token}` },
-      ...(config.auth === 'sts' ? { redirect: 'manual' } : {}),
+      redirect: config.auth === 'sts' ? 'manual' : 'error',
       signal,
     });
     return { kind: 'response', response };

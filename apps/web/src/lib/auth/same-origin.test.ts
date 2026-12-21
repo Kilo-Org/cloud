@@ -100,6 +100,42 @@ describe('isSameOriginSubmission', () => {
       )
     ).toBe(false);
   });
+
+  it('resolves the addressed host from x-forwarded-host', () => {
+    expect(
+      isSameOriginSubmission(
+        submission({
+          origin: 'https://kilo.test',
+          host: 'internal.test',
+          'x-forwarded-host': 'kilo.test',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('resolves the addressed scheme from x-forwarded-proto', () => {
+    const request = new Request('http://internal.test/cloud-agent-fork/review-md', {
+      method: 'POST',
+      headers: {
+        origin: 'https://kilo.test',
+        host: 'kilo.test',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    expect(isSameOriginSubmission(request)).toBe(true);
+  });
+
+  it('refuses an Origin whose scheme differs from x-forwarded-proto', () => {
+    const request = new Request('http://internal.test/cloud-agent-fork/review-md', {
+      method: 'POST',
+      headers: {
+        origin: 'http://kilo.test',
+        host: 'kilo.test',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    expect(isSameOriginSubmission(request)).toBe(false);
+  });
 });
 
 describe('isTrustedFirstPartyDocumentNavigation', () => {

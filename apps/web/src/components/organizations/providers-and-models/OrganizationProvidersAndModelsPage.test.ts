@@ -175,6 +175,24 @@ function renderPage(role: OrganizationRole = 'member') {
 }
 
 describe('OrganizationProvidersAndModelsPage effective role gates', () => {
+  it.each([
+    { role: 'owner', readonly: false },
+    { role: 'admin', readonly: false },
+    { role: 'billing_manager', readonly: false },
+    { role: 'member', readonly: true },
+  ] as const)('shows only routing settings to a Teams $role', ({ role, readonly }) => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { ...mockOrganization, plan: 'teams' },
+    });
+
+    const html = renderPage(role);
+
+    expect(html).toContain(`data-card="auto-routing" data-readonly="${readonly}"`);
+    expect(html).toContain(`data-card="custom-routers" data-readonly="${readonly}"`);
+    expect(html).not.toContain('data-tab=');
+    expect(html).not.toContain('data-dialog=');
+  });
+
   it('keeps edit controls disabled for a platform admin with a member role', () => {
     mockIsKiloAdmin = true;
     const html = renderPage('member');

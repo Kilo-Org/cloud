@@ -187,7 +187,9 @@ describe('Claude customer-billed routing', () => {
           ? [{ type: 'text', text: 'Previous answer.' }]
           : [{ type: 'thinking' }, { type: 'redacted_thinking' }, { type: 'text' }],
     });
+    expect(headers['anthropic-version']).toBe('2023-06-01');
     for (const header of ['anthropic-beta', 'x-anthropic-beta']) {
+      expect(headers[header]).toContain('oauth-2025-04-20');
       expect(headers[header].split(',')).toEqual(
         expect.arrayContaining([
           'fine-grained-tool-streaming-2025-05-14',
@@ -197,6 +199,44 @@ describe('Claude customer-billed routing', () => {
         ])
       );
     }
+  });
+
+  it('reads the Anthropic version and OAuth beta header from the shared request-headers module', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock(
+        '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers',
+        () => ({
+          ANTHROPIC_VERSION: '2099-01-01',
+          ANTHROPIC_OAUTH_BETA: 'oauth-2099-01-01',
+        })
+      );
+      try {
+        const { buildClaudeBillingProvider: build } = await import('./routing');
+        const provider = build(
+          'operator-token',
+          'claude-fable-5-2',
+          { kind: 'personal', kiloUserId: 'user' },
+          'uprof_test'
+        );
+        const headers: Record<string, string> = {};
+        await provider.transformRequest({
+          provider,
+          model: '~anthropic/latest',
+          request: request(),
+          extraHeaders: headers,
+          originalHeaders: {} as never,
+          userByok: null,
+          kilo_user_id: 'user',
+          organization_id: null,
+          session_id: null,
+        });
+        expect(headers['anthropic-version']).toBe('2099-01-01');
+        expect(headers['anthropic-beta']).toContain('oauth-2099-01-01');
+        expect(headers['x-anthropic-beta']).toContain('oauth-2099-01-01');
+      } finally {
+        jest.dontMock('@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers');
+      }
+    });
   });
 
   it('bills the profile over the Messages API without a Kilo charge', async () => {

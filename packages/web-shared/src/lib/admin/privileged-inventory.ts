@@ -5,7 +5,7 @@ import type {
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { SUPPORT_WRITE_MAX_DURATION_SECONDS } from '@kilocode/web-shared/lib/admin/support-access';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
 
@@ -1726,10 +1726,9 @@ function provisionCiBotsDigest(input: unknown): string | null {
 
 /**
  * The target an emergency-issue proof names: the organization and the exact
- * window the grant writes (`${organizationId}/duration/${seconds}s`), where
- * the effective duration is the input clamped to the write maximum, defaulting
- * to that maximum — the same derivation the resolver's step-up port applies,
- * so a proof minted for one duration never issues another.
+ * effective window the grant writes, formatted by the same shared helper the
+ * resolver's step-up port uses, so middleware-bound and resolver-bound proofs
+ * agree.
  */
 function emergencyIssueScope(input: unknown): string | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
@@ -1743,11 +1742,7 @@ function emergencyIssueScope(input: unknown): string | null {
   ) {
     return null;
   }
-  const effective =
-    requested === undefined
-      ? SUPPORT_WRITE_MAX_DURATION_SECONDS
-      : Math.min(requested, SUPPORT_WRITE_MAX_DURATION_SECONDS);
-  return `${organizationId}/duration/${effective}s`;
+  return supportEmergencyIssueTargetId(organizationId, requested);
 }
 
 /**

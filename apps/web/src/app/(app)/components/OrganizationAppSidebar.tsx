@@ -7,6 +7,7 @@ import {
   Building,
   ChartColumnIncreasing,
   Layers,
+  Route,
   Activity,
   Sliders,
   Sparkles,
@@ -227,11 +228,11 @@ export default function OrganizationAppSidebar({
           },
         ]
       : []),
-    ...(hasOwnerLevelAccess && currentOrg?.plan === 'enterprise'
+    ...(hasOwnerLevelAccess && currentOrg
       ? [
           {
-            title: 'Model Access',
-            icon: Layers,
+            title: currentOrg.plan === 'enterprise' ? 'Model Access' : 'Auto routing',
+            icon: currentOrg.plan === 'enterprise' ? Layers : Route,
             url: `/organizations/${organizationId}/providers-and-models`,
           },
         ]

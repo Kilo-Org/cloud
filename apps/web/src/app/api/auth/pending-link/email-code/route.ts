@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import {
   createSignInCode,
   deleteSignInCode,
@@ -28,7 +29,7 @@ export const POST = withRestTiming(
     const secret = await readPendingLinkSecret();
     const row = secret ? await getPendingLinkBySecret(secret) : null;
     if (!secret || !row) {
-      return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
     }
     if (!row.email_code_allowed) {
       return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
@@ -36,7 +37,7 @@ export const POST = withRestTiming(
 
     const user = await findUserById(row.kilo_user_id);
     if (!user) {
-      return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
     }
     if (isBlockedAccount(user)) {
       return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
@@ -58,7 +59,7 @@ export const POST = withRestTiming(
 
     if (!(await claimEmailCodeSend(secret))) {
       if (!(await getPendingLinkBySecret(secret))) {
-        return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+        return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
       }
       return NextResponse.json(
         { error: 'TOO_MANY_CODES', message: 'No more codes can be sent for this request.' },

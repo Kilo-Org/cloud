@@ -39,8 +39,10 @@ export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
 /**
  * The GitHub Apps STS may call through `services/github-app-relay`, by the name a policy uses:
  * the write-capable Kilo Maintainer App, the strictly read-only KWF App, and the KWF publisher
- * App (write only under the pinned cap in `services/sts/src/policy/schema.ts`). `clientId` is the
- * App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
+ * App (write only under the pinned cap in `services/sts/src/policy/schema.ts`), plus the
+ * `kilo-release-committer` App (`contents` only, pinned to its release workflow) and the
+ * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow). `clientId` is
+ * the App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
  * installation reply it validates, so a key for one App can never mint for another.
  */
 export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
@@ -176,6 +178,40 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'vulnerability_alerts',
   'workflows',
 ] as const;
+
+/**
+ * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
+ * permissions from this set (zero repository permissions), GitHub omits `repositories` from its
+ * `POST /app/installations/{id}/access_tokens` 201 response and grants no implicit `metadata: read`.
+ */
+export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
+  'members',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_properties',
+  'organization_custom_roles',
+  'organization_events',
+  'organization_hooks',
+  'organization_packages',
+  'organization_plan',
+  'organization_projects',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'team_discussions',
+] as const;
+
+const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
+  GITHUB_APP_ORGANIZATION_PERMISSION_NAMES
+);
+
+/** True when every permission key is organization-only (zero repository permissions). */
+export function isOrganizationOnlyGithubAppPermissions(
+  permissions: Readonly<Record<string, unknown>>
+): boolean {
+  const names = Object.keys(permissions);
+  return names.length > 0 && names.every(name => GITHUB_APP_ORGANIZATION_PERMISSION_SET.has(name));
+}
 
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];

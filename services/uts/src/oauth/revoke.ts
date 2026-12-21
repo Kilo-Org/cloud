@@ -14,6 +14,7 @@ import type { DpopNonceRead } from './dpop-nonce';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import {
+  carriesClientAttestation,
   clientAttestationRefusal,
   mixedClientAttestation,
   multipleClientAuthentication,
@@ -89,18 +90,6 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
   } else {
     const refused = publicClientAuthRefusal(request, form.params);
     if (refused !== null) return refused;
-    const attestationFailed = await clientAttestationRefusal(
-      request,
-      form.params,
-      deps.config.endpoints.issuer,
-      deps.clientAttesters,
-      {
-        grants: deps.grants,
-        ...(deps.dpopNonce !== undefined ? { dpopNonce: deps.dpopNonce } : {}),
-        endpoint: 'revoke',
-      }
-    );
-    if (attestationFailed !== null) return attestationFailed;
     const clientId = form.params.one('client_id');
     if (clientId.status !== 'present') {
       return oauthError('invalid_request', 400, 'token and client_id are required once');
@@ -122,12 +111,30 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
   const revocableShape =
     grantIdOfFirstPartyRefreshToken(token.value) !== null || isRandomCredential(token.value);
   if (webAssertion === null) {
-    if (!revocableShape) return revoked;
+    const hasAttestation = carriesClientAttestation(request);
+    if (!revocableShape && !hasAttestation) return revoked;
+    // Enforce the anonymous write rate limit BEFORE client attestation so throttled or invalid
+    // callers cannot grow `uts.dpop_proofs` or burn PoP jtis against the identity store.
     const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_revoke');
     if (retryAfter !== null) {
       return oauthError('temporarily_unavailable', 429, undefined, {
         'Retry-After': String(retryAfter),
       });
+    }
+    if (hasAttestation) {
+      const attestationFailed = await clientAttestationRefusal(
+        request,
+        form.params,
+        deps.config.endpoints.issuer,
+        deps.clientAttesters,
+        {
+          grants: deps.grants,
+          ...(deps.dpopNonce !== undefined ? { dpopNonce: deps.dpopNonce } : {}),
+          endpoint: 'revoke',
+        }
+      );
+      if (attestationFailed !== null) return attestationFailed;
+      if (!revocableShape) return revoked;
     }
   }
   let assertionReplayed = false;

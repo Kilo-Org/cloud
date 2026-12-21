@@ -457,7 +457,7 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
   return null;
 }
 
-function carriesClientAttestation(request: Request): boolean {
+export function carriesClientAttestation(request: Request): boolean {
   return (
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)

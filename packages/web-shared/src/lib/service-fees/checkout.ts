@@ -51,9 +51,18 @@ import {
   toIsoTimestamp,
   trimToNull,
 } from '@kilocode/web-shared/lib/service-fees/values';
+import {
+  AUTO_TOP_UP_METADATA_TYPE,
+  AUTO_TOP_UP_SETUP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+} from '@kilocode/web-shared/lib/autoTopUpConstants';
 
 export const SERVICE_FEE_ACTIVATION_BOUNDARY_WINDOW_SECONDS = 60;
-export const KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES = ['auto-topup', 'org-auto-topup'] as const;
+export const KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES = [
+  AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+] as const;
 
 export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
 export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =
@@ -1327,10 +1336,10 @@ function assertAssessmentMatchesCharge(params: {
 
 function inferFlowFromMetadata(metadata: Stripe.Metadata, organizationId?: string): ServiceFeeFlow {
   const type = metadata.type;
-  if (type === 'org-auto-topup-setup') return 'organization_auto_top_up_setup';
-  if (type === 'auto-topup-setup') return 'personal_auto_top_up_setup';
-  if (type === 'org-auto-topup') return 'organization_auto_top_up';
-  if (type === 'auto-topup') return 'personal_auto_top_up';
+  if (type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE) return 'organization_auto_top_up_setup';
+  if (type === AUTO_TOP_UP_SETUP_METADATA_TYPE) return 'personal_auto_top_up_setup';
+  if (type === ORG_AUTO_TOP_UP_METADATA_TYPE) return 'organization_auto_top_up';
+  if (type === AUTO_TOP_UP_METADATA_TYPE) return 'personal_auto_top_up';
   return organizationId ? 'organization_top_up' : 'personal_top_up';
 }
 

@@ -35,9 +35,14 @@ import {
 } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  AUTO_TOP_UP_METADATA_TYPE,
+  AUTO_TOP_UP_SETUP_METADATA_TYPE,
   AUTO_TOP_UP_THRESHOLD_DOLLARS,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
   parseOrgAutoTopUpThresholdCents,
+  STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE,
   SYSTEM_AUTO_TOP_UP_USER_ID,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import { findUserByStripeCustomerId } from '@/lib/user';
@@ -1034,7 +1039,7 @@ export async function handleSuccessfulChargeWithPayment(
       kiloUserId,
       organizationId,
       flowHint:
-        paymentIntent.metadata.type === 'org-auto-topup-setup'
+        paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE
           ? 'organization_auto_top_up_setup'
           : 'organization_top_up',
       deps: feeDeps,
@@ -1048,14 +1053,14 @@ export async function handleSuccessfulChargeWithPayment(
       settlement.principalMinor,
       config,
       {
-        isAutoTopUp: paymentIntent.metadata.type === 'org-auto-topup-setup',
+        isAutoTopUp: paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
         serviceFeeCents: settlement.chargedFeeMinor,
         grossPaidCents: settlement.grossPaidMinor,
         paidCredit: settlement.paidCredit,
       }
     );
 
-    if (paymentIntent.metadata.type === 'org-auto-topup-setup') {
+    if (paymentIntent.metadata.type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE) {
       await handleOrgAutoTopUpSetup(organizationId, kiloUserId, paymentIntent, config);
     }
 
@@ -1086,9 +1091,9 @@ export async function handleSuccessfulChargeWithPayment(
 
   // If this charge did not originate from our stripe-checkout-powered top-up flow,
   // check if it's an auto-topup-setup.
-  if (!paymentIntent || paymentIntent.metadata.type !== 'stripe-checkout-topup') {
+  if (!paymentIntent || paymentIntent.metadata.type !== STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE) {
     // Auto-topup-setup is the initial $15 charge when user enables auto-top-up
-    const isAutoTopUpSetup = paymentIntent?.metadata?.type === 'auto-topup-setup';
+    const isAutoTopUpSetup = paymentIntent?.metadata?.type === AUTO_TOP_UP_SETUP_METADATA_TYPE;
 
     // KiloClaw earlybird purchases are handled separately - not a credit top-up
     const isKiloclawEarlybird = paymentIntent?.metadata?.type === 'kiloclaw-earlybird';
@@ -1469,7 +1474,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       };
       const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
       const isAutoTopUpInvoice =
-        invoice.metadata?.type === 'auto-topup' || invoice.metadata?.type === 'org-auto-topup';
+        invoice.metadata?.type === AUTO_TOP_UP_METADATA_TYPE ||
+        invoice.metadata?.type === ORG_AUTO_TOP_UP_METADATA_TYPE;
       if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();
@@ -1515,8 +1521,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       }
 
       // Handle auto-topup (user or organization)
-      const isUserAutoTopup = invoice.metadata?.type === 'auto-topup';
-      const isOrgAutoTopup = invoice.metadata?.type === 'org-auto-topup';
+      const isUserAutoTopup = invoice.metadata?.type === AUTO_TOP_UP_METADATA_TYPE;
+      const isOrgAutoTopup = invoice.metadata?.type === ORG_AUTO_TOP_UP_METADATA_TYPE;
 
       if (isUserAutoTopup || isOrgAutoTopup) {
         const chargeId = await resolveSettledInvoiceChargeId();
@@ -1580,7 +1586,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
               charge_id: chargeId,
               kilo_user_id: user.id,
               traceId,
-              type: 'auto-topup',
+              type: AUTO_TOP_UP_METADATA_TYPE,
               error: error instanceof Error ? error.message : String(error),
             });
             throw error;
@@ -1651,7 +1657,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
                 charge_id: chargeId,
                 organization_id: organizationId,
                 traceId,
-                type: 'org-auto-topup',
+                type: ORG_AUTO_TOP_UP_METADATA_TYPE,
                 error: error instanceof Error ? error.message : String(error),
               }
             );
@@ -2278,13 +2284,13 @@ export async function createAutoTopUpSetupCheckoutSession(
       success_url: `${APP_URL}/payments/auto-topup/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${APP_URL}/profile?auto_topup_setup=cancelled`,
       metadata: mergeServiceFeeCommercialMetadata(
-        { type: 'auto-topup-setup', kiloUserId, paid_credit_policy: paidCreditTerms },
+        { type: AUTO_TOP_UP_SETUP_METADATA_TYPE, kiloUserId, paid_credit_policy: paidCreditTerms },
         prepared.commercialMetadata
       ),
       payment_intent_data: {
         metadata: mergeServiceFeeCommercialMetadata(
           {
-            type: 'auto-topup-setup',
+            type: AUTO_TOP_UP_SETUP_METADATA_TYPE,
             kiloUserId,
             amountCents: String(amountCents),
             paid_credit_policy: paidCreditTerms,
@@ -2420,7 +2426,7 @@ export async function getStripeTopUpCheckoutUrl(
       cancel_url: cancelUrl,
       metadata: mergeServiceFeeCommercialMetadata(
         {
-          type: 'stripe-checkout-topup',
+          type: STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE,
           kiloUserId,
           paid_credit_policy: paidCreditTerms,
           ...(organizationId ? { organizationId } : {}),
@@ -2431,7 +2437,7 @@ export async function getStripeTopUpCheckoutUrl(
       payment_intent_data: {
         metadata: mergeServiceFeeCommercialMetadata(
           {
-            type: 'stripe-checkout-topup',
+            type: STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE,
             kiloUserId,
             organizationId: organizationId ?? null,
             amountCents: String(principalMinor),

@@ -15,9 +15,8 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
-  SUPPORT_READ_MAX_DURATION_SECONDS,
-  SUPPORT_WRITE_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_REQUEST_TTL_SECONDS,
+  clampSupportDuration,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
@@ -60,14 +59,9 @@ function clampDuration(
   actionClass: SupportAccessActionClass,
   requested: number | undefined
 ): number {
-  const maximum =
-    actionClass === 'support_read'
-      ? SUPPORT_READ_MAX_DURATION_SECONDS
-      : SUPPORT_WRITE_MAX_DURATION_SECONDS;
-  const value = requested ?? maximum;
-  if (!Number.isInteger(value) || value <= 0)
+  if (requested !== undefined && (!Number.isInteger(requested) || requested <= 0))
     throw badRequest('Duration must be a positive integer');
-  return Math.min(value, maximum);
+  return clampSupportDuration(actionClass, requested);
 }
 
 async function lockGrantScope(

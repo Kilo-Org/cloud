@@ -14,17 +14,11 @@ import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './m
 import { BitbucketRepositorySchema } from './token-service-client';
 import type { ForgeBrowserSession } from './forge-token-mint';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
+import {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  CachedBitbucketRepositoryListSchema,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 
 function ownerCondition(owner: Owner) {
   return owner.type === 'user'
@@ -61,10 +55,7 @@ function readCachedRepositories(
   workspace: BitbucketWorkspace
 ) {
   if (value === null || syncedAt === null) return emptyRepositoryCache();
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(value);
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(value);
   if (!repositories.success) return emptyRepositoryCache();
 
   return {
@@ -299,12 +290,12 @@ export const BitbucketOrganizationRepositoryListResultSchema = z.discriminatedUn
       syncedAt: z.iso.datetime(),
     })
     .strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('workspace_selection_required') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.workspace_selection_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
 ]);
 
 export type BitbucketOrganizationRepositoryListResult = z.infer<

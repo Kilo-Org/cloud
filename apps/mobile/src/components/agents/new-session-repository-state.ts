@@ -1,4 +1,8 @@
 /* eslint-disable max-lines -- The new-session screen reads these repository helpers together: provider status, grouping, stored-selection validity, the region-settle signal, and branch state all describe one section, and splitting them would scatter the rules that must agree on `platform:fullName`. */
+import {
+  isBitbucketRepositoryFailureStatus,
+  isBitbucketRepositoryUnlistedStatus,
+} from '@kilocode/app-shared/integrations-errors';
 import { type RepoPlatform } from '@/lib/picker-bridge';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 
@@ -137,7 +141,7 @@ export function resolveBitbucketStatus({
   if (status === 'available') {
     return repositoryCount === 0 ? 'connected-empty' : 'repos';
   }
-  if (status === 'temporarily_unavailable' || status === 'invalid_request') {
+  if (isBitbucketRepositoryFailureStatus(status)) {
     return 'error';
   }
   // not_connected, workspace_selection_required, reconnect_required,
@@ -145,22 +149,15 @@ export function resolveBitbucketStatus({
   return 'connect';
 }
 
-/** Bitbucket states that must (re)establish the connection before it lists rows. */
-const BITBUCKET_UNLISTED_STATUSES: ReadonlySet<string> = new Set([
-  'workspace_selection_required',
-  'reconnect_required',
-  'insufficient_permissions',
-]);
-
 /**
  * Whether a Bitbucket answer left repositories unlisted behind a fixable state.
  *
  * `not_connected` is an answer: nothing is connected, so nothing exists to
- * list. The states above share that status but do have repositories, which
+ * list. The unlisted states share that status but do have repositories, which
  * return once the workspace is selected or the credentials are replaced.
  */
 export function bitbucketRowsUnlisted(status: string | undefined): boolean {
-  return status !== undefined && BITBUCKET_UNLISTED_STATUSES.has(status);
+  return isBitbucketRepositoryUnlistedStatus(status);
 }
 
 // ── Dedup and grouping ───────────────────────────────────────────────

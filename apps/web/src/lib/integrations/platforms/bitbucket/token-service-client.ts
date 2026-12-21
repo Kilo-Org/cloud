@@ -3,6 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
 import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
@@ -44,11 +45,11 @@ export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status'
       repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
     })
     .strict(),
-  z.object({ status: z.literal('invalid_request') }).strict(),
-  z.object({ status: z.literal('not_connected') }).strict(),
-  z.object({ status: z.literal('reconnect_required') }).strict(),
-  z.object({ status: z.literal('insufficient_permissions') }).strict(),
-  z.object({ status: z.literal('temporarily_unavailable') }).strict(),
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.invalid_request,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.not_connected,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.reconnect_required,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.insufficient_permissions,
+  BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS.temporarily_unavailable,
 ]);
 
 export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;

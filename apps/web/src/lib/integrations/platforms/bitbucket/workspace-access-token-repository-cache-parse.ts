@@ -1,19 +1,7 @@
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { z } from 'zod';
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
-
-const CachedRepositoryListSchema = z
-  .array(CachedRepositorySchema)
-  .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+import {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  CachedBitbucketRepositoryListSchema,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 
 export const BITBUCKET_REPOSITORY_CACHE_MAX_ENTRIES = 64;
 export const BITBUCKET_REPOSITORY_CACHE_TTL_MS = 60_000;
@@ -139,7 +127,7 @@ export function parseCachedBitbucketRepositories(
   ) {
     return null;
   }
-  const repositories = CachedRepositoryListSchema.safeParse(repositoriesValue);
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(repositoriesValue);
   if (!repositories.success) return null;
 
   const ids = new Set<string>();

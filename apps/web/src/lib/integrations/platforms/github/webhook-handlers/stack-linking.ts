@@ -6,7 +6,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { GITHUB_IP_ALLOW_LIST } from '@kilocode/worker-utils/github-authorization';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
@@ -662,7 +662,7 @@ export async function linkStackedPullRequestsFromWebhook(
       logExceptInTest(
         JSON.stringify({
           event: 'github.stack_linking_ip_allow_list_denied',
-          reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          reason: GITHUB_IP_ALLOW_LIST,
         })
       );
       return;

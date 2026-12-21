@@ -1,7 +1,7 @@
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { GITHUB_IP_ALLOW_LIST } from '@kilocode/worker-utils/github-authorization';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 
 /**
@@ -42,7 +42,7 @@ export function useStackedWorkspaceSource({
     ...query,
     source: query.data,
     ipAllowListMessage:
-      error instanceof TRPCClientError && error.data?.upstreamCode === GITHUB_IP_ALLOW_LIST_ERROR
+      error instanceof TRPCClientError && error.data?.upstreamCode === GITHUB_IP_ALLOW_LIST
         ? error.message
         : null,
     /** The server's own sentence for a refusal the user can act on; null for a server fault. */

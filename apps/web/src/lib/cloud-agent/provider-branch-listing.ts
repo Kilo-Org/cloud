@@ -30,7 +30,7 @@ import {
   getIntegrationsByOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import * as githubAppsService from '@/lib/integrations/github-apps-service';
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { GITHUB_IP_ALLOW_LIST } from '@kilocode/worker-utils/github-authorization';
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
@@ -252,14 +252,14 @@ function githubIpAllowListTrpcError(): TRPCError {
   logExceptInTest(
     JSON.stringify({
       event: 'cloud_agent.github_branch_head_denied',
-      reason: GITHUB_IP_ALLOW_LIST_ERROR,
+      reason: GITHUB_IP_ALLOW_LIST,
     })
   );
   return new TRPCError({
     code: 'FORBIDDEN',
     message:
       'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
-    cause: new UpstreamApiError(GITHUB_IP_ALLOW_LIST_ERROR),
+    cause: new UpstreamApiError(GITHUB_IP_ALLOW_LIST),
   });
 }
 

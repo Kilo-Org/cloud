@@ -60,7 +60,7 @@ import { requireNumericPlatformRepositories } from '@/lib/integrations/core/type
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { GITHUB_IP_ALLOW_LIST } from '@kilocode/worker-utils/github-authorization';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   canManageOrganization,
@@ -857,7 +857,7 @@ export const githubAppsRouter = createTRPCRouter({
         logExceptInTest(
           JSON.stringify({
             event: 'github.list_branches_ip_allow_list_denied',
-            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+            reason: GITHUB_IP_ALLOW_LIST,
           })
         );
         throw new TRPCError({
@@ -998,7 +998,7 @@ export const githubAppsRouter = createTRPCRouter({
         logExceptInTest(
           JSON.stringify({
             event: 'github.refresh_installation_ip_allow_list_denied',
-            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+            reason: GITHUB_IP_ALLOW_LIST,
           })
         );
         throw new TRPCError({

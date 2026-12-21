@@ -58,7 +58,7 @@ import {
   releaseGitHubInstallationDelivery,
 } from '@/lib/integrations/db/github-installations';
 import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
-import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { GITHUB_IP_ALLOW_LIST } from '@kilocode/worker-utils/github-authorization';
 import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { observePrWebhook } from './pr-observations-webhook';
 import { isGitHubIpAllowListDenial } from './ip-allow-list';
@@ -983,7 +983,7 @@ async function processGitHubWebhook(
               logExceptInTest(
                 JSON.stringify({
                   event: 'github.review_memory_feedback_ip_allow_list_denied',
-                  reason: GITHUB_IP_ALLOW_LIST_ERROR,
+                  reason: GITHUB_IP_ALLOW_LIST,
                 })
               );
             } else {

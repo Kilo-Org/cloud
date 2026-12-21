@@ -25,7 +25,11 @@ import {
 import { readScopeGrant, listScopeGrants } from '../../src/control-plane/sandbox/scope-grants.js';
 import { deleteRoute } from '../../src/control-plane/sandbox/routes.js';
 import { createControlPlaneCredential } from '../../src/sandbox-control/managed-credential.js';
-import { sessionCredentialGrantSchema } from '../../src/sandbox-control/session-credentials.js';
+import {
+  credentialSourceFromMetadata,
+  hasRuntimeCredentialProxy,
+  sessionCredentialGrantSchema,
+} from '../../src/sandbox-control/session-credentials.js';
 import { encodeCloudflareProviderRef } from '../../src/sandbox-control/provider-ref.js';
 import {
   type ProviderAdapter,
@@ -969,6 +973,58 @@ describe('SandboxControlV2 credentials (B3)', () => {
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const state = await stub.getAllocationState();
     expect(state.kind).not.toBe('stopped');
+  });
+
+  it('prepares a botRuntime session with a UTS bot lease JWT without credential_upgrade_required', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const stub = await setup(provider, broker);
+    const botLeaseToken =
+      `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.` +
+      `${b64url(
+        JSON.stringify({
+          workflow_grant: true,
+          workflow_root: '11111111-1111-4111-8111-111111111111',
+          sid: '22222222-2222-4222-8222-222222222222',
+          sub: 'user_123',
+          aud: 'kilo-gateway',
+          scope: 'kilo-gateway:inference',
+        })
+      )}.bot-lease-sig`;
+    const source = credentialSourceFromMetadata({
+      metadataSchemaVersion: 2,
+      identity: { sessionId: SESSION, userId: 'user_123', createdOnPlatform: 'slack' },
+      auth: {
+        kilocodeToken: botLeaseToken,
+        kiloSessionId: kiloSessionIdFor(SESSION),
+        botRuntime: true,
+      },
+      repository: { type: 'git', url: 'https://gitlab.com/acme/widgets.git' },
+      lifecycle: { version: 1, timestamp: Date.now() },
+    });
+
+    const { wrapper, prepareFrame } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, source)
+    );
+    try {
+      const row = await readRouteRow(stub, SESSION);
+      expect(row?.state).toBe('ready');
+      expect(row?.grant).not.toBeNull();
+      const parsedGrant = sessionCredentialGrantSchema.parse(JSON.parse(row?.grant ?? '{}'));
+      expect(parsedGrant.kilo.runtimeCredentialKind).toBe('bot-runtime');
+      expect(hasRuntimeCredentialProxy(parsedGrant)).toBe(true);
+
+      expect(prepareFrame?.type).toBe('session.prepare');
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      expect(prepareFrame.spec.sessionId).toBe(SESSION);
+      expect(prepareFrame.credentials?.kilo.token).toBe(parsedGrant.kilo.alias);
+      expect(prepareFrame.spec.kilo?.token).toBe(parsedGrant.kilo.alias);
+      expect(JSON.stringify(prepareFrame)).not.toContain(botLeaseToken);
+    } finally {
+      wrapper.close();
+    }
   });
 
   it('denies a containment-off selection with a legacy user token', async () => {

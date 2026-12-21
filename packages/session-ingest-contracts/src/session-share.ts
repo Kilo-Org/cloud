@@ -3,9 +3,15 @@ import { z } from 'zod';
 export const sessionShareDurationSchema = z.enum(['1h', '1d', '7d', '30d', 'forever']);
 export type SessionShareDuration = z.infer<typeof sessionShareDurationSchema>;
 
+/** The share durations the worker accepts, in the order the UIs show them. */
+export const SESSION_SHARE_DURATIONS = sessionShareDurationSchema.options;
+
+/** The duration a link is created with when the client does not choose one. */
+export const DEFAULT_SESSION_SHARE_DURATION = '7d' as const satisfies SessionShareDuration;
+
 export const sessionShareOptionsSchema = z
   .object({
-    duration: sessionShareDurationSchema.default('7d'),
+    duration: sessionShareDurationSchema.default(DEFAULT_SESSION_SHARE_DURATION),
     include_new_messages: z.boolean().default(false),
   })
   .strict();

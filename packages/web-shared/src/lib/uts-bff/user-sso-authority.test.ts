@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import type { SsoPolicyMisconfigurationReason } from '@kilocode/app-shared/organizations/sso-policy';
+import { SSO_POLICY_MISCONFIGURATION_REASONS } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS,
   UTS_SSO_PROVIDER_MISCONFIGURED_REASONS,
@@ -20,12 +20,19 @@ const claim: SsoAuthorityRow = {
 
 describe('the wire SSO misconfiguration reasons', () => {
   test('are exactly the app policy reasons followed by the provider reasons', () => {
+    type CanonicalReason = (typeof SSO_POLICY_MISCONFIGURATION_REASONS)[number];
     type WireReason = (typeof UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS)[number];
-    const appReasons: readonly SsoPolicyMisconfigurationReason[] =
-      UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS;
-    const wireReasons: readonly WireReason[] = appReasons;
+
+    // Guard both directions at compile time: the wire list and the canonical app list
+    // must name exactly the same reasons, in the same order.
+    const canonicalReasons: readonly CanonicalReason[] = UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS;
+    const wireReasons: readonly WireReason[] = SSO_POLICY_MISCONFIGURATION_REASONS;
+    void canonicalReasons;
+    void wireReasons;
+
+    expect(UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS).toEqual(SSO_POLICY_MISCONFIGURATION_REASONS);
     expect(UtsSsoMisconfiguredReasonSchema.options).toEqual([
-      ...wireReasons,
+      ...SSO_POLICY_MISCONFIGURATION_REASONS,
       ...UTS_SSO_PROVIDER_MISCONFIGURED_REASONS,
     ]);
     expect(UtsSsoMisconfiguredReasonSchema.safeParse('not_a_reason').success).toBe(false);

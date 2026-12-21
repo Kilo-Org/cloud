@@ -78,7 +78,7 @@ describe('scrubBrowserSentryEvent', () => {
       fingerprint: ['fp@example.com'],
     });
     if (event.request) {
-      event.request.url = 'https://app.example.com/invite/url@example.com?x=1';
+      event.request.url = 'https://app.example.com/invite/url@example.com/enc%40example.com?x=1';
       event.request.headers = { ...event.request.headers, 'x-forwarded-user': 'hdr@example.com' };
     }
     const result = scrubBrowserSentryEvent(event);
@@ -94,7 +94,7 @@ describe('scrubBrowserSentryEvent', () => {
     ]) {
       expect(serialized).not.toContain(email);
     }
-    expect(result?.request?.url).toBe('https://app.example.com/invite/[Filtered]');
+    expect(result?.request?.url).toBe('https://app.example.com/invite/[Filtered]/[Filtered]');
   });
 
   it('redacts every path through shared references and cycles', () => {

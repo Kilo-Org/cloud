@@ -289,6 +289,74 @@ describe('passkey step-up page', () => {
     );
   });
 
+  it('labels nested and trailing-slash privileged admin recovery pages', async () => {
+    const cases = [
+      ['/admin/read-proxy/', '', '', 'admin read-proxy'],
+      ['/admin/read-proxy/nested', '?service=db', '#tokens', 'admin read-proxy'],
+      ['/admin/secrets/', '', '', 'admin secrets'],
+      ['/admin/secrets/nested', '?tab=production', '#section', 'admin secrets'],
+      ['/admin/signing-keys/', '', '', 'admin signing-keys'],
+      ['/admin/signing-keys/nested', '?view=revoked', '#detail', 'admin signing-keys'],
+    ] as const;
+    for (const [pathname, search, hash, label] of cases) {
+      const handleLess = fakeSignIn({
+        readSession: async () => ({ ...session(), hasHandle: false }),
+      });
+      const webOrigin = resourceOriginOf(handleLess.deps.config.environment, 'kilo-api');
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=${encodeURIComponent(`${pathname}${search}${hash}`)}`),
+        handleLess.deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).toContain(
+        `Return to the ${label} page and sign in again through Kilo, then retry this action.`
+      );
+      expect(html).toContain(`Return to the ${label} page</a>`);
+      const separator = search === '' ? '?' : '&';
+      const recoveryHref = `${webOrigin}${pathname}${search}${separator}reauth_required=1${hash}`;
+      expect(html).toContain(`href="${recoveryHref.replaceAll('&', '&amp;')}"`);
+      const callbackPath = `${pathname}${search}`;
+      expect(html).toContain(
+        `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}"`
+      );
+    }
+  });
+
+  it('rejects sibling admin prefixes and preserves the sign-in callback path', async () => {
+    const cases = [
+      ['/admin/read-proxy-v2', 'admin read-proxy'],
+      ['/admin/secrets-other', 'admin secrets'],
+      ['/admin/signing-keys-other', 'admin signing-keys'],
+      ['/admin/staff', 'admin staff'],
+    ] as const;
+    for (const [pathname, label] of cases) {
+      const handleLess = fakeSignIn({
+        readSession: async () => ({ ...session(), hasHandle: false }),
+      });
+      const webOrigin = resourceOriginOf(handleLess.deps.config.environment, 'kilo-api');
+      const callbackPath = `${pathname}?view=1`;
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=${encodeURIComponent(`${callbackPath}#detail`)}`),
+        handleLess.deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).not.toContain('passkey-step-up-button');
+      expect(html).toContain(
+        'Return to the admin re-authentication page and sign in again through Kilo'
+      );
+      expect(html).toContain('Return to the admin re-authentication page</a>');
+      expect(html).not.toContain(label);
+      expect(html).toContain(
+        `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
+      );
+      expect(html).toContain(
+        `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}"`
+      );
+    }
+  });
+
   it('answers a retryable session read with 503 and the validated retry target', async () => {
     const { deps } = fakeSignIn({
       readSession: async () => {

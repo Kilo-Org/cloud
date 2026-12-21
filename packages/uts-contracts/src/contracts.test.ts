@@ -59,7 +59,14 @@ import {
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
 } from './native-signin';
-import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
+import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_RESOURCE_SCOPES,
+  BROWSER_SESSION_COALESCABLE_SCOPES,
+  BROWSER_SESSION_MINT_SCOPES,
+  UTS_SCOPE_REGISTRY,
+  bffAttributionResourceScopes,
+} from './scopes';
 import {
   GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
@@ -268,6 +275,36 @@ describe('BFF attribution resource scopes', () => {
   it('offers attribution only with a registered origin', () => {
     expect(bffAttributionResourceScopes(false)).toEqual([]);
     expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+  });
+});
+
+describe('browser-session scope metadata', () => {
+  it('derives the mint and coalescing allowlists from the registry', () => {
+    const entries = Object.entries(UTS_SCOPE_REGISTRY);
+    expect([...BROWSER_SESSION_MINT_SCOPES].sort()).toEqual(
+      entries
+        .filter(([, entry]) => entry.browserSessionMint === true)
+        .map(([scope]) => scope)
+        .sort()
+    );
+    expect([...BROWSER_SESSION_COALESCABLE_SCOPES].sort()).toEqual(
+      entries
+        .filter(([, entry]) => entry.browserSessionCoalescable === true)
+        .map(([scope]) => scope)
+        .sort()
+    );
+    for (const scope of BROWSER_SESSION_COALESCABLE_SCOPES) {
+      expect(BROWSER_SESSION_MINT_SCOPES.has(scope), scope).toBe(true);
+      const entry = utsScopeEntry(scope);
+      expect(entry?.stepUp, scope).toBe(false);
+      expect(entry?.privileged, scope).toBe(false);
+      expect(entry?.subjects.kind === 'staff', scope).toBe(false);
+    }
+    for (const scope of BFF_RESOURCE_SCOPES) {
+      expect(BROWSER_SESSION_MINT_SCOPES.has(scope), scope).toBe(true);
+    }
+    expect(BROWSER_SESSION_MINT_SCOPES.has('session-sync:grants.exchange')).toBe(false);
+    expect(BROWSER_SESSION_MINT_SCOPES.has('kilo-api:dev-fixtures.write')).toBe(false);
   });
 });
 

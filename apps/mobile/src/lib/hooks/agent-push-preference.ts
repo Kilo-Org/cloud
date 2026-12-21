@@ -1,5 +1,10 @@
 import { hashKey, type QueryClient } from '@tanstack/react-query';
 
+import {
+  NOTIFICATION_CATEGORY_KEYS as CANONICAL_NOTIFICATION_CATEGORY_KEYS,
+  type NotificationCategoryKey as CanonicalNotificationCategoryKey,
+} from '@kilocode/notifications/schemas';
+
 import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 
 /**
@@ -15,16 +20,15 @@ import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 export const DEFAULT_NOTIFICATION_PREFERENCE = true as const;
 
 /** tRPC keys for the per-category toggles on the dedicated Notifications screen. */
-export const NOTIFICATION_CATEGORY_KEYS = [
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
+export type NotificationCategoryKey = Exclude<
+  CanonicalNotificationCategoryKey,
+  'chatMessages' | 'kiloclawActivity'
+>;
 
-export type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number];
+export const NOTIFICATION_CATEGORY_KEYS: readonly NotificationCategoryKey[] =
+  CANONICAL_NOTIFICATION_CATEGORY_KEYS.filter(
+    (key): key is NotificationCategoryKey => key !== 'chatMessages' && key !== 'kiloclawActivity'
+  );
 
 /** Full shape of a single row in the tRPC cache for `getNotificationPreferences`. */
 export type NotificationPreferences = Readonly<{

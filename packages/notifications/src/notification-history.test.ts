@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { NOTIFICATION_CATEGORY_KEYS } from './notification-categories';
 import {
   NOTIFICATION_HISTORY_CATEGORIES,
   RECORDED_NOTIFICATION_PUSH_TYPES,
@@ -9,6 +10,31 @@ import { pushDataSchema, type PushData } from './push-data';
 
 /** Every kind the push schema can carry, read from the schema itself. */
 const ALL_PUSH_KINDS = pushDataSchema.options.map(option => option.shape.type.value);
+
+describe('NOTIFICATION_HISTORY_CATEGORIES', () => {
+  it('is derived from the shared notification category vocabulary', () => {
+    expect([...NOTIFICATION_CATEGORY_KEYS]).toEqual([
+      'chatMessages',
+      'agentAttention',
+      'agentUpdates',
+      'sessionStatus',
+      'kiloclawActivity',
+      'balanceAlerts',
+      'spendAlerts',
+      'securityFindings',
+    ]);
+    expect([...NOTIFICATION_HISTORY_CATEGORIES]).toEqual([
+      'agentAttention',
+      'sessionStatus',
+      'balanceAlerts',
+      'spendAlerts',
+      'securityFindings',
+    ]);
+    for (const category of NOTIFICATION_HISTORY_CATEGORIES) {
+      expect(NOTIFICATION_CATEGORY_KEYS).toContain(category);
+    }
+  });
+});
 
 describe('notificationHistoryEntryForPushData', () => {
   it('records the message kinds and leaves every OS-only surface and the account notice out', () => {

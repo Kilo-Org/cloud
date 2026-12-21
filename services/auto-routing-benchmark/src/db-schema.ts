@@ -15,6 +15,9 @@ import type {
   CandidatePricing,
   CustomRouterEntryRef,
   OwnerType,
+  PaidBenchmarkCaseStatus,
+  PaidBenchmarkPauseReason,
+  PaidBenchmarkRequestStatus,
   ProductionTokenProfile,
   EffortByComplexity,
   BenchmarkProfileStatus,
@@ -898,20 +901,9 @@ export const runLaneFailures = sqliteTable(
   ]
 );
 
-export type PaidBenchmarkRequestRowStatus =
-  | 'preparing'
-  | 'active'
-  | 'paused'
-  | 'completed'
-  | 'failed';
+export type PaidBenchmarkRequestRowStatus = PaidBenchmarkRequestStatus;
 
-export type PaidBenchmarkRequestCaseRowStatus =
-  | 'queued'
-  | 'running'
-  | 'reused'
-  | 'done'
-  | 'failed'
-  | 'paused';
+export type PaidBenchmarkRequestCaseRowStatus = PaidBenchmarkCaseStatus;
 
 /**
  * A case run's lifecycle. `settled` means a valid result was committed; `cancelled`
@@ -987,7 +979,7 @@ export const paidBenchmarkRequests = sqliteTable(
     // `no_funds` is the native payer's balance refusal; `owner` is a voluntary pause.
     // The reviewed forecast is advisory only (no threshold-driven pause). A case
     // cancelled because its last voluntary payer left is a case-level close reason.
-    pause_reason: text('pause_reason').$type<'no_funds' | 'owner'>(),
+    pause_reason: text('pause_reason').$type<PaidBenchmarkPauseReason>(),
     actor_user_id: text('actor_user_id').notNull(),
     // Immutable pool context the quote was bound to.
     context: text('context').notNull(),

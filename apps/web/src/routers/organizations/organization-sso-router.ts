@@ -16,7 +16,7 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { ssoDomainLookupCandidates } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   normalizeSsoDomain,
@@ -511,14 +511,25 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
-        // A legacy row may still hold the Unicode U-label of the canonical domain,
-        // in this organization or another one.
+        // A legacy row may still hold a Unicode U-label or compatibility form
+        // of the canonical domain, in this organization or another one.
         const domainCandidates = ssoDomainLookupCandidates(domain);
         const equivalentRows = domainCandidates.length
           ? await tx
               .select({ organizationId: organization_sso_domains.organization_id })
               .from(organization_sso_domains)
-              .where(inArray(organization_sso_domains.domain, domainCandidates))
+              .where(
+                or(
+                  inArray(organization_sso_domains.domain, domainCandidates),
+                  and(
+                    sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
+                    inArray(
+                      sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`,
+                      domainCandidates
+                    )
+                  )
+                )
+              )
           : [];
         if (equivalentRows.some(row => row.organizationId !== organizationId)) {
           throw new TRPCError({
@@ -645,16 +656,17 @@ export const organizationSsoRouter = createTRPCRouter({
         if (organization.deleted_at) return;
 
         await lockSsoDomainAuthorities(tx, [domain]);
-        // Match legacy stored U-label rows as well as the canonical A-label.
+        // Match legacy stored U-label rows and compatibility forms as well as
+        // the canonical A-label.
         const domainCandidates = ssoDomainLookupCandidates(domain);
-        const lookupCandidates = domainCandidates.length > 0 ? domainCandidates : [domain];
+        const lookupCandidates = new Set(domainCandidates.length > 0 ? domainCandidates : [domain]);
+        const canonicalDomain = normalizeSsoDomain(domain);
+        const matchesDomain = (claimed: string) =>
+          lookupCandidates.has(claimed) ||
+          (canonicalDomain !== null && normalizeSsoDomain(claimed) === canonicalDomain);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const matchingDomains = claimedDomains.filter(claimed =>
-          lookupCandidates.includes(claimed)
-        );
-        const remainingDomains = claimedDomains.filter(
-          claimed => !lookupCandidates.includes(claimed)
-        );
+        const matchingDomains = claimedDomains.filter(matchesDomain);
+        const remainingDomains = claimedDomains.filter(claimed => !matchesDomain(claimed));
         if (matchingDomains.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
@@ -681,16 +693,18 @@ export const organizationSsoRouter = createTRPCRouter({
         if (removed.length === 0) return;
 
         await advanceOrganizationAuthorityVersion(tx, organizationId);
-        await createAuditLog({
-          action: 'organization.sso.remove_domain',
-          actor_email: opts.ctx.user.google_user_email,
-          actor_id: opts.ctx.user.id,
-          actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainRemoved', domain },
-          message: `Removed SSO domain ${domain}`,
-          organization_id: organizationId,
-          tx,
-        });
+        for (const removedDomain of removed.map(row => row.domain).sort()) {
+          await createAuditLog({
+            action: 'organization.sso.remove_domain',
+            actor_email: opts.ctx.user.google_user_email,
+            actor_id: opts.ctx.user.id,
+            actor_name: opts.ctx.user.google_user_name,
+            details: { id: 'sso.domainRemoved', domain: removedDomain },
+            message: `Removed SSO domain ${removedDomain}`,
+            organization_id: organizationId,
+            tx,
+          });
+        }
       };
 
       await withWebAuthorityWriter(apply);

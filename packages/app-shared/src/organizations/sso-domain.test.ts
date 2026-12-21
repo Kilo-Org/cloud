@@ -13,6 +13,14 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('MÜNCHEN.DE')).toBe(expected);
     expect(normalizeSsoDomain('xn--mnchen-3ya.de')).toBe(expected);
     expect(normalizeSsoDomain('Xn--Mnchen-3ya.DE')).toBe(expected);
+    expect(normalizeSsoDomain('münchen.de'.normalize('NFD'))).toBe(expected);
+  });
+
+  it('maps case variants through the same IDNA mapping instead of JS lowercasing', () => {
+    const expected = 'example.xn--0xai';
+    expect(normalizeSsoDomain('example.οΣ')).toBe(expected);
+    expect(normalizeSsoDomain('example.οσ')).toBe(expected);
+    expect(normalizeSsoDomain('Example.Οσ')).toBe(expected);
   });
 
   it('canonicalizes non-Latin IDNs and punycode TLDs', () => {
@@ -36,6 +44,7 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('127.0.0.1')).toBeNull();
     expect(normalizeSsoDomain('1.23')).toBeNull();
     expect(normalizeSsoDomain('0x7f.1')).toBeNull();
+    expect(normalizeSsoDomain('0x7f.01')).toBeNull();
   });
 
   it('rejects invalid punycode and IDNA labels', () => {
@@ -43,6 +52,8 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('example.xn--p1ai-')).toBeNull();
     expect(normalizeSsoDomain('\u200d.de')).toBeNull();
     expect(normalizeSsoDomain('a\u200d.de')).toBeNull();
+    expect(normalizeSsoDomain('xn--a.com')).toBeNull();
+    expect(normalizeSsoDomain('\u037a.com')).toBeNull();
   });
 
   it('rejects domains whose canonical ASCII form exceeds length bounds', () => {
@@ -52,17 +63,19 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain(`${labels.join('.')}.de`)).toBeNull();
   });
 
-  it('looks up legacy stored unicode rows alongside the canonical A-label', () => {
-    expect(ssoDomainLookupCandidates('münchen.de').sort()).toEqual(
-      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
+  it('looks up legacy stored unicode, compatibility, and decomposed rows alongside the A-label', () => {
+    const expected = ssoDomainLookupCandidates('münchen.de');
+    expect(expected).toEqual(
+      expect.arrayContaining([
+        'xn--mnchen-3ya.de',
+        'münchen.de',
+        'münchen.de'.normalize('NFD'),
+        'ｍüｎｃｈｅｎ.ｄｅ',
+      ])
     );
-    expect(ssoDomainLookupCandidates('xn--mnchen-3ya.de').sort()).toEqual(
-      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
-    );
-    expect(ssoDomainLookupCandidates('MÜNCHEN.DE').sort()).toEqual(
-      ['münchen.de', 'xn--mnchen-3ya.de'].sort()
-    );
-    expect(ssoDomainLookupCandidates('acme.com')).toEqual(['acme.com']);
+    expect(ssoDomainLookupCandidates('xn--mnchen-3ya.de').sort()).toEqual([...expected].sort());
+    expect(ssoDomainLookupCandidates('MÜNCHEN.DE').sort()).toEqual([...expected].sort());
+    expect(ssoDomainLookupCandidates('acme.com')).toEqual(['acme.com', 'ａｃｍｅ.ｃｏｍ']);
     expect(ssoDomainLookupCandidates('not a domain')).toEqual([]);
   });
 

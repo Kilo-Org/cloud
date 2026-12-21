@@ -212,6 +212,71 @@ describe('the interactive organization SSO admission', () => {
     ).resolves.toBe('required');
   });
 
+  it('treats a canonical A-label and a legacy unicode claim by another organization as ambiguous', async () => {
+    const canonicalDomain = 'xn--mnchen-3ya.de';
+    const ownAuthority = {
+      id: ORG,
+      domain: canonicalDomain,
+      matchedDomain: canonicalDomain,
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos',
+    };
+    const legacyAuthority = {
+      id: '22222222-2222-4222-8222-222222222222',
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_other',
+    };
+    await expect(
+      findEffectiveOrganizationSsoStatus(
+        fakeDb([
+          [
+            organizationRow({
+              domains: [canonicalDomain],
+              workosOrganizationId: 'org_workos',
+              domainAuthorities: [ownAuthority],
+            }),
+          ],
+          [ownAuthority, legacyAuthority],
+        ]),
+        ORG
+      )
+    ).resolves.toBe('misconfigured');
+  });
+
+  it('buckets a preloaded compatibility claim under its canonical domain', async () => {
+    const compatibilityAuthority = {
+      id: '22222222-2222-4222-8222-222222222222',
+      domain: 'ａｃｍｅ.test',
+      matchedDomain: 'ａｃｍｅ.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_other',
+    };
+    const ownAuthority = {
+      id: ORG,
+      domain: 'acme.test',
+      matchedDomain: 'acme.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos',
+    };
+    const row = organizationRow({
+      domains: ['acme.test'],
+      workosOrganizationId: 'org_workos',
+      domainAuthorities: [ownAuthority, compatibilityAuthority],
+    });
+    let statusSelects = 0;
+    await expect(
+      findEffectiveOrganizationSsoStatus(
+        fakeDb([[row]], () => {
+          statusSelects++;
+        }),
+        ORG
+      )
+    ).resolves.toBe('misconfigured');
+    expect(statusSelects).toBe(1);
+  });
+
   it('resolves the organization policy and its live authorities in one query', async () => {
     const authority = {
       id: ORG,

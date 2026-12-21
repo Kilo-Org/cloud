@@ -651,6 +651,13 @@ async function readSnapshotRows(
   const domainSql = sql<
     string | null
   >`substring(btrim(lower(${kilocode_users.google_user_email})) from '@([^@]*)$')`;
+  const domainClaimMatch = sql`(
+    ${organization_sso_domains.domain} = (${domainSql})
+    OR (
+      ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+      AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${domainSql}), NFKC))
+    )
+  )`;
 
   // One repeatable-read query per wave rooted in `unnest(ids)` fetches authority versions (preserving
   // deleted tombstones even without a user row), user rows, correction/session-end flags, bounded
@@ -721,7 +728,7 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE ${domainClaimMatch}
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
@@ -733,7 +740,7 @@ async function readSnapshotRows(
         INNER JOIN ${organization_memberships}
           ON ${organization_memberships.organization_id} = ${organizations.id}
           AND ${organization_memberships.kilo_user_id} = owner.user_id
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE ${domainClaimMatch}
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
         LIMIT 1

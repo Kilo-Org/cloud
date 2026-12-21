@@ -14,6 +14,19 @@ import {
   resolveSsoAuthorityForDomain,
 } from './organization-sso-policy';
 
+function toFullwidthDomain(domain: string): string {
+  return [...domain]
+    .map(char => {
+      const code = char.charCodeAt(0);
+      const isAsciiAlphanumeric =
+        (code >= 0x30 && code <= 0x39) ||
+        (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a);
+      return isAsciiAlphanumeric ? String.fromCharCode(code + 0xfee0) : char;
+    })
+    .join('');
+}
+
 describe('organization SSO policy', () => {
   const createdOrganizationIds: string[] = [];
 
@@ -83,6 +96,87 @@ describe('organization SSO policy', () => {
         [unicodeDomain, required],
       ])
     );
+  });
+
+  test('resolves a legacy stored compatibility claim through its canonical ASCII domain', async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const asciiDomain = `legacy-compat-${suffix}.example.test`;
+    const compatibilityDomain = toFullwidthDomain(asciiDomain);
+    const organization = await createOrganization({ name: 'Legacy Compat SSO Organization' }, [
+      compatibilityDomain,
+    ]);
+    const required = {
+      status: 'required',
+      domain: asciiDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    } as const;
+
+    await expect(resolveSsoAuthorityForDomain(asciiDomain)).resolves.toEqual(required);
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [asciiDomain],
+    });
+  });
+
+  test('treats equivalent canonical and legacy claims by two organizations as ambiguous', async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const unicodeDomain = `conflict-${suffix}.münchen.test`;
+    const canonicalDomain = normalizeSsoDomain(unicodeDomain);
+    if (canonicalDomain === null) throw new Error('Expected a valid IDN fixture');
+    const canonicalOrganization = await createOrganization(
+      { name: 'Canonical Conflict Organization' },
+      [canonicalDomain]
+    );
+    const unicodeOrganization = await createOrganization(
+      { name: 'Unicode Conflict Organization' },
+      [unicodeDomain]
+    );
+
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonicalOrganization.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: canonicalOrganization.id,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(unicodeOrganization.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: unicodeOrganization.id,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'misconfigured',
+      domain: canonicalDomain,
+      reason: 'ambiguous_domain',
+    });
+  });
+
+  test('treats an ASCII claim and a compatibility claim by another organization as ambiguous', async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const asciiDomain = `compat-conflict-${suffix}.example.test`;
+    const compatibilityDomain = toFullwidthDomain(asciiDomain);
+    const asciiOrganization = await createOrganization({ name: 'ASCII Conflict Organization' }, [
+      asciiDomain,
+    ]);
+    const compatibilityOrganization = await createOrganization(
+      { name: 'Compatibility Conflict Organization' },
+      [compatibilityDomain]
+    );
+
+    await expect(resolveEffectiveOrganizationSsoPolicy(asciiOrganization.id)).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: asciiOrganization.id,
+      reason: 'ambiguous_domain',
+    });
+    await expect(
+      resolveEffectiveOrganizationSsoPolicy(compatibilityOrganization.id)
+    ).resolves.toEqual({
+      status: 'misconfigured',
+      organizationId: compatibilityOrganization.id,
+      reason: 'ambiguous_domain',
+    });
   });
 
   test('resolves a direct organization SSO policy', async () => {
@@ -618,13 +712,13 @@ describe('organization SSO policy', () => {
 
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
-    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
-    // lowercases it to the final ς. The inline read cannot answer for the
-    // canonical A-label, so the fallback looks up 'example.ος' directly.
+    // The stored row has an uppercase final sigma, while the inline read cannot
+    // answer for its canonical A-label. The fallback looks up the legacy
+    // lowercase U-label form.
     const authorityRow = {
       id: organizationId,
-      domain: 'example.ος',
-      matchedDomain: 'example.ος',
+      domain: 'example.οσ',
+      matchedDomain: 'example.οσ',
       parentOrganizationId: null,
       workosOrganizationId: 'org_sso_policy_mixed_case',
     };
@@ -670,7 +764,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.xn--0xag'],
+        domains: ['example.xn--0xai'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

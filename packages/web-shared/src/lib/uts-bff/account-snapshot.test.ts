@@ -83,6 +83,44 @@ it('resolves a punycode email domain against a legacy unicode SSO claim through 
       reason: 'sso_domain_required',
     });
   } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+  }
+});
+
+it('resolves an ASCII email domain against a legacy compatibility SSO claim through the inline read', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const canonicalDomain = `legacy-inline-${suffix}.example.test`;
+  const compatibilityDomain = [...canonicalDomain]
+    .map(char => {
+      const code = char.charCodeAt(0);
+      const isAsciiAlphanumeric =
+        (code >= 0x30 && code <= 0x39) ||
+        (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a);
+      return isAsciiAlphanumeric ? String.fromCharCode(code + 0xfee0) : char;
+    })
+    .join('');
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Legacy Compat SSO ${suffix}` })
+    .returning();
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `member-${suffix}@${canonicalDomain}`,
+    hosted_domain: canonicalDomain,
+  });
+  try {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: compatibilityDomain,
+    });
+    await expect(loadUtsAccountSnapshot(user.id)).resolves.toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'sso_domain_required',
+    });
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     await db.delete(organizations).where(eq(organizations.id, organization.id));
   }

@@ -152,7 +152,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+            ${organization_sso_domains.domain} = (${ownerDomainSql})
+            OR (
+              ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+              AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${ownerDomainSql}), NFKC))
+            )
+          )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -321,7 +327,13 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  OR (
+                    ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+                    AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${inlineSsoDomain}, NFKC))
+                  )
+                )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims

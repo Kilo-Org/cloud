@@ -39,7 +39,7 @@ function decodePunycodeDigit(code: number): number {
 }
 
 function adaptPunycodeBias(delta: number, points: number, first: boolean): number {
-  delta = first ? Math.floor(delta / PUNYCODE_DAMP) : delta >> 1;
+  delta = first ? Math.floor(delta / PUNYCODE_DAMP) : Math.floor(delta / 2);
   delta += Math.floor(delta / points);
   let k = 0;
   while (delta > ((PUNYCODE_BASE - PUNYCODE_TMIN) * PUNYCODE_TMAX) / 2) {
@@ -113,6 +113,47 @@ function decodeAsciiDomainToUnicode(domain: string): string | null {
   return changed ? decoded.join('.') : null;
 }
 
+function fullwidthAscii(domain: string): string {
+  let result = '';
+  for (const char of domain) {
+    const code = char.charCodeAt(0);
+    const isAsciiAlphanumeric =
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a);
+    result += isAsciiAlphanumeric ? String.fromCharCode(code + 0xfee0) : char;
+  }
+  return result;
+}
+
+function toAsciiDomain(trimmed: string): string | null {
+  let ascii: string;
+  try {
+    // WHATWG URL's hostname is the platform-agnostic IDNA ToASCII conversion.
+    ascii = new URL(`http://${trimmed}`).hostname;
+  } catch {
+    return null;
+  }
+
+  // Reject IPv4 literals, including shorthand/hex forms that URL expands.
+  if (ascii.split('.').every(label => /^\d+$/.test(label))) return null;
+
+  // Reject A-labels that are not valid IDNA: their decoded U-label must map back
+  // to the same canonical A-label.
+  if (hasPunycodeLabel(ascii)) {
+    const decoded = decodeAsciiDomainToUnicode(ascii);
+    if (decoded === null) return null;
+    try {
+      if (new URL(`http://${decoded}`).hostname !== ascii) return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The canonical ASCII form may exceed the label or domain length bounds.
+  return isValidDomain(ascii) ? ascii : null;
+}
+
 /**
  * Normalizes an SSO domain: trims, lowercases, validates it, and canonicalizes
  * internationalized domain names (IDNs) to their ASCII Punycode (A-label) form.
@@ -122,22 +163,11 @@ function decodeAsciiDomainToUnicode(domain: string): string | null {
  * a bare domain (e.g. "acme.com"), and "https://acme.com" is rejected.
  */
 export function normalizeSsoDomain(domain: string): string | null {
-  const normalized = domain.trim().toLowerCase();
-  if (!isValidDomain(normalized)) return null;
-
-  let ascii: string;
-  try {
-    // WHATWG URL's hostname is the platform-agnostic IDNA ToASCII conversion.
-    ascii = new URL(`http://${normalized}`).hostname;
-  } catch {
-    return null;
-  }
-
-  // Reject IPv4 literals, including shorthand/hex forms that URL expands.
-  if (ascii.split('.').every(label => /^\d+$/.test(label))) return null;
-
-  // The canonical ASCII form may exceed the label or domain length bounds.
-  return isValidDomain(ascii) ? ascii : null;
+  const trimmed = domain.trim();
+  // Check the composed shape so decomposed labels pass; URL's UTS46 mapping
+  // composes and case-maps the trimmed input itself.
+  if (!isValidDomain(trimmed.normalize('NFC'))) return null;
+  return toAsciiDomain(trimmed);
 }
 
 /**
@@ -151,21 +181,26 @@ export function ssoDomainLookupCandidates(domain: string): string[] {
 
   const candidates = new Set<string>([canonical]);
   const legacyInput = domain.trim().toLowerCase();
-  if (legacyInput !== canonical && isValidDomain(legacyInput)) {
+  if (
+    legacyInput !== canonical &&
+    isValidDomain(legacyInput) &&
+    normalizeSsoDomain(legacyInput) === canonical
+  ) {
     candidates.add(legacyInput);
   }
 
+  const forms = new Set<string>([canonical]);
   const unicode = decodeAsciiDomainToUnicode(canonical);
   if (unicode !== null) {
-    for (const form of new Set([unicode.normalize('NFC'), unicode.normalize('NFD')])) {
-      const alias = form.toLowerCase();
-      if (
-        !candidates.has(alias) &&
-        isValidDomain(alias) &&
-        normalizeSsoDomain(alias) === canonical
-      ) {
-        candidates.add(alias);
-      }
+    forms.add(unicode.normalize('NFC'));
+    forms.add(unicode.normalize('NFD'));
+  }
+  for (const form of forms) {
+    const lower = form.toLowerCase();
+    for (const alias of new Set([lower, fullwidthAscii(lower)])) {
+      if (candidates.has(alias)) continue;
+      if (toAsciiDomain(alias) !== canonical) continue;
+      candidates.add(alias);
     }
   }
 
@@ -173,8 +208,9 @@ export function ssoDomainLookupCandidates(domain: string): string[] {
 }
 
 /**
- * Zod schema for an SSO domain: trimmed, lowercased and validated. Unlike
- * `CompanyDomainSchema`, it accepts bare domains only, never URLs.
+ * Zod schema for an SSO domain: trimmed, validated and canonicalized to its
+ * ASCII A-label form. Unlike `CompanyDomainSchema`, it accepts bare domains
+ * only, never URLs.
  */
 export const OrganizationSSODomainSchema = z.string().transform((input, ctx) => {
   const normalized = normalizeSsoDomain(input);

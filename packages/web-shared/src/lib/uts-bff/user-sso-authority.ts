@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -20,11 +20,14 @@ import {
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 
-/** The one-row claim projection every fast-path SSO read aggregates, matched by `matchedDomain`. */
+/**
+ * The one-row claim projection every fast-path SSO read aggregates, matched by
+ * `matchedDomain` after NFKC compatibility folding.
+ */
 export const ssoClaimsJsonAgg = sql`jsonb_agg(jsonb_build_object(
         'id', ${organizations.id},
         'domain', ${organization_sso_domains.domain},
-        'matchedDomain', lower(${organization_sso_domains.domain}),
+        'matchedDomain', lower(normalize(${organization_sso_domains.domain}, NFKC)),
         'parentOrganizationId', ${organizations.parent_organization_id},
         'workosOrganizationId', ${organizations.external_org_id}
       ))`;
@@ -94,7 +97,11 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        or(
+          eq(organization_sso_domains.domain, userEmailDomain),
+          sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+            AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${userEmailDomain}, NFKC))`
+        ),
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

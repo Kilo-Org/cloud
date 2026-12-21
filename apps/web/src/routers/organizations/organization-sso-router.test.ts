@@ -72,6 +72,19 @@ const deleteOrganization = mockWorkOSInstance.organizations.deleteOrganization;
 const listConnections = mockWorkOSInstance.sso.listConnections;
 const generateAdminPortalLink = mockWorkOSInstance.adminPortal.generateLink;
 
+function toFullwidthDomain(domain: string): string {
+  return [...domain]
+    .map(char => {
+      const code = char.charCodeAt(0);
+      const isAsciiAlphanumeric =
+        (code >= 0x30 && code <= 0x39) ||
+        (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a);
+      return isAsciiAlphanumeric ? String.fromCharCode(code + 0xfee0) : char;
+    })
+    .join('');
+}
+
 describe('organization SSO router', () => {
   let admin: User;
   let sameDomainUser: User;
@@ -916,6 +929,24 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
     });
 
+    test('refuses the canonical domain when another organization holds its compatibility row', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const canonicalDomain = `compat-${suffix}.example.test`;
+      const compatibilityDomain = toFullwidthDomain(canonicalDomain);
+      await createSsoOrganization('Compatibility Domain Organization', compatibilityDomain);
+      const claimant = await createSsoOrganization('Compatibility Domain Claimant', null, false);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({
+          organizationId: claimant.id,
+          domain: canonicalDomain,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
+    });
+
     test('refuses a domain beyond the UTS cap of 100', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Capped Domain Organization', null);
@@ -1086,9 +1117,35 @@ describe('organization SSO router', () => {
         {
           action: 'organization.sso.remove_domain',
           actor_id: admin.id,
-          message: `Removed SSO domain ${canonicalDomain}`,
+          message: `Removed SSO domain ${unicodeDomain}`,
         },
       ]);
+    });
+
+    test('logs every equivalent stored row removed for one domain', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const canonicalDomain = `removal-compat-${suffix}.example.test`;
+      const compatibilityDomain = toFullwidthDomain(canonicalDomain);
+      const target = await createSsoOrganization('Equivalent Removal Organization', null);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: target.id, domain: canonicalDomain },
+        { organization_id: target.id, domain: compatibilityDomain },
+      ]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const audits = await readDomainAudits(target.id);
+      expect(audits.map(audit => audit.message).sort()).toEqual(
+        [
+          `Removed SSO domain ${canonicalDomain}`,
+          `Removed SSO domain ${compatibilityDomain}`,
+        ].sort()
+      );
     });
 
     test('removes a backfilled value that fails domain validation', async () => {

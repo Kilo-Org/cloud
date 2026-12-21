@@ -1,4 +1,4 @@
-import { p256 } from '@noble/curves/nist.js';
+import { p256, p384 } from '@noble/curves/nist.js';
 import { bytesToHex, hexToBytes } from '@noble/curves/utils.js';
 import {
   CryptoDigestAlgorithm,
@@ -27,14 +27,25 @@ export async function sha256Base64url(input: string): Promise<string> {
   return unpadBase64(hash);
 }
 
+const P384_KEY_BYTES = 48;
+
 export async function createDpopKey(): Promise<string> {
-  // Noble's NIST P-256 key derivation takes a 48-byte seed. Expo supplies
+  // Noble's NIST P-384 key derivation takes a 72-byte seed. Expo supplies
   // native randomness even in development builds.
-  const seed = await getRandomBytesAsync(48);
-  return bytesToHex(p256.utils.randomSecretKey(seed));
+  const seed = await getRandomBytesAsync(72);
+  return bytesToHex(p384.utils.randomSecretKey(seed));
 }
 
 function publicJwk(key: Uint8Array) {
+  if (key.length === P384_KEY_BYTES) {
+    const point = p384.getPublicKey(key, false);
+    return {
+      crv: 'P-384',
+      kty: 'EC',
+      x: base64url(point.subarray(1, 49)),
+      y: base64url(point.subarray(49)),
+    };
+  }
   const point = p256.getPublicKey(key, false);
   return {
     crv: 'P-256',
@@ -52,9 +63,9 @@ export async function dpopThumbprint(key: string): Promise<string> {
 
 export function dpopProof(key: string, endpoint: string, serverNonce?: string): string {
   const sk = hexToBytes(key);
-  const header = unpadBase64(
-    btoa(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk: publicJwk(sk) }))
-  );
+  const isP384 = sk.length === P384_KEY_BYTES;
+  const alg = isP384 ? 'ES384' : 'ES256';
+  const header = unpadBase64(btoa(JSON.stringify({ typ: 'dpop+jwt', alg, jwk: publicJwk(sk) })));
   const payload = unpadBase64(
     btoa(
       JSON.stringify({
@@ -67,6 +78,7 @@ export function dpopProof(key: string, endpoint: string, serverNonce?: string): 
     )
   );
   const message = `${header}.${payload}`;
-  const signature = p256.sign(new TextEncoder().encode(message), sk, { format: 'compact' });
+  const curve = isP384 ? p384 : p256;
+  const signature = curve.sign(new TextEncoder().encode(message), sk, { format: 'compact' });
   return `${message}.${base64url(signature)}`;
 }

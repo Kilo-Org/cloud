@@ -3,6 +3,11 @@ import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
 
 import { maintenance_windows } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  ENTERPRISE_AUDIENCE_PLAN,
+  isMaintenanceWindowVisibleToPlans,
+  maintenanceAudienceRequiredPlan,
+} from '@kilocode/web-shared/lib/maintenance/audience';
 import { userHasEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -159,13 +164,14 @@ export const maintenanceRouter = createTRPCRouter({
       return [];
     }
 
-    if (!active.some(window => window.audience === 'enterprise')) {
+    if (!active.some(window => maintenanceAudienceRequiredPlan(window.audience) !== null)) {
       return active.map(toOutputWindow);
     }
 
     const isEnterprise = await userHasEnterpriseOrganization(ctx.user.id, readDb);
+    const visiblePlans = isEnterprise ? [ENTERPRISE_AUDIENCE_PLAN] : [];
     return active
-      .filter(window => window.audience !== 'enterprise' || isEnterprise)
+      .filter(window => isMaintenanceWindowVisibleToPlans(window.audience, visiblePlans))
       .map(toOutputWindow);
   }),
 });

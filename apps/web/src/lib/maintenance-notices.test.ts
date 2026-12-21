@@ -157,6 +157,76 @@ describe('dispatchMaintenanceNotices', () => {
     expect(recipients).not.toContain(teamsOwner.google_user_email);
   });
 
+  it('inherits the enterprise audience from a live parent billing organization', async () => {
+    const parentOwner = await insertTestUser({
+      google_user_email: `enterprise-parent-owner-${Math.random()}@example.com`,
+    });
+    const parent = await createTestOrganization('Enterprise Parent', parentOwner.id, 0);
+    const childOwner = await insertTestUser({
+      google_user_email: `enterprise-child-owner-${Math.random()}@example.com`,
+    });
+    const child = await createTestOrganization('Teams Child', childOwner.id, 0, undefined, true);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const window = await insertWindow({ audience: 'enterprise' });
+
+    const summary = await dispatchMaintenanceNotices(NOW);
+
+    expect(summary.noticesSent).toBe(2);
+    const recipients = (await notificationRows(window.id, 'notice')).map(row => row.recipient);
+    expect(recipients).toContain(parentOwner.google_user_email);
+    expect(recipients).toContain(childOwner.google_user_email);
+  });
+
+  it('excludes soft-deleted organizations and children of soft-deleted enterprise parents', async () => {
+    const deletedOrgOwner = await insertTestUser({
+      google_user_email: `deleted-enterprise-owner-${Math.random()}@example.com`,
+    });
+    const deletedOrg = await createTestOrganization('Deleted Enterprise', deletedOrgOwner.id, 0);
+    await db
+      .update(organizations)
+      .set({ deleted_at: '2026-12-02T09:00:00.000Z' })
+      .where(eq(organizations.id, deletedOrg.id));
+
+    const deletedParentOwner = await insertTestUser({
+      google_user_email: `deleted-parent-owner-${Math.random()}@example.com`,
+    });
+    const deletedParent = await createTestOrganization(
+      'Deleted Enterprise Parent',
+      deletedParentOwner.id,
+      0
+    );
+    await db
+      .update(organizations)
+      .set({ deleted_at: '2026-12-02T09:00:00.000Z' })
+      .where(eq(organizations.id, deletedParent.id));
+
+    const orphanChildOwner = await insertTestUser({
+      google_user_email: `orphan-child-owner-${Math.random()}@example.com`,
+    });
+    const orphanChild = await createTestOrganization(
+      'Orphan Child',
+      orphanChildOwner.id,
+      0,
+      undefined,
+      true
+    );
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: deletedParent.id })
+      .where(eq(organizations.id, orphanChild.id));
+
+    const window = await insertWindow({ audience: 'enterprise' });
+
+    const summary = await dispatchMaintenanceNotices(NOW);
+
+    expect(summary.noticesSent).toBe(0);
+    expect(await notificationRows(window.id, 'notice')).toHaveLength(0);
+  });
+
   it('sends nothing for a window cancelled before its notice went out', async () => {
     await createTestOrganization('Acme', owner.id, 0);
     const window = await insertWindow({

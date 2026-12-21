@@ -1,9 +1,34 @@
 import pLimit from 'p-limit';
-import { and, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  notExists,
+  notLike,
+  or,
+  sql,
+} from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  maintenance_window_notifications,
+  maintenance_windows,
+  organization_memberships,
+  organizations,
+  type MaintenanceWindow,
+} from '@kilocode/db/schema';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+} from '@kilocode/db/organization-entitlement';
 import type { MaintenanceWindowNotificationKind } from '@kilocode/db/schema-types';
+import { maintenanceWindowAudienceSql } from '@kilocode/web-shared/lib/maintenance/audience';
 import {
   sendMaintenanceCancelledEmail,
   sendMaintenanceNoticeEmail,
@@ -158,66 +183,88 @@ async function noticeRecipients(
   limit: number,
   nowIso: string
 ): Promise<MaintenanceRecipient[]> {
-  const audience = window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
-  const result = await db.execute<{ recipient: string; organization_id: string | null }>(sql`
-    SELECT DISTINCT ON (u.google_user_email)
-      u.google_user_email AS recipient,
-      m.organization_id::text AS organization_id
-    FROM organization_memberships m
-    INNER JOIN kilocode_users u ON u.id = m.kilo_user_id
-    INNER JOIN organizations o ON o.id = m.organization_id
-    WHERE m.role IN ('owner', 'admin')
-      AND u.is_bot = false
-      AND u.blocked_reason IS NULL
-      AND u.google_user_email IS NOT NULL
-      AND u.google_user_email NOT LIKE '%@deleted.invalid'
-      AND o.deleted_at IS NULL
-      ${audience}
-      AND NOT EXISTS (
-        SELECT 1 FROM maintenance_window_notifications n
-        WHERE n.window_id = ${window.id}
-          AND n.kind = 'notice'
-          AND n.recipient = u.google_user_email
-          AND (
-            n.sent_at IS NOT NULL
-            OR n.failed_reason IS NOT NULL
-            OR n.claimed_at >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}
-          )
+  const rows = await db
+    .selectDistinctOn([kilocode_users.google_user_email], {
+      recipient: kilocode_users.google_user_email,
+      organizationId: organization_memberships.organization_id,
+    })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(
+        inArray(organization_memberships.role, ['owner', 'admin']),
+        eq(kilocode_users.is_bot, false),
+        isNull(kilocode_users.blocked_reason),
+        isNotNull(kilocode_users.google_user_email),
+        notLike(kilocode_users.google_user_email, '%@deleted.invalid'),
+        isNull(organizations.deleted_at),
+        maintenanceWindowAudienceSql(window.audience),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(maintenance_window_notifications)
+            .where(
+              and(
+                eq(maintenance_window_notifications.window_id, window.id),
+                eq(maintenance_window_notifications.kind, 'notice'),
+                eq(maintenance_window_notifications.recipient, kilocode_users.google_user_email),
+                or(
+                  isNotNull(maintenance_window_notifications.sent_at),
+                  isNotNull(maintenance_window_notifications.failed_reason),
+                  sql`${maintenance_window_notifications.claimed_at} >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}`
+                )
+              )
+            )
+        )
       )
-    ORDER BY u.google_user_email, m.organization_id
-    LIMIT ${limit}
-  `);
-  return result.rows.map(row => ({
+    )
+    .orderBy(asc(kilocode_users.google_user_email), asc(organization_memberships.organization_id))
+    .limit(limit);
+
+  return rows.map(row => ({
     recipient: row.recipient,
-    organizationId: row.organization_id,
+    organizationId: row.organizationId,
   }));
 }
 
 async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolean> {
-  const audience = window.audience === 'enterprise' ? sql`AND o.plan = 'enterprise'` : sql``;
-  const result = await db.execute<{ remaining: boolean }>(sql`
-    SELECT EXISTS (
-      SELECT 1
-      FROM organization_memberships m
-      INNER JOIN kilocode_users u ON u.id = m.kilo_user_id
-      INNER JOIN organizations o ON o.id = m.organization_id
-      WHERE m.role IN ('owner', 'admin')
-        AND u.is_bot = false
-        AND u.blocked_reason IS NULL
-        AND u.google_user_email IS NOT NULL
-        AND u.google_user_email NOT LIKE '%@deleted.invalid'
-        AND o.deleted_at IS NULL
-        ${audience}
-        AND NOT EXISTS (
-          SELECT 1 FROM maintenance_window_notifications n
-          WHERE n.window_id = ${window.id}
-            AND n.kind = 'notice'
-            AND n.recipient = u.google_user_email
-            AND (n.sent_at IS NOT NULL OR n.failed_reason IS NOT NULL)
+  const rows = await db
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(
+        inArray(organization_memberships.role, ['owner', 'admin']),
+        eq(kilocode_users.is_bot, false),
+        isNull(kilocode_users.blocked_reason),
+        isNotNull(kilocode_users.google_user_email),
+        notLike(kilocode_users.google_user_email, '%@deleted.invalid'),
+        isNull(organizations.deleted_at),
+        maintenanceWindowAudienceSql(window.audience),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(maintenance_window_notifications)
+            .where(
+              and(
+                eq(maintenance_window_notifications.window_id, window.id),
+                eq(maintenance_window_notifications.kind, 'notice'),
+                eq(maintenance_window_notifications.recipient, kilocode_users.google_user_email),
+                or(
+                  isNotNull(maintenance_window_notifications.sent_at),
+                  isNotNull(maintenance_window_notifications.failed_reason)
+                )
+              )
+            )
         )
-    ) AS remaining
-  `);
-  return result.rows[0]?.remaining === true;
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 async function cancellationRecipients(

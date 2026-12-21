@@ -1,5 +1,7 @@
 import * as z from 'zod';
 
+import { CODE_REVIEW_PLATFORMS } from '../code-review/enums';
+import { ORGANIZATION_BROWSER_CONTROL_MODES } from './browser-control';
 import { ORGANIZATION_ROLES, type OrganizationRole } from './roles';
 
 /**
@@ -46,19 +48,16 @@ export type AuditRoleTag = OrganizationRole;
 export const AUDIT_REGION_TAGS = ['us', 'eu', 'au', 'jp'] as const;
 export type AuditRegionTag = (typeof AUDIT_REGION_TAGS)[number];
 
-export const AUDIT_PLATFORM_TAGS = ['github', 'gitlab', 'bitbucket'] as const;
+/** Derived from the canonical code-review platform list so the two cannot drift. */
+export const AUDIT_PLATFORM_TAGS = CODE_REVIEW_PLATFORMS;
 export type AuditPlatformTag = (typeof AUDIT_PLATFORM_TAGS)[number];
 
 /** A stored `allow`/`deny`/unset, as the audit reader's three tags. */
 export const AUDIT_DATA_COLLECTION_TAGS = ['allowed', 'denied', 'followSetting'] as const;
 export type AuditDataCollectionTag = (typeof AUDIT_DATA_COLLECTION_TAGS)[number];
 
-/** The browser policy the organization stores in `browserControl`. */
-export const AUDIT_BROWSER_POLICY_TAGS = [
-  'allow',
-  'playwright_only',
-  'off',
-] as const satisfies readonly string[];
+/** The browser policy the organization stores in `browserControl`, from the canonical tuple. */
+export const AUDIT_BROWSER_POLICY_TAGS = ORGANIZATION_BROWSER_CONTROL_MODES;
 export type AuditBrowserPolicyTag = (typeof AUDIT_BROWSER_POLICY_TAGS)[number];
 
 export const AUDIT_INTEGRATION_TAGS = ['byok', 'discord', 'linear', 'slack', 'github'] as const;

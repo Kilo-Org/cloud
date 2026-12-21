@@ -95,7 +95,7 @@ describe('checkContainerCapacity', () => {
     );
     expect(state.sql).toContain('now() - make_interval(secs => $');
     expect(state.params.filter(value => value === expectedLiveWindowSeconds)).toHaveLength(2);
-    expect(state.params).not.toContain("interval '11 minutes'");
+    expect(state.sql).not.toContain("interval '11 minutes'");
     expect(state.sql).toMatch(/instance_id.*<>/);
     expect(state.params).toEqual(
       expect.arrayContaining([

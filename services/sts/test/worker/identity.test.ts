@@ -612,6 +612,7 @@ describe('GitHub Actions identity', () => {
       provider: 'github',
       attestationExp: issuedAt + 300,
       attestationIat: issuedAt,
+      attestationJti: expect.any(String),
       run: { jobWorkflowRef: RELEASE_WORKFLOW, runId: '9001' },
     });
   });

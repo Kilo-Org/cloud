@@ -59,6 +59,16 @@ export function scrubBrowserSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb
   return scrubSentryBreadcrumb(stripBreadcrumbUrls(breadcrumb));
 }
 
+function redactEmailsDeep(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (typeof value === 'string') return value.replace(EMAIL_PATTERN, '[Filtered]');
+  if (value === null || typeof value !== 'object' || seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) return value.map(item => redactEmailsDeep(item, seen));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, redactEmailsDeep(item, seen)])
+  );
+}
+
 export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
   if (isBenignBrowserNoise(event)) return null;
   if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(stripBreadcrumbUrls);
@@ -86,6 +96,14 @@ export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
   if (typeof scrubbed.message === 'string') {
     scrubbed.message = scrubbed.message.replace(EMAIL_PATTERN, '[Filtered]');
   }
+  if (scrubbed.breadcrumbs) {
+    scrubbed.breadcrumbs = redactEmailsDeep(scrubbed.breadcrumbs) as ErrorEvent['breadcrumbs'];
+  }
+  if (scrubbed.extra) scrubbed.extra = redactEmailsDeep(scrubbed.extra) as ErrorEvent['extra'];
+  if (scrubbed.contexts) {
+    scrubbed.contexts = redactEmailsDeep(scrubbed.contexts) as ErrorEvent['contexts'];
+  }
+  if (scrubbed.tags) scrubbed.tags = redactEmailsDeep(scrubbed.tags) as ErrorEvent['tags'];
   if (scrubbed.request?.url) {
     scrubbed.request.url = stripUrlQueryAndFragment(scrubbed.request.url);
     delete scrubbed.request.query_string;

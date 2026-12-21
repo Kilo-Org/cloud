@@ -502,9 +502,13 @@ describe('ux_failure and enriched purchase failure schemas', () => {
     const schema = ANALYTICS_EVENT_SCHEMAS[UX_FAILURE_EVENT];
     expect(schema.safeParse({ surface: 'web', code: 'save_failed' }).success).toBe(true);
     expect(
-      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit-1' })
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit' })
         .success
     ).toBe(true);
+    expect(
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit-1' })
+        .success
+    ).toBe(false);
     expect(schema.safeParse({ surface: 'web', code: 'user@example.com failed' }).success).toBe(
       false
     );

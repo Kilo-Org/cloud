@@ -44,6 +44,32 @@ describe('scrubBrowserSentryEvent', () => {
     expect(JSON.stringify(result)).not.toContain('secret123');
   });
 
+  it('redacts emails in extra, contexts, tags and breadcrumbs', () => {
+    const result = scrubBrowserSentryEvent(
+      baseEvent({
+        extra: { note: 'for user@example.com', nested: { list: ['other@example.com'] } },
+        contexts: { custom: { owner: 'ctx@example.com' } },
+        tags: { actor: 'tag@example.com' },
+        breadcrumbs: [
+          { message: 'clicked by crumb@example.com', data: { who: 'data@example.com' } },
+        ],
+      })
+    );
+    expect(result).not.toBeNull();
+    const serialized = JSON.stringify(result);
+    for (const email of [
+      'user@example.com',
+      'other@example.com',
+      'ctx@example.com',
+      'tag@example.com',
+      'crumb@example.com',
+      'data@example.com',
+    ]) {
+      expect(serialized).not.toContain(email);
+    }
+    expect(serialized).toContain('[Filtered]');
+  });
+
   it('drops ResizeObserver loop noise', () => {
     const event = baseEvent({
       exception: {

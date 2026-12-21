@@ -1,5 +1,6 @@
 import posthog from 'posthog-js';
 import { toast } from 'sonner';
+import type { UxFailureFlow } from '@kilocode/app-shared/analytics';
 import { showErrorToast } from './error-toast';
 
 jest.mock('posthog-js', () => ({ __esModule: true, default: { capture: jest.fn() } }));
@@ -26,11 +27,11 @@ describe('showErrorToast', () => {
     expect(JSON.stringify(mockCapture.mock.calls)).not.toContain('user@example.com');
   });
 
-  it('still shows toast but does not emit when flow slug is invalid free text', () => {
+  it('omits an unlisted flow but still emits surface and code', () => {
     mockCapture.mockClear();
     mockToastError.mockClear();
-    showErrorToast('generic', 'Nope', { flow: 'Bad Flow With Spaces!' });
+    showErrorToast('generic', 'Nope', { flow: 'not_a_flow' as UxFailureFlow });
     expect(mockToastError).toHaveBeenCalled();
-    expect(mockCapture).not.toHaveBeenCalled();
+    expect(mockCapture).toHaveBeenCalledWith('ux_failure', { surface: 'web', code: 'generic' });
   });
 });

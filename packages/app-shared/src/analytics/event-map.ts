@@ -63,6 +63,34 @@ export const UX_FAILURE_CODES = [
   'unknown',
 ] as const;
 export type UxFailureCode = (typeof UX_FAILURE_CODES)[number];
+export const UX_FAILURE_FLOWS = [
+  'auth',
+  'billing',
+  'byok',
+  'checkout',
+  'custom_routers',
+  'environment_build',
+  'organizations',
+  'session_share',
+  'sessions',
+  'settings',
+  'unknown',
+] as const;
+export type UxFailureFlow = (typeof UX_FAILURE_FLOWS)[number];
+export const UX_FAILURE_STEPS = [
+  'cancel',
+  'connect',
+  'create',
+  'delete',
+  'destroy',
+  'load',
+  'reprovision',
+  'save',
+  'start',
+  'submit',
+  'unknown',
+] as const;
+export type UxFailureStep = (typeof UX_FAILURE_STEPS)[number];
 
 // Browser extension event vocabularies (shared by the extension producer and
 // the analytics catalog so payload drift fails schema validation).
@@ -329,14 +357,8 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     .object({
       surface: z.enum(ANALYTICS_SOURCES),
       code: z.enum(UX_FAILURE_CODES),
-      flow: z
-        .string()
-        .regex(/^[a-z0-9][a-z0-9_-]{0,39}$/)
-        .optional(),
-      step: z
-        .string()
-        .regex(/^[a-z0-9][a-z0-9_-]{0,39}$/)
-        .optional(),
+      flow: z.enum(UX_FAILURE_FLOWS).optional(),
+      step: z.enum(UX_FAILURE_STEPS).optional(),
     })
     .strict(),
 

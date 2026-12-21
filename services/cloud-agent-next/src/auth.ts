@@ -186,7 +186,7 @@ export function validateStreamTicket(
   for (const candidate of secrets) {
     try {
       const verified: unknown = jwt.verify(ticket, candidate, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
       });
 
       const parsed = streamTicketPayloadSchema.safeParse(verified);
@@ -289,7 +289,7 @@ export function validatePreviewSessionToken(
     let payload: string | jwt.JwtPayload;
     try {
       payload = jwt.verify(token, candidate, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: PREVIEW_SESSION_AUDIENCE,
       });
     } catch (error) {

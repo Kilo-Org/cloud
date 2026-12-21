@@ -87,14 +87,23 @@ internal object HomeWidgetUts {
     return ByteArray(length).also { bytes.copyInto(it, length - size, bytes.size - size) }
   }
 
-  fun createKey(environment: String): Map<String, String> {
-    val target = target("native:$environment:${UUID.randomUUID()}")
-    val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
-      initialize(KeyGenParameterSpec.Builder(target.key, KeyProperties.PURPOSE_SIGN)
-        .setAlgorithmParameterSpec(ECGenParameterSpec("secp384r1"))
-        .setDigests(KeyProperties.DIGEST_SHA384)
+  private fun generateAndroidEcKey(alias: String, curve: String, digest: String) =
+    KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+      initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+        .setAlgorithmParameterSpec(ECGenParameterSpec(curve))
+        .setDigests(digest)
         .build())
       generateKeyPair()
+    }
+
+  fun createKey(environment: String): Map<String, String> {
+    val target = target("native:$environment:${UUID.randomUUID()}")
+    val pair = try {
+      generateAndroidEcKey(target.key, "secp384r1", KeyProperties.DIGEST_SHA384)
+    } catch (_: Exception) {
+      // Fall back to P-256 on legacy Android Keystore implementations that reject secp384r1
+      // so previously supported devices never lose home-widget capability.
+      generateAndroidEcKey(target.key, "secp256r1", KeyProperties.DIGEST_SHA256)
     }
     try {
       val point = jwk(pair.public as ECPublicKey)

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   withinExportAssertionBounds,
-} from './internal-service-token-audiences.js';
+} from './internal-service-token-audiences';
 
 /**
  * The header carries a signed binding of the exact export and generation to the UTS bearer

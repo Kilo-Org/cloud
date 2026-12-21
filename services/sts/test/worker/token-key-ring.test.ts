@@ -76,7 +76,10 @@ describe('token key ring rotation', () => {
     const switched = await ringAt(published.ring, switchAt, generate);
     expect(switched.changes).toEqual([{ change: 'activated', kid: kid(2), retiredKid: kid(1) }]);
     expect(states(switched.ring)).toEqual({ [kid(1)]: 'retired', [kid(2)]: 'current' });
-    expect(switched.ring.keys.map(key => key.pkcs8)).toEqual([null, 'pkcs8-2']);
+    expect(switched.ring.keys.map(key => ('alg' in key ? key.priv : key.pkcs8))).toEqual([
+      null,
+      'pkcs8-2',
+    ]);
     expect(publishedKeys(switched.ring).map(key => key.kid)).toEqual([kid(1), kid(2)]);
 
     // It leaves the key set once its last token (exp rounded up to the minute) is past the

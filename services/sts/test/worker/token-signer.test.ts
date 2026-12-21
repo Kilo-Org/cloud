@@ -281,7 +281,9 @@ describe('token signer', () => {
       return { jwks, loaded, minted };
     });
     expect(after.jwks.keys.map(key => key.kid)).toEqual([currentKid, retiredKid]);
-    expect(after.loaded?.map(key => [key.kid, key.pkcs8 === null])).toEqual([
+    expect(
+      after.loaded?.map(key => [key.kid, 'alg' in key ? key.priv === null : key.pkcs8 === null])
+    ).toEqual([
       [currentKid, false],
       [retiredKid, true],
     ]);

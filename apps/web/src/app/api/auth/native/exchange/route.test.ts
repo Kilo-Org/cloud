@@ -170,7 +170,7 @@ describe('POST /api/auth/native/exchange', () => {
   it('does not verify admission for a refused bearer credential', async () => {
     mockGetUserFromBearer.mockResolvedValue({
       user: null,
-      authFailedResponse: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+      authFailedResponse: NextResponse.json(failureResult('Unauthorized'), { status: 401 }),
     });
 
     const response = await POST(createRequest(bearerHeaders));
@@ -225,6 +225,7 @@ describe('POST /api/auth/native/exchange', () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'SSO_ERROR', ssoOrganizationId: 'org-1' });
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
   });
@@ -237,6 +238,7 @@ describe('POST /api/auth/native/exchange', () => {
 
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
   });
@@ -261,6 +263,17 @@ describe('POST /api/auth/native/exchange', () => {
       expiresIn: 3600,
     });
     expect(mockAddressRateLimited).toHaveBeenCalledTimes(1);
+    expect(mockEligibility).toHaveBeenCalledTimes(1);
+    expect(mockUserRateLimit).toHaveBeenCalledTimes(1);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(expect.anything(), {
+      budgetTier: 'authenticated',
+    });
+    expect(mockEligibility.mock.invocationCallOrder[0]).toBeLessThan(
+      mockVerifyAdmissionAsync.mock.invocationCallOrder[0]
+    );
+    expect(mockUserRateLimit.mock.invocationCallOrder[0]).toBeLessThan(
+      mockVerifyAdmissionAsync.mock.invocationCallOrder[0]
+    );
     expect(mockCreateDeviceSessionWithCredentials).toHaveBeenCalledWith({
       userId: fakeUser.id,
       userAgent: undefined,
@@ -300,6 +313,7 @@ describe('POST /api/auth/native/exchange', () => {
     const response = await POST(createRequest());
 
     expect(response.status).toBe(403);
+    expect(mockVerifyAdmissionAsync).not.toHaveBeenCalled();
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
   });

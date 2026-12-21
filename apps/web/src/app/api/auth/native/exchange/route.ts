@@ -148,7 +148,7 @@ async function exchangeForDeviceSession(
 
   // Identity, account eligibility, and the per-account budget are proven
   // before a Play Integrity decode (the identity-verified budget tier) is
-  // spent, so unauthenticated junk never charges the shared daily budget.
+  // spent, so unauthenticated requests never charge the shared daily budget.
   const admission = await verifyParsedNativeAdmissionOrRefuse(parsedAdmission.payload, {
     budgetTier: 'authenticated',
   });

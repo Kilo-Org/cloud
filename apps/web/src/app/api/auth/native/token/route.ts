@@ -578,10 +578,12 @@ type NativeTokenRequest = z.infer<typeof requestSchema>;
  *
  * Every request must prove the device is attested. The order is:
  *   1. Admission gate: a missing or malformed proof is refused with 403.
- *   2. Admission verification: the App Attest or Play Integrity proof is
- *      verified before any provider call, OTP reservation, ticket consumption,
- *      or user settlement, so a refusal precedes every side effect.
- *   3. Provider identity verification.
+ *   2. Provider identity verification. For iOS, the App Attest proof is
+ *      verified before this step so unknown-key recovery is answered without
+ *      touching credentials. For Android, the Play Integrity proof is verified
+ *      once the identity proof holds, before settlement or credential issuance,
+ *      so unauthenticated traffic cannot spend the shared decode budget.
+ *   3. Admission verification for the deferred Android proof.
  *   4. User settlement (createOrUpdateUser).
  *   5. Key persistence (after settlement, binds key to user id).
  *

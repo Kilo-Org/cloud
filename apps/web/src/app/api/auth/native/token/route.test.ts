@@ -1685,6 +1685,13 @@ describe('POST /api/auth/native/token', () => {
       expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
       expect(mockReserveSignInCode).toHaveBeenCalledTimes(1);
       expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(1);
+      expect(mockVerifyAdmissionAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ platform: 'android' }),
+        { budgetTier: 'authenticated' }
+      );
+      expect(mockReserveSignInCode.mock.invocationCallOrder[0]).toBeLessThan(
+        mockVerifyAdmissionAsync.mock.invocationCallOrder[0]
+      );
       expect(mockCommitSignInCode).not.toHaveBeenCalled();
       expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
     });
@@ -1750,7 +1757,13 @@ describe('POST /api/auth/native/token', () => {
         expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
         if (body.provider === 'google') {
           expect(mockVerifyNativeGoogleIdToken).toHaveBeenCalledTimes(1);
+          expect(mockVerifyNativeGoogleIdToken.mock.invocationCallOrder[0]).toBeLessThan(
+            mockVerifyAdmissionAsync.mock.invocationCallOrder[0]
+          );
         } else {
+          expect(mockReserveSignInCode.mock.invocationCallOrder[0]).toBeLessThan(
+            mockVerifyAdmissionAsync.mock.invocationCallOrder[0]
+          );
           expect(mockReleaseSignInCode).toHaveBeenCalledTimes(1);
         }
         expect(mockGenerateApiToken).not.toHaveBeenCalled();

@@ -942,14 +942,16 @@ async function reservePlayIntegrityDecode(): Promise<boolean> {
   return rows.length !== 0;
 }
 
+const PACIFIC_BUDGET_DAY_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 /** The current Pacific budget day in YYYY-MM-DD, the same day the Postgres budget uses. */
 function currentPacificBudgetDay(): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
+  const parts = PACIFIC_BUDGET_DAY_FORMATTER.formatToParts(new Date());
   const part = (type: 'year' | 'month' | 'day') =>
     parts.find(entry => entry.type === type)?.value ?? '';
   return `${part('year')}-${part('month')}-${part('day')}`;

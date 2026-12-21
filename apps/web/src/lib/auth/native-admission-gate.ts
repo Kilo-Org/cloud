@@ -43,8 +43,9 @@ export type NativeAdmissionGateOptions = {
 
 /**
  * The device-proof gate of every native route that mints or authorizes a
- * credential. It runs before any code, ticket, provider call, or grant is
- * touched, so a refused device leaves no side effect behind.
+ * credential. Callers may parse the shape early and run verification later,
+ * once the identity proof holds, so an unauthenticated caller cannot spend a
+ * verification budget; a refused device still leaves no side effect behind.
  *
  * A missing or malformed `admission` field and a refused proof are a 403; a
  * provider fault is a retryable 500, never reported as a refusal of the

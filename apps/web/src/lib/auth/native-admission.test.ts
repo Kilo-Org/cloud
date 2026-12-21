@@ -23,18 +23,11 @@ jest.mock('./native-admission-google', () => ({
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const redisClient = { incr: jest.fn(), expire: jest.fn() };
-  return { redisClient, getRedisClient: async () => redisClient };
+  const getRedisClient = jest.fn(async () => redisClient);
+  return { redisClient, getRedisClient };
 });
 
-import {
-  describe,
-  test,
-  expect,
-  beforeEach,
-  afterEach,
-  jest as jestGlobal,
-  type Mock,
-} from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest as jestGlobal } from '@jest/globals';
 import {
   requireAdmissionPayload,
   countAdmissionCondition,
@@ -47,6 +40,7 @@ import {
   persistAttestedKey,
   reportAttestedKeyCollision,
   PlayIntegrityDecodeBudgetExhaustedError,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
   PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP,
   DEV_SENTINEL_PAYLOAD,
   MAX_ADMISSION_PAYLOAD_CHARS,
@@ -121,13 +115,19 @@ const mockVerifyAppleAttestation = jest.mocked(verifyAppleAttestation);
 const mockVerifyAppleAssertion = jest.mocked(verifyAppleAssertion);
 const mockVerifyPlayIntegrity = jest.mocked(verifyPlayIntegrity);
 const mockWarnExceptInTest = jest.mocked(warnExceptInTest);
-const mockRedis = jest.requireMock<{
-  redisClient: { incr: Mock<Promise<number>, [string]>; expire: Mock };
-}>('@kilocode/web-shared/lib/redis').redisClient;
+const mockRedisModule = jest.requireMock<{
+  redisClient: {
+    incr: jest.Mock<Promise<number>, [string]>;
+    expire: jest.Mock<Promise<number>, [string, number]>;
+  };
+  getRedisClient: jest.Mock<Promise<unknown>, []>;
+}>('@kilocode/web-shared/lib/redis');
+const mockRedis = mockRedisModule.redisClient;
 
 beforeEach(() => {
   mockRedis.incr.mockResolvedValue(1);
   mockRedis.expire.mockResolvedValue(1);
+  mockRedisModule.getRedisClient.mockResolvedValue(mockRedis);
 });
 
 /** The aggregate telemetry line the module writes once per closed window. */
@@ -1631,6 +1631,8 @@ describe('verifyAdmissionAsync', () => {
         proofKind: 'attestation',
       },
     });
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalled();
   });
 });
 
@@ -1667,12 +1669,17 @@ describe('play integrity decode budget', () => {
     payload: ANDROID_JWE,
   };
 
+  test('the unauthenticated sub-budget is a bounded share of the daily decode budget', () => {
+    expect(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP).toBeGreaterThan(0);
+    expect(
+      PLAY_INTEGRITY_DECODE_BUDGET_CAP - PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP
+    ).toBeGreaterThanOrEqual(1800);
+  });
+
   test('unauthenticated decodes above the sub-budget cap are refused before Postgres or Google', async () => {
     mockChallengeConsumed();
     const values = mockBudgetInsert([{ decodes: 1 }]);
-    jest
-      .mocked(mockRedis.incr)
-      .mockResolvedValue(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP + 1);
+    mockRedis.incr.mockResolvedValue(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP + 1);
     jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
 
     await expect(verifyAdmissionAsync(androidAdmission)).rejects.toMatchObject({
@@ -1683,10 +1690,33 @@ describe('play integrity decode budget', () => {
     expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
   });
 
+  test('a spent unauthenticated sub-budget is counted once on the budget metric', async () => {
+    const clock = jestGlobal.spyOn(Date, 'now').mockReturnValue(7_000_000);
+    try {
+      mockChallengeConsumed();
+      mockBudgetInsert([{ decodes: 1 }]);
+      mockRedis.incr.mockResolvedValue(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP + 1);
+      jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
+
+      await expect(verifyAdmissionAsync(androidAdmission)).rejects.toBeInstanceOf(
+        PlayIntegrityDecodeBudgetExhaustedError
+      );
+
+      clock.mockReturnValue(7_061_000);
+      countAdmissionCondition('native_admission_missing');
+      const line = aggregateLines().find(
+        entry => entry.metric === 'play_integrity_decode_budget_spent'
+      );
+      expect(line).toMatchObject({ count: 1 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test('an unavailable unauthenticated sub-budget fails closed before Postgres or Google', async () => {
     mockChallengeConsumed();
     const values = mockBudgetInsert([{ decodes: 1 }]);
-    jest.mocked(mockRedis.incr).mockRejectedValue(new Error('redis down'));
+    mockRedis.incr.mockRejectedValue(new Error('redis down'));
     jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
 
     await expect(verifyAdmissionAsync(androidAdmission)).rejects.toBeInstanceOf(
@@ -1694,6 +1724,148 @@ describe('play integrity decode budget', () => {
     );
     expect(values).not.toHaveBeenCalled();
     expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('an unavailable unauthenticated sub-budget client fails closed before Postgres or Google', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockRedisModule.getRedisClient.mockRejectedValueOnce(new Error('redis unavailable'));
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
+
+    await expect(verifyAdmissionAsync(androidAdmission)).rejects.toMatchObject({
+      name: 'PlayIntegrityDecodeBudgetExhaustedError',
+      retryAfterSeconds: 900,
+    });
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('a non-numeric unauthenticated sub-budget answer is refused before Postgres or Google', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockRedis.incr.mockResolvedValueOnce(undefined as never);
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
+
+    await expect(verifyAdmissionAsync(androidAdmission)).rejects.toBeInstanceOf(
+      PlayIntegrityDecodeBudgetExhaustedError
+    );
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('the unauthenticated sub-budget admits a decode at the cap and refuses the next one', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    mockRedis.incr.mockResolvedValueOnce(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP);
+
+    await expect(verifyAdmissionAsync(androidAdmission)).resolves.toEqual({
+      ok: true,
+      platform: 'android',
+    });
+    expect(values).toHaveBeenCalledTimes(1);
+
+    mockChallengeConsumed();
+    mockRedis.incr.mockResolvedValueOnce(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP + 1);
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
+
+    await expect(verifyAdmissionAsync(androidAdmission)).rejects.toBeInstanceOf(
+      PlayIntegrityDecodeBudgetExhaustedError
+    );
+    expect(values).toHaveBeenCalledTimes(1);
+    expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
+  });
+
+  test('unauthenticated decodes use one expiring counter per Pacific budget day', async () => {
+    mockChallengeConsumed();
+    mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    mockRedis.incr.mockResolvedValueOnce(1).mockResolvedValueOnce(2);
+    jestGlobal.useFakeTimers({ now: new Date('2026-06-15T06:30:00Z') });
+    try {
+      await verifyAdmissionAsync(androidAdmission);
+      await verifyAdmissionAsync(androidAdmission);
+    } finally {
+      jestGlobal.useRealTimers();
+    }
+
+    const key = 'play-integrity:decode-budget:unauthenticated:v1:2026-06-14';
+    expect(mockRedis.incr).toHaveBeenNthCalledWith(1, key);
+    expect(mockRedis.incr).toHaveBeenNthCalledWith(2, key);
+    expect(mockRedis.expire).toHaveBeenCalledTimes(1);
+    expect(mockRedis.expire).toHaveBeenCalledWith(key, 2 * 24 * 60 * 60);
+  });
+
+  test('the Pacific budget day formatter is reused instead of built per decode', async () => {
+    mockChallengeConsumed();
+    mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    mockRedis.incr.mockResolvedValue(1);
+    const RealDateTimeFormat = Intl.DateTimeFormat;
+    const constructorSpy = jestGlobal.fn();
+    const spy = jestGlobal.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (
+      ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
+    ) {
+      constructorSpy();
+      return new RealDateTimeFormat(...args);
+    } as unknown as typeof Intl.DateTimeFormat);
+    try {
+      await verifyAdmissionAsync(androidAdmission);
+      await verifyAdmissionAsync(androidAdmission);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(constructorSpy).not.toHaveBeenCalled();
+  });
+
+  test('an expire failure does not fail an admitted unauthenticated decode', async () => {
+    mockChallengeConsumed();
+    mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+    mockRedis.incr.mockResolvedValueOnce(1);
+    mockRedis.expire.mockRejectedValueOnce(new Error('expire failed'));
+
+    await expect(verifyAdmissionAsync(androidAdmission)).resolves.toEqual({
+      ok: true,
+      platform: 'android',
+    });
+  });
+
+  test('the gate charges an unauthenticated Android proof to the sub-budget by default', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockRedis.incr.mockResolvedValue(PLAY_INTEGRITY_UNAUTHENTICATED_DECODE_BUDGET_CAP + 1);
+    jest.mocked(db.execute).mockResolvedValue({ rows: [{ seconds: 900 }] } as any);
+
+    const outcome = await verifyNativeAdmissionOrRefuse({ admission: androidAdmission });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('expected a refusal');
+    expect(outcome.response.status).toBe(503);
+    expect(await outcome.response.json()).toEqual({
+      error: 'PLAY_INTEGRITY_DECODE_BUDGET_SPENT',
+      retryable: true,
+    });
+    expect(values).not.toHaveBeenCalled();
+    expect(mockVerifyPlayIntegrity).not.toHaveBeenCalled();
+  });
+
+  test('the gate lets an authenticated Android proof skip the unauthenticated sub-budget', async () => {
+    mockChallengeConsumed();
+    const values = mockBudgetInsert([{ decodes: 1 }]);
+    mockVerifyPlayIntegrity.mockResolvedValue({ ok: true, packageName: 'com.kilocode.app' });
+
+    const outcome = await verifyNativeAdmissionOrRefuse(
+      { admission: androidAdmission },
+      { budgetTier: 'authenticated' }
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      verification: { ok: true, platform: 'android' },
+    });
+    expect(mockRedis.incr).not.toHaveBeenCalled();
+    expect(values).toHaveBeenCalledTimes(1);
   });
 
   test('authenticated decodes skip the unauthenticated sub-budget and charge Postgres directly', async () => {

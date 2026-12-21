@@ -481,7 +481,7 @@ export const environmentHandlers = {
               if (entry === undefined) throw invalid('invalid_repository', 'Provide a repository');
               return v1Identity(base, entry);
             })();
-      const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner));
+      const writes = networkSecretWrites(awsNetworkSecretStore(c.env, owner), owner);
       const encryption = await agentSecretEncryptionForWrite(
         c.env,
         Object.keys(body.secrets ?? {}).length > 0 || (body.networkSecrets ?? []).length > 0
@@ -591,6 +591,7 @@ export const environmentHandlers = {
     };
     const writes = networkSecretWrites(
       awsNetworkSecretStore(c.env, owner),
+      owner,
       environmentSecretPins(c.env, database, owner, id)
     );
     const encryption = await agentSecretEncryptionForWrite(
@@ -621,6 +622,7 @@ export const environmentHandlers = {
     const database = getPgDb(c.env);
     const writes = networkSecretWrites(
       awsNetworkSecretStore(c.env, owner),
+      owner,
       environmentSecretPins(c.env, database, owner, environmentId)
     );
     await writes

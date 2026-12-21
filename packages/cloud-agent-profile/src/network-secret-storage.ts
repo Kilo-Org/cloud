@@ -3,6 +3,7 @@ import type { WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
+  cloud_agent_environments,
 } from '@kilocode/db/schema';
 import { bindEnvelopeAad } from '@kilocode/encryption';
 import { and, eq, or, sql, type SQL } from 'drizzle-orm';
@@ -27,7 +28,15 @@ import {
   type NetworkSecrets,
   type NetworkSecretStore,
 } from '@kilocode/worker-utils/network-secrets';
-import { assertValidEnvironmentKey, validateEnvironmentSecretValue } from './environment-contracts';
+import {
+  assertValidEnvironmentKey,
+  validateEnvironmentSecretValue,
+  type EnvironmentOwner,
+} from './environment-contracts';
+import {
+  buildEnvironmentOwnershipCondition,
+  setupRunOwnershipCondition,
+} from './environment-lookup';
 import { sealSecret, type SecretEncryption } from './secret-sealing';
 
 /**
@@ -99,6 +108,7 @@ export type AwsNetworkSecretStore = {
  */
 export function networkSecretWrites(
   aws: AwsNetworkSecretStore,
+  owner: EnvironmentOwner,
   /**
    * The parameters a live workspace still pins. A workspace can outlive the row that saved its
    * secret, so a candidate is deleted only when this lookup confirms no live workspace names it.
@@ -129,7 +139,7 @@ export function networkSecretWrites(
         if (created.size > 0) await aws.remove([...created]).catch(() => undefined);
         throw error;
       }
-      const unreferenced = await unreferencedParameters(db, [...retired]);
+      const unreferenced = await unreferencedParameters(db, owner, [...retired]);
       const pinned =
         unreferenced.length === 0 || pinnedParameters === undefined
           ? []
@@ -148,20 +158,34 @@ export type NetworkSecretWrites = ReturnType<typeof networkSecretWrites>;
  */
 async function unreferencedParameters(
   db: Pick<WorkerDb, 'select'>,
+  owner: EnvironmentOwner,
   parameters: readonly string[]
 ): Promise<string[]> {
   if (parameters.length === 0) return [];
   const vars = cloud_agent_environment_vars;
   const runs = cloud_agent_environment_setup_runs;
-  const runText = sql<string>`${runs.data}::text`;
+  const environments = cloud_agent_environments;
+  const runText = sql<string>`(${runs.data}->'previous_configuration'->'vars')::text`;
   const naming = (text: SQL | typeof vars.value) =>
     or(...parameters.map(parameter => sql`strpos(${text}, ${parameter}) > 0`));
   const [values, data] = await Promise.all([
     db
       .select({ text: vars.value })
       .from(vars)
-      .where(and(eq(vars.is_secret, true), naming(vars.value))),
-    db.select({ text: runText }).from(runs).where(naming(runText)),
+      .innerJoin(environments, eq(vars.environment_id, environments.id))
+      .where(
+        and(buildEnvironmentOwnershipCondition(owner), eq(vars.is_secret, true), naming(vars.value))
+      ),
+    db
+      .select({ text: runText })
+      .from(runs)
+      .where(
+        and(
+          setupRunOwnershipCondition(owner),
+          sql`${runs.data}->>'previous_configuration' is not null`,
+          naming(runText)
+        )
+      ),
   ]);
   const referenced = [...values, ...data].map(row => row.text);
   return parameters.filter(parameter => !referenced.some(text => text.includes(parameter)));

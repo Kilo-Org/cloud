@@ -1,10 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  cloud_agent_environment_setup_runs,
+  cloud_agent_environment_vars,
+  cloud_agent_environments,
+} from '@kilocode/db/schema';
 import {
   networkSecretAllocationStore,
   networkSecretWrites,
   parseStoredNetworkValue,
   storedNetworkSecret,
 } from './network-secret-storage';
+import type { EnvironmentOwner } from './environment-contracts';
 
 const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
 const ref = (suffix: string, version = 1) => ({
@@ -103,11 +111,16 @@ describe('networkSecretAllocationStore', () => {
 });
 
 describe('networkSecretWrites', () => {
+  const userOwner: EnvironmentOwner = { type: 'user', id: 'user-1' };
+  type CapturedQuery = { table: unknown; joins: { table: unknown; on: SQL }[]; where?: SQL };
+
   function fixture(
     referenced: string[] = [],
-    pinned?: (parameters: readonly string[]) => Promise<readonly string[]>
+    pinned?: (parameters: readonly string[]) => Promise<readonly string[]>,
+    owner: EnvironmentOwner = userOwner
   ) {
     const removed: string[][] = [];
+    const queries: CapturedQuery[] = [];
     let next = 0;
     const writes = networkSecretWrites(
       {
@@ -119,14 +132,29 @@ describe('networkSecretWrites', () => {
           removed.push([...parameters]);
         },
       },
+      owner,
       pinned
     );
     const db = {
       select: () => ({
-        from: () => ({ where: async () => referenced.map(text => ({ text })) }),
+        from: (table: unknown) => {
+          const query: CapturedQuery = { table, joins: [] };
+          queries.push(query);
+          const builder = {
+            innerJoin: (joinTable: unknown, on: SQL) => {
+              query.joins.push({ table: joinTable, on });
+              return builder;
+            },
+            where: async (condition: SQL) => {
+              query.where = condition;
+              return referenced.map(text => ({ text }));
+            },
+          };
+          return builder;
+        },
       }),
     } as never;
-    return { writes, removed, db };
+    return { writes, removed, db, queries };
   }
 
   it('removes only the parameters it created when the transaction fails', async () => {
@@ -170,5 +198,41 @@ describe('networkSecretWrites', () => {
     writes.retire(ref('e1a'));
     await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
     expect(removed).toEqual([]);
+  });
+
+  it.each([
+    [{ type: 'user', id: 'owner-user-id' }, 'owned_by_user_id'],
+    [{ type: 'organization', id: 'owner-org-id' }, 'owned_by_organization_id'],
+  ] as const)('scopes %o reference checks to the owner', async (owner, column) => {
+    const { writes, db, queries } = fixture([], undefined, owner);
+    writes.retire(ref('e1a'));
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+
+    const dialect = new PgDialect();
+    const varsQuery = queries.find(query => query.table === cloud_agent_environment_vars);
+    const runsQuery = queries.find(query => query.table === cloud_agent_environment_setup_runs);
+    expect(varsQuery).toBeDefined();
+    expect(runsQuery).toBeDefined();
+
+    expect(varsQuery!.joins).toHaveLength(1);
+    expect(varsQuery!.joins[0]!.table).toBe(cloud_agent_environments);
+    const joinSql = dialect.sqlToQuery(varsQuery!.joins[0]!.on).sql.toLowerCase();
+    expect(joinSql).toContain('"cloud_agent_environment_vars"."environment_id"');
+    expect(joinSql).toContain('"cloud_agent_environments"."id"');
+
+    const varsWhere = dialect.sqlToQuery(varsQuery!.where as SQL);
+    const varsSql = varsWhere.sql.toLowerCase();
+    expect(varsSql).toContain(`"cloud_agent_environments"."${column}"`);
+    expect(varsSql).toContain('"is_secret"');
+    expect(varsSql).toContain('strpos');
+    expect(varsWhere.params).toContain(owner.id);
+
+    const runsWhere = dialect.sqlToQuery(runsQuery!.where as SQL);
+    const runsSql = runsWhere.sql.toLowerCase();
+    expect(runsSql).toContain(`"cloud_agent_environment_setup_runs"."${column}"`);
+    expect(runsSql).toMatch(/"data"\s*->\s*'previous_configuration'\s*->\s*'vars'/);
+    expect(runsSql).toMatch(/->>\s*'previous_configuration'/);
+    expect(runsSql).not.toContain('"data"::text');
+    expect(runsWhere.params).toContain(owner.id);
   });
 });

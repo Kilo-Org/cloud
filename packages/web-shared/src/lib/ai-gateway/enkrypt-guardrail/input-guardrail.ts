@@ -20,7 +20,6 @@ import {
   rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
-  type EnkryptCreditReservation,
   type EnkryptGuardrailRequest,
   type EnkryptVerdictCacheEntry,
   type EnkryptVerdictCacheStore,
@@ -31,7 +30,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { releaseEnkryptCredits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
+import {
+  releaseEnkryptCredits,
+  type EnkryptCreditReservation,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 import {
   getDeferredRedisClient,
   getRedisClient,

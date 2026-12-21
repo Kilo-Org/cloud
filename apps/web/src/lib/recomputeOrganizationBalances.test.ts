@@ -21,6 +21,7 @@ import {
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
   recordEnkryptUsageLocally,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
+import { reconcileEnkryptCreditsDebit } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 import type { EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { recordExaUsage } from './exa-usage';
 import { activatePaidAgreement, createPendingAgreement } from './kilo-pass-org/service';
@@ -31,6 +32,11 @@ jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   after: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: jest.fn(async () => undefined),
+}));
+
+const mockedReconcileCreditsDebit = jest.mocked(reconcileEnkryptCreditsDebit);
 
 async function createTestOrg(
   ownerId: string,
@@ -530,6 +536,7 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
     await expect(
       recordEnkryptUsageLocally(enkryptWrite(organizationId, kiloUserId, enkryptCredits))
     ).resolves.toBe('recorded');
+    expect(mockedReconcileCreditsDebit).toHaveBeenCalledWith(organizationId, enkryptCharge);
   }
 
   async function balanceColumns(organizationId: string) {
@@ -634,11 +641,13 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
 
   it('leaves an organization with only zero-charge Enkrypt usage unchanged', async () => {
     const { owner, organization } = await ordinaryOrganization();
+    mockedReconcileCreditsDebit.mockClear();
     for (const creditsCost of [null, 0]) {
       await expect(
         recordEnkryptUsageLocally(enkryptWrite(organization.id, owner.id, creditsCost))
       ).resolves.toBe('recorded');
     }
+    expect(mockedReconcileCreditsDebit).not.toHaveBeenCalled();
     const live = await balanceColumns(organization.id);
     expect(live).toEqual({
       microdollars_used: 0,

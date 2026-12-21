@@ -28,16 +28,16 @@ import {
 } from '@kilocode/web-shared/lib/redis';
 import { enkryptReservedCreditsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import type {
-  EnkryptCreditReservation,
-  EnkryptGuardrailRequest,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
+import type { EnkryptGuardrailRequest } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import {
   ENKRYPT_MAX_CALLS_PER_REQUEST,
   ENKRYPT_MIN_CALL_COST_MICRODOLLARS,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import { ENKRYPT_LIMIT_BOUNDS } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { releaseEnkryptCredits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
+import {
+  releaseEnkryptCredits,
+  type EnkryptCreditReservation,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 
 type EnkryptInputGuardrailScope = Pick<
   EnkryptGuardrailRequest,

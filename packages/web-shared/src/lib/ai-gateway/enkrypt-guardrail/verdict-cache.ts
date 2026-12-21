@@ -39,6 +39,7 @@ import {
   type EnkryptToolScanReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import type { EnkryptCreditReservation } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation';
 
 /**
  * Bump when key derivation or the meaning of a cached verdict changes, for example how detector
@@ -97,14 +98,7 @@ export type EnkryptVerdictCacheStore = {
   refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
 
-export type EnkryptCreditReservation = {
-  /** This request's unique, independently expiring reservation entry in Redis. */
-  reservationId: string;
-  /** Microdollars reserved in Redis for this request's scans; 0 when Redis was unavailable. */
-  reservedMicrodollars: number;
-  /** Most Enkrypt calls this request may make across its blocking and log-only scans. */
-  maxCalls: number;
-};
+export type { EnkryptCreditReservation };
 
 export type EnkryptGuardrailRequest = EnkryptScanContext & {
   parts: RequestScanParts;

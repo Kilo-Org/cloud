@@ -8,6 +8,13 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { recordEnkryptUsageLocally as RecordEnkryptUsage } from './usage';
 
+const reconciledDebits: Array<{ organizationId: string; debitedMicrodollars: number }> = [];
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/credit-reservation', () => ({
+  reconcileEnkryptCreditsDebit: async (organizationId: string, debitedMicrodollars: number) => {
+    reconciledDebits.push({ organizationId, debitedMicrodollars });
+  },
+}));
+
 const scheduledTopUps: unknown[] = [];
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -19,11 +26,13 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
 }));
 
 let recordEnkryptUsageLocally: typeof RecordEnkryptUsage;
+let MICRODOLLARS_PER_ENKRYPT_CREDIT: number;
 
 beforeEach(async () => {
   scheduledTopUps.length = 0;
+  reconciledDebits.length = 0;
   jest.resetModules();
-  ({ recordEnkryptUsageLocally } = await import('./usage'));
+  ({ recordEnkryptUsageLocally, MICRODOLLARS_PER_ENKRYPT_CREDIT } = await import('./usage'));
 });
 
 function write(input: {
@@ -112,6 +121,7 @@ describe('enkrypt guardrail write for a benchmark case', () => {
     expect(rows[0].charged_microdollars).toBe(0);
     expect(await organizationSpend(organization.id)).toBe(spendBefore);
     expect(scheduledTopUps).toEqual([]);
+    expect(reconciledDebits).toEqual([]);
   });
 
   it('keeps charging ordinary organization calls exactly as before', async () => {
@@ -126,6 +136,9 @@ describe('enkrypt guardrail write for a benchmark case', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].charged_microdollars).toBeGreaterThan(0);
     expect(await organizationSpend(organization.id)).toBeGreaterThan(spendBefore);
+    expect(reconciledDebits).toEqual([
+      { organizationId: organization.id, debitedMicrodollars: 5 * MICRODOLLARS_PER_ENKRYPT_CREDIT },
+    ]);
   });
 
   it('stays non-billable when the benchmark call is later refused or aborted', async () => {
@@ -145,5 +158,6 @@ describe('enkrypt guardrail write for a benchmark case', () => {
 
     expect(await organizationSpend(organization.id)).toBe(spendBefore);
     expect(scheduledTopUps).toEqual([]);
+    expect(reconciledDebits).toEqual([]);
   });
 });

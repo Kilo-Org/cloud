@@ -3,7 +3,16 @@ import 'server-only';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { enkryptReservedCreditsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import type { EnkryptCreditReservation } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
+
+/** A request's Enkrypt credit hold, settled to the actual debit once its scans finish. */
+export type EnkryptCreditReservation = {
+  /** This request's unique, independently expiring reservation entry in Redis. */
+  reservationId: string;
+  /** Microdollars reserved in Redis for this request's scans; 0 when Redis was unavailable. */
+  reservedMicrodollars: number;
+  /** Most Enkrypt calls this request may make across its blocking and log-only scans. */
+  maxCalls: number;
+};
 
 /**
  * Settles one request's reservation entry to its actual spend, preserving the entry's original

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  boundEvidence,
   boundedRefusalSlug,
   detectNewRefusalReason,
   detectRepetitionLoop,
@@ -60,13 +61,35 @@ describe('route normalization', () => {
     );
     expect(normalizeRoute('/api/orgs/12345/members')).toBe('/api/orgs/[id]/members');
     expect(normalizeRoute('/api/chat/tok_9f8e7d6c5b4a3210fedcba98/messages')).toBe(
-      '/api/chat/[token]/messages'
+      '/api/chat/[param]/messages'
     );
     expect(normalizeRoute('/invite/jane.doe@example.com/accept')).toBe('/invite/[email]/accept');
     expect(normalizeRoute('/invite/jane.doe%40example.com/accept')).toBe('/invite/[email]/accept');
     // Static and version segments pass through unchanged.
     expect(normalizeRoute('/v1/chat/completions')).toBe('/v1/chat/completions');
     expect(normalizeRoute('/api/trpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
+  });
+
+  it('replaces every non-allowlisted segment with [param]', () => {
+    // Base64 carrying `+`, `/`, and `=` (percent-encoded and raw forms).
+    expect(normalizeRoute('/cb/aGVsbG8rd29ybGQvZXF1YWxzPQ%3D%3D/done')).toBe('/cb/[param]/done');
+    expect(normalizeRoute('/cb/abc+def/ghi=/done')).toBe('/cb/[param]/[param]/done');
+    // A dotted JWT is one segment that is not word-like.
+    const jwt =
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c';
+    expect(normalizeRoute(`/auth/${jwt}/callback`)).toBe('/auth/[param]/callback');
+    // Short mixed token and digit-free mixed-case token.
+    expect(normalizeRoute('/s/Ab3dE9xQ/view')).toBe('/s/[param]/view');
+    expect(normalizeRoute('/s/aBcDeFgHiJkLmNoPqRsT/view')).toBe('/s/[param]/view');
+    // A dated model id carries an 8-digit date run.
+    expect(normalizeRoute('/models/claude-sonnet-4-20250514/chat')).toBe('/models/[param]/chat');
+    // Static product routes and tRPC procedures stay byte-identical.
+    expect(normalizeRoute('/api/openrouter/chat/completions')).toBe(
+      '/api/openrouter/chat/completions'
+    );
+    expect(normalizeRoute('/api/trpc/user.get')).toBe('/api/trpc/user.get');
+    expect(normalizeRoute('/users/accept-invite')).toBe('/users/accept-invite');
+    expect(normalizeRoute('/.well-known/vercel/flags')).toBe('/.well-known/vercel/flags');
   });
 
   it('splits tRPC batch paths into one route per procedure', () => {
@@ -355,8 +378,11 @@ describe('DETECTOR_APL_TEMPLATES', () => {
   it('projects the noise-filter columns in every template', () => {
     for (const [detectorId, template] of Object.entries(DETECTOR_APL_TEMPLATES)) {
       expect(template.apl, detectorId).toContain('wafAction=wafAction');
-      expect(template.apl, detectorId).toContain('userAgent=userAgent');
+      expect(template.apl, detectorId).toContain('botFlagged=false');
+      expect(template.apl, detectorId).toContain('bouncerFlagged=false');
       expect(template.apl, detectorId).toContain('synthetic=synthetic');
+      expect(template.apl, detectorId).toContain('surface=surface');
+      expect(template.apl, detectorId).not.toContain('userAgent');
     }
   });
 });
@@ -441,7 +467,7 @@ describe('mechanism bound', () => {
     const route = `/${'a'.repeat(600)}`;
     const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
     const findings = detectZeroSuccess(rows, {
-      workedPrior7d: new Set([servedKey('POST', route)]),
+      workedPrior7d: new Set([servedKey('POST', normalizeRoute(route))]),
       windowMinutes: 15,
       surface: 'api',
     });
@@ -480,12 +506,35 @@ describe('mechanism bound', () => {
   });
 });
 
+describe('boundEvidence', () => {
+  it('slices deploymentId to 128 chars and sampleRoutes to 5 entries', () => {
+    const bounded = boundEvidence({
+      distinctActors: 3,
+      okCount: 0,
+      failCount: 5,
+      windowMinutes: 15,
+      route: `/${'r'.repeat(600)}`,
+      deploymentId: 'd'.repeat(300),
+      sampleRoutes: Array.from({ length: 7 }, (_, i) => `/s${i}/${'x'.repeat(600)}`),
+    });
+    expect(bounded.deploymentId).toHaveLength(128);
+    expect(bounded.sampleRoutes).toHaveLength(5);
+    expect(bounded.sampleRoutes?.every(route => route.length <= 512)).toBe(true);
+    expect(bounded.route).toHaveLength(512);
+  });
+});
+
 describe('boundedRefusalSlug', () => {
   it('lowercases safe values and collapses identifiers to other', () => {
     expect(boundedRefusalSlug('SSO_Domain_Mismatch')).toBe('sso_domain_mismatch');
     expect(boundedRefusalSlug('jane.doe@example.com')).toBe('other');
     expect(boundedRefusalSlug('550e8400-e29b-41d4-a716-446655440000')).toBe('other');
     expect(boundedRefusalSlug('tok_9f8e7d6c5b4a3210fedcba98')).toBe('other');
+    expect(boundedRefusalSlug('acct_123456789012345')).toBe('other');
+    expect(boundedRefusalSlug('user:381641234567')).toBe('other');
+    expect(boundedRefusalSlug('tok_ab12cd34ef')).toBe('other');
+    expect(boundedRefusalSlug('token_revoked_v3')).toBe('token_revoked_v3');
+    expect(boundedRefusalSlug('insufficient_funds')).toBe('insufficient_funds');
     expect(boundedRefusalSlug('x'.repeat(65))).toBe('other');
     expect(boundedRefusalSlug('has spaces')).toBe('other');
     expect(boundedRefusalSlug(undefined)).toBe('');
@@ -572,7 +621,7 @@ describe('wire redaction contract', () => {
       }
     }
     expect(zero[0]?.evidence.route).toBe('/api/users/[id]/sessions');
-    expect(loop[0]?.evidence.route).toBe('/api/chat/[token]/messages');
+    expect(loop[0]?.evidence.route).toBe('/api/chat/[param]/messages');
     expect(refusalByEvent[0]?.mechanism).toContain('other');
   });
 });

@@ -363,6 +363,14 @@ describe('invariants', () => {
       }
       expect(/(INSERT|UPDATE|DELETE|DROP)\s/i.test(definition.query)).toBe(false);
     }
+    // Usage-table specs that order by created_at carry a bounded lookback so
+    // the replica scan stays on the recent created_at index range.
+    expect(INVARIANTS.byok_errored_billed_managed.query).toContain(
+      "u.created_at >= now() - interval '1 day'"
+    );
+    expect(INVARIANTS.midstream_disconnect_cancelled_null.query).toContain(
+      "m.created_at >= now() - interval '1 day'"
+    );
   });
 
   it('names only real packages/db tables and aliases every row field 1-for-1', () => {
@@ -492,6 +500,14 @@ describe('shadow runner', () => {
     const disabled = parseSignalConfig({ SIGNALS_WEBHOOK_URL: '::::' });
     expect(disabled).toMatchObject({ enabled: false, dispatchMode: 'shadow' });
     expect(disabled.webhookUrl).toBeUndefined();
+    // Disabled + webhook mode still never validates the URL.
+    const disabledWebhook = parseSignalConfig({
+      O11Y_SIGNALS_ENABLED: 'false',
+      SIGNALS_DISPATCH_MODE: 'webhook',
+      SIGNALS_WEBHOOK_URL: 'not a url',
+    });
+    expect(disabledWebhook).toMatchObject({ enabled: false, dispatchMode: 'webhook' });
+    expect(disabledWebhook.webhookUrl).toBeUndefined();
   });
 
   it('emits structured shadow logs and never calls fetch in shadow mode', async () => {

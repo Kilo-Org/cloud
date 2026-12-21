@@ -21,6 +21,7 @@ const nullishBoolean = z
   .boolean()
   .nullish()
   .transform(value => value ?? undefined);
+const nullishSurface = SurfaceSchema.nullish().transform(value => value ?? undefined);
 
 export const SignalEventRowSchema = z
   .object({
@@ -29,16 +30,15 @@ export const SignalEventRowSchema = z
     status: z.number().int().min(100).max(599),
     actorId: z.string().nullable().optional(),
     timestampMs: z.number().int().nonnegative(),
-    surface: SurfaceSchema.optional(),
+    surface: nullishSurface.optional(),
     event: nullishString.optional(),
     reason: nullishString.optional(),
     code: nullishString.optional(),
     deploymentId: nullishString.optional(),
     wafAction: nullishString.optional(),
-    userAgent: nullishString.optional(),
     synthetic: nullishBoolean.optional(),
-    botFlagged: z.boolean().optional(),
-    bouncerFlagged: z.boolean().optional(),
+    botFlagged: nullishBoolean.optional(),
+    bouncerFlagged: nullishBoolean.optional(),
     headers: z.record(z.string(), z.string()).optional(),
   })
   .strict();
@@ -73,8 +73,10 @@ export function servedKey(method: string, normalizedRoute: string): string {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NUMERIC_ID_PATTERN = /^\d+$/;
-const OPAQUE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const WORD_SEGMENT_PATTERN = /^[a-z][a-z0-9_.-]{0,31}$/;
+const TRPC_PROCEDURE_SEGMENT_PATTERN = /^[a-z][a-zA-Z0-9_.-]{0,47}$/;
+const VERSION_SEGMENT_PATTERN = /^v\d{1,3}$/;
 
 function decodeSegment(segment: string): string {
   try {
@@ -92,24 +94,47 @@ export function isEmailLike(value: string): boolean {
   return EMAIL_PATTERN.test(decodeSegment(value));
 }
 
-export function isOpaqueTokenLike(value: string): boolean {
-  const decoded = decodeSegment(value);
-  return OPAQUE_TOKEN_PATTERN.test(decoded) && /\d/.test(decoded);
+/**
+ * A segment survives only on an allowlist: a lowercase word-like segment (or,
+ * directly after a `trpc` segment, a camelCase procedure name) with no
+ * alphanumeric run of 8+ chars mixing letters and digits and no run of 6+
+ * digits (dates and numeric identifiers). Version segments (`v1`, `v2`) and
+ * `.well-known` always survive.
+ */
+function isAllowedRouteSegment(segment: string, isTrpcProcedure: boolean): boolean {
+  const decoded = decodeSegment(segment);
+  if (decoded === '.well-known') return true;
+  if (VERSION_SEGMENT_PATTERN.test(decoded)) return true;
+  if (/\d{6,}/.test(decoded)) return false;
+  const hasMixedRun = decoded
+    .split(/[^A-Za-z0-9]+/)
+    .some(part => part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
+  if (hasMixedRun) return false;
+  return isTrpcProcedure
+    ? TRPC_PROCEDURE_SEGMENT_PATTERN.test(decoded)
+    : WORD_SEGMENT_PATTERN.test(decoded);
 }
 
 /**
  * Replace a dynamic path segment with a placeholder so raw identifiers never
  * reach a wire payload (`mechanism`, `evidence.route`) or a grouping key:
- * UUIDs and numeric IDs become `[id]`, long opaque tokens `[token]`, and
- * email-like segments `[email]`. Static segments pass through unchanged.
+ * UUIDs and numeric IDs become `[id]`, email-like segments `[email]`, and
+ * every other segment that is not on the allowlist above (base64 with
+ * `+`/`/`/`=`, dotted JWTs, short or digit-free tokens) becomes `[param]`.
  */
-function redactRouteSegment(segment: string): string {
+function redactRouteSegment(segment: string, isTrpcProcedure: boolean): string {
   if (segment === '') return segment;
+  if (segment === '[id]' || segment === '[email]' || segment === '[param]') return segment;
+  if (isTrpcProcedure && segment.includes(',')) {
+    return segment
+      .split(',')
+      .map(part => redactRouteSegment(part, true))
+      .join(',');
+  }
   if (isEmailLike(segment)) return '[email]';
   if (isUuidLike(segment)) return '[id]';
   if (NUMERIC_ID_PATTERN.test(decodeSegment(segment))) return '[id]';
-  if (isOpaqueTokenLike(segment)) return '[token]';
-  return segment;
+  return isAllowedRouteSegment(segment, isTrpcProcedure) ? segment : '[param]';
 }
 
 /**
@@ -123,7 +148,10 @@ export function normalizeRoute(rawRoute: string): string {
   const withSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
   const trimmed =
     withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash;
-  return trimmed.split('/').map(redactRouteSegment).join('/');
+  const segments = trimmed.split('/');
+  return segments
+    .map((segment, index) => redactRouteSegment(segment, segments[index - 1] === 'trpc'))
+    .join('/');
 }
 
 /**

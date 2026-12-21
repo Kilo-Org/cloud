@@ -43,15 +43,16 @@ export type SignalRunnerConfig = z.infer<typeof SignalRunnerConfigSchema>;
  * closed: disabled unless exactly `true`, shadow unless exactly `webhook`.
  */
 export function parseSignalConfig(env: Record<string, string | undefined>): SignalRunnerConfig {
+  const enabled = env[SIGNALS_ENV.enabled] === 'true';
   const dispatchMode = env[SIGNALS_ENV.dispatchMode] === 'webhook' ? 'webhook' : 'shadow';
   const webhookUrl = env[SIGNALS_ENV.webhookUrl];
   return SignalRunnerConfigSchema.parse({
-    enabled: env[SIGNALS_ENV.enabled] === 'true',
+    enabled,
     dispatchMode,
-    // The webhook URL is parsed (and must be a valid URL) only in webhook
-    // mode, so a blank or malformed value can never break shadow/disabled
-    // config parsing.
-    ...(dispatchMode !== 'webhook' || webhookUrl === undefined || webhookUrl === ''
+    // The webhook URL is parsed (and must be a valid URL) only when signals
+    // are enabled in webhook mode, so a blank or malformed value can never
+    // break shadow or disabled config parsing.
+    ...(!enabled || dispatchMode !== 'webhook' || webhookUrl === undefined || webhookUrl === ''
       ? {}
       : { webhookUrl }),
     maxFindingsPerRun: MAX_FINDINGS_PER_RUN,

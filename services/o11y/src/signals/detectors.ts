@@ -46,6 +46,9 @@ export const RELEASE_DELTA_MIN_PERCENTAGE_POINTS = 0.05;
 export const MAX_MECHANISM_CHARS = 200;
 /** Wire cap from `SignalEvidenceSchema` (`route` / `sampleRoutes` max 512). */
 export const MAX_EVIDENCE_ROUTE_CHARS = 512;
+/** Wire caps from `SignalEvidenceSchema` (`deploymentId` max 128, `sampleRoutes` max 5). */
+export const MAX_DEPLOYMENT_ID_CHARS = 128;
+export const MAX_SAMPLE_ROUTES = 5;
 
 export type SignalFinding = {
   detectorId: DetectorId;
@@ -106,18 +109,21 @@ export function boundMechanism(surface: Surface, mechanism: string, failure: str
   return `${mechanism.slice(0, MAX_MECHANISM_CHARS - suffix.length - 1)}:${suffix}`;
 }
 
-function boundEvidence(evidence: SignalEvidence): SignalEvidence {
+export function boundEvidence(evidence: SignalEvidence): SignalEvidence {
   return {
     ...evidence,
     ...(evidence.route === undefined
       ? {}
       : { route: evidence.route.slice(0, MAX_EVIDENCE_ROUTE_CHARS) }),
+    ...(evidence.deploymentId === undefined
+      ? {}
+      : { deploymentId: evidence.deploymentId.slice(0, MAX_DEPLOYMENT_ID_CHARS) }),
     ...(evidence.sampleRoutes === undefined
       ? {}
       : {
-          sampleRoutes: evidence.sampleRoutes.map(route =>
-            route.slice(0, MAX_EVIDENCE_ROUTE_CHARS)
-          ),
+          sampleRoutes: evidence.sampleRoutes
+            .slice(0, MAX_SAMPLE_ROUTES)
+            .map(route => route.slice(0, MAX_EVIDENCE_ROUTE_CHARS)),
         }),
   };
 }
@@ -286,13 +292,16 @@ export function boundedRefusalSlug(value: string | undefined): string {
   if (slug === '') return '';
   if (slug.length > MAX_REFUSAL_SLUG_CHARS) return 'other';
   if (isEmailLike(slug) || isUuidLike(slug)) return 'other';
-  // An opaque token hides inside one long mixed alphanumeric run between
-  // separators (`tok_9f8e7d6c...`); word-like codes (`token_revoked_v3`)
-  // split into short runs and stay readable slugs.
-  const hasOpaqueRun = slug
-    .split(/[_.:-]+/)
-    .some(part => part.length >= 12 && /\d/.test(part) && /[a-z]/.test(part));
-  if (hasOpaqueRun) return 'other';
+  // An identifier hides inside one run between separators: a run carrying
+  // 6+ digits (`acct_123456789012345`, `user:381641234567`) or a mixed
+  // alphanumeric run of 8+ chars (`tok_ab12cd34ef`) collapses the slug.
+  // Word-like codes (`token_revoked_v3`) split into short, digit-poor runs
+  // and stay readable slugs.
+  const hasIdentifierRun = slug.split(/[_.:-]+/).some(part => {
+    const digitCount = part.replace(/[^0-9]/g, '').length;
+    return digitCount >= 6 || (part.length >= 8 && digitCount > 0 && /[a-z]/.test(part));
+  });
+  if (hasIdentifierRun) return 'other';
   return REFUSAL_SLUG_PATTERN.test(slug) ? slug : 'other';
 }
 
@@ -530,6 +539,10 @@ export function detectReleaseDelta(
  * and `{start}`/`{end}` are substituted by the (future) polling adapter;
  * the templates are the replay contract, so a backtest replays exactly the
  * query the live tick ran. No environment-specific dataset name is baked in.
+ * Checked against the `vercel` Axiom dataset fields: no bot/bouncer-flag
+ * source field exists there, so both project literal `false` until one does;
+ * `synthetic`/`surface` project their source fields and arrive `null`
+ * (normalized to `undefined` by the row schema) on datasets without them.
  */
 export const DETECTOR_APL_TEMPLATES: Record<
   Exclude<DetectorId, 'invariant' | 'slo_burn'>,
@@ -542,7 +555,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
       "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
-      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
+      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
     ].join('\n'),
   },
   new_refusal_reason: {
@@ -552,7 +565,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       '| where _time between (datetime({start}) .. datetime({end})) and status >= 400',
       '| project route=route, method=method, status=status, actorId=actorId,',
       "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), event=event, reason=reason, code=code,",
-      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
+      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
     ].join('\n'),
   },
   repetition_loop: {
@@ -562,7 +575,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       '| where _time between (datetime({start}) .. datetime({end})) and isnotempty(actorId)',
       '| project route=route, method=method, status=status, actorId=actorId,',
       "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))),",
-      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
+      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
       '| sort by actorId asc, timestampMs asc',
     ].join('\n'),
   },
@@ -573,7 +586,7 @@ export const DETECTOR_APL_TEMPLATES: Record<
       '| where _time between (datetime({start}) .. datetime({end}))',
       '| project route=route, method=method, status=status, actorId=actorId,',
       "    timestampMs=tolong(datetime_diff('millisecond', _time, datetime(1970-01-01))), deploymentId=deploymentId,",
-      '    wafAction=wafAction, userAgent=userAgent, synthetic=synthetic',
+      '    wafAction=wafAction, botFlagged=false, bouncerFlagged=false, synthetic=synthetic, surface=surface',
     ].join('\n'),
   },
 };

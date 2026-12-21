@@ -1,5 +1,8 @@
+/// <reference types="vite/client" />
 interface ImportMetaEnv {
+  readonly COMMAND: 'build' | 'serve';
   readonly DEV?: boolean;
+  readonly FIREFOX: boolean;
   readonly MODE?: string;
   readonly VITE_CLOUD_AGENT_WS_URL?: string;
   readonly VITE_EXTENSION_LOCAL_E2E?: string;

@@ -478,7 +478,7 @@ export const seedExtensionStorageAndReload = async (
 ): Promise<void> => {
   await page.evaluate(
     async ({
-      items,
+      items: storageItems,
       itemKey,
       scopedKeys,
     }: {
@@ -491,7 +491,7 @@ export const seedExtensionStorageAndReload = async (
         'user-1';
       const scoped = new Set(scopedKeys);
       const mirrored: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(items)) {
+      for (const [key, value] of Object.entries(storageItems)) {
         if (scoped.has(key)) {
           mirrored[`${key}:${subject}`] = value;
         } else if (key.startsWith(`${itemKey}::`)) {
@@ -513,7 +513,7 @@ export const seedExtensionStorageAndReload = async (
       await local.set(mirrored);
       globalThis.location.reload();
     },
-    { items, itemKey: CONVERSATION_ITEM_LOCAL_KEY, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
+    { itemKey: CONVERSATION_ITEM_LOCAL_KEY, items, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
   );
 };
 
@@ -523,7 +523,7 @@ export const setExtensionStorage = async (
 ): Promise<void> => {
   await page.evaluate(
     ({
-      items,
+      items: storageItems,
       itemKey,
       scopedKeys,
     }: {
@@ -558,7 +558,7 @@ export const setExtensionStorage = async (
           'user-1';
         const scoped = new Set(scopedKeys);
         const mirrored: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(items)) {
+        for (const [key, value] of Object.entries(storageItems)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
           } else if (key.startsWith(`${itemKey}::`)) {
@@ -580,7 +580,7 @@ export const setExtensionStorage = async (
           resolve();
         });
       }),
-    { items, itemKey: CONVERSATION_ITEM_LOCAL_KEY, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
+    { itemKey: CONVERSATION_ITEM_LOCAL_KEY, items, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
   );
 };
 

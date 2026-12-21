@@ -2,8 +2,14 @@ import 'server-only';
 
 import { BITBUCKET_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  BITBUCKET_OAUTH_SCOPES,
+  normalizeBitbucketOAuthScopes,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { MAX_BITBUCKET_WORKSPACES, type BitbucketWorkspace } from './metadata';
 import { z } from 'zod';
+
+export { BITBUCKET_OAUTH_SCOPES };
 
 const BITBUCKET_AUTHORIZE_URL = 'https://bitbucket.org/site/oauth2/authorize';
 const BITBUCKET_TOKEN_URL = 'https://bitbucket.org/site/oauth2/access_token';
@@ -67,60 +73,6 @@ const BitbucketWorkspacePageSchema = z.object({
   ),
   next: z.string().min(1).optional(),
 });
-
-export const BITBUCKET_OAUTH_SCOPES = [
-  'account',
-  'repository:write',
-  'pullrequest',
-  'webhook',
-] as const;
-
-const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
-  'read:account:bitbucket-legacy': ['account'],
-  'read:email:bitbucket-legacy': ['email'],
-  'read:repository:bitbucket-legacy': ['repository'],
-  'write:repository:bitbucket-legacy': ['repository:write'],
-  'read:webhook:bitbucket-legacy': ['webhook'],
-  'write:webhook:bitbucket-legacy': ['webhook'],
-  'admin:webhook:bitbucket-legacy': ['webhook'],
-  pullrequest: ['pullrequest'],
-  'read:pullrequest:bitbucket-legacy': ['pullrequest'],
-  offline_access: [],
-};
-
-function expandBitbucketOAuthScopeClosure(scopes: Iterable<string>): Set<string> {
-  const closure = new Set(scopes);
-  if (closure.has('repository:write')) {
-    closure.add('repository');
-  }
-  if (closure.has('account')) {
-    closure.add('email');
-  }
-  return closure;
-}
-
-function normalizeBitbucketOAuthScopes(scope: string): string[] {
-  const canonicalScopes = new Set<string>();
-  for (const rawScope of scope.split(/\s+/).filter(Boolean)) {
-    for (const canonicalScope of BITBUCKET_OAUTH_SCOPE_ALIASES[rawScope.toLowerCase()] ?? [
-      rawScope.toLowerCase(),
-    ]) {
-      canonicalScopes.add(canonicalScope);
-    }
-  }
-
-  const returnedScopes = expandBitbucketOAuthScopeClosure(canonicalScopes);
-  const allowedScopes = expandBitbucketOAuthScopeClosure(BITBUCKET_OAUTH_SCOPES);
-  if (BITBUCKET_OAUTH_SCOPES.some(requiredScope => !returnedScopes.has(requiredScope))) {
-    const missingScopes = BITBUCKET_OAUTH_SCOPES.filter(
-      requiredScope => !returnedScopes.has(requiredScope)
-    );
-    throw new Error(
-      `Bitbucket OAuth token exchange returned invalid credentials: scope_mismatch missing=${missingScopes.join(',') || 'none'} observed=${[...returnedScopes].sort().join(',') || 'none'}`
-    );
-  }
-  return [...returnedScopes].filter(scope => allowedScopes.has(scope)).sort();
-}
 
 async function readBitbucketJson(
   response: Response,

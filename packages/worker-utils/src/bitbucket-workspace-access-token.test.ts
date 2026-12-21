@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_OAUTH_SCOPES,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BitbucketIntegrationMetadataSchema,
   BitbucketOAuthCredentialRowSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
@@ -19,6 +21,7 @@ import {
   hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   isValidBitbucketRepositoryPaginationUrl,
+  normalizeBitbucketOAuthScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token';
@@ -367,5 +370,46 @@ describe('Bitbucket workspace workflow grant metadata contract', () => {
       workflowGrantSubjectId: null,
       hasWorkflowGrantMetadata: true,
     });
+  });
+});
+
+describe('Bitbucket OAuth scope and integration metadata contract', () => {
+  it('requests the canonical OAuth scopes and normalizes legacy aliases', () => {
+    expect(BITBUCKET_OAUTH_SCOPES).toEqual([
+      'account',
+      'repository:write',
+      'pullrequest',
+      'webhook',
+    ]);
+    expect(
+      normalizeBitbucketOAuthScopes(
+        'write:repository:bitbucket-legacy read:account:bitbucket-legacy read:pullrequest:bitbucket-legacy read:webhook:bitbucket-legacy offline_access snippet'
+      )
+    ).toEqual(['account', 'email', 'pullrequest', 'repository', 'repository:write', 'webhook']);
+  });
+
+  it('rejects token scopes missing a required OAuth scope', () => {
+    expect(() => normalizeBitbucketOAuthScopes('account repository:write pullrequest')).toThrow(
+      'scope_mismatch missing=webhook'
+    );
+  });
+
+  it('enforces trimmed non-empty workspaces and the workspace ceiling', () => {
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'active',
+        workspace: { uuid: '{workspace-uuid}', slug: 'kilo-workspace', name: ' Kilo Workspace' },
+      }).success
+    ).toBe(false);
+    expect(
+      BitbucketIntegrationMetadataSchema.safeParse({
+        state: 'workspace_selection_required',
+        availableWorkspaces: Array.from({ length: 501 }, (_, index) => ({
+          uuid: `{workspace-${index}}`,
+          slug: `workspace-${index}`,
+          name: `Workspace ${index}`,
+        })),
+      }).success
+    ).toBe(false);
   });
 });

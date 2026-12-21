@@ -27,6 +27,38 @@ export const NonEmptyBitbucketMetadataStringSchema = z
   .min(1)
   .refine(value => value.trim() === value);
 
+export const MAX_BITBUCKET_WORKSPACES = 500;
+
+export const BitbucketWorkspaceSchema = z
+  .object({
+    uuid: NonEmptyBitbucketMetadataStringSchema,
+    slug: NonEmptyBitbucketMetadataStringSchema,
+    name: NonEmptyBitbucketMetadataStringSchema,
+  })
+  .strict();
+
+const PendingBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('workspace_selection_required'),
+    availableWorkspaces: z.array(BitbucketWorkspaceSchema).min(1).max(MAX_BITBUCKET_WORKSPACES),
+  })
+  .strict();
+
+const ActiveBitbucketIntegrationMetadataSchema = z
+  .object({
+    state: z.literal('active'),
+    workspace: BitbucketWorkspaceSchema,
+  })
+  .strict();
+
+export const BitbucketIntegrationMetadataSchema = z.discriminatedUnion('state', [
+  PendingBitbucketIntegrationMetadataSchema,
+  ActiveBitbucketIntegrationMetadataSchema,
+]);
+
+export type BitbucketWorkspace = z.infer<typeof BitbucketWorkspaceSchema>;
+export type BitbucketIntegrationMetadata = z.infer<typeof BitbucketIntegrationMetadataSchema>;
+
 const BitbucketWorkspaceWorkflowGrantMetadataFields = {
   /**
    * The durable `git-forge` workflow grant the connecting member gave at connect. Only a
@@ -129,6 +161,60 @@ export function parseBitbucketWorkspaceWorkflowGrantMetadata(
     workflowGrantSubjectId: workflowGrantSubjectId ?? null,
     hasWorkflowGrantMetadata: true,
   };
+}
+
+export const BITBUCKET_OAUTH_SCOPES = [
+  'account',
+  'repository:write',
+  'pullrequest',
+  'webhook',
+] as const;
+
+const BITBUCKET_OAUTH_SCOPE_ALIASES: Record<string, readonly string[]> = {
+  'read:account:bitbucket-legacy': ['account'],
+  'read:email:bitbucket-legacy': ['email'],
+  'read:repository:bitbucket-legacy': ['repository'],
+  'write:repository:bitbucket-legacy': ['repository:write'],
+  'read:webhook:bitbucket-legacy': ['webhook'],
+  'write:webhook:bitbucket-legacy': ['webhook'],
+  'admin:webhook:bitbucket-legacy': ['webhook'],
+  pullrequest: ['pullrequest'],
+  'read:pullrequest:bitbucket-legacy': ['pullrequest'],
+  offline_access: [],
+};
+
+function expandBitbucketOAuthScopeClosure(scopes: Iterable<string>): Set<string> {
+  const closure = new Set(scopes);
+  if (closure.has('repository:write')) {
+    closure.add('repository');
+  }
+  if (closure.has('account')) {
+    closure.add('email');
+  }
+  return closure;
+}
+
+export function normalizeBitbucketOAuthScopes(scopeHeader: string): string[] {
+  const canonicalScopes = new Set<string>();
+  for (const rawScope of scopeHeader.split(/\s+/).filter(Boolean)) {
+    for (const canonicalScope of BITBUCKET_OAUTH_SCOPE_ALIASES[rawScope.toLowerCase()] ?? [
+      rawScope.toLowerCase(),
+    ]) {
+      canonicalScopes.add(canonicalScope);
+    }
+  }
+
+  const returnedScopes = expandBitbucketOAuthScopeClosure(canonicalScopes);
+  const allowedScopes = expandBitbucketOAuthScopeClosure(BITBUCKET_OAUTH_SCOPES);
+  if (BITBUCKET_OAUTH_SCOPES.some(requiredScope => !returnedScopes.has(requiredScope))) {
+    const missingScopes = BITBUCKET_OAUTH_SCOPES.filter(
+      requiredScope => !returnedScopes.has(requiredScope)
+    );
+    throw new Error(
+      `Bitbucket OAuth token exchange returned invalid credentials: scope_mismatch missing=${missingScopes.join(',') || 'none'} observed=${[...returnedScopes].sort().join(',') || 'none'}`
+    );
+  }
+  return [...returnedScopes].filter(scope => allowedScopes.has(scope)).sort();
 }
 
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS = [

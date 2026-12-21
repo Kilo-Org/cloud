@@ -27,19 +27,23 @@ import { PAGE_COOLDOWN_SECONDS } from './slo-config';
 
 export const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
 
-const EpisodeStateSchema = z.discriminatedUnion('active', [
-  z.object({
-    active: z.literal(false),
-    consecutiveBelowCount: z.literal(0),
-  }),
-  z.object({
-    active: z.literal(true),
-    consecutiveBelowCount: z
-      .number()
-      .int()
-      .min(0)
-      .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
-  }),
+export const InactiveEpisodeStateSchema = z.object({
+  active: z.literal(false),
+  consecutiveBelowCount: z.literal(0),
+});
+
+export const ActiveEpisodeStateSchema = z.object({
+  active: z.literal(true),
+  consecutiveBelowCount: z
+    .number()
+    .int()
+    .min(0)
+    .max(CONSECUTIVE_BELOW_TO_RESOLVE - 1),
+});
+
+export const EpisodeStateSchema = z.discriminatedUnion('active', [
+  InactiveEpisodeStateSchema,
+  ActiveEpisodeStateSchema,
 ]);
 
 export type AlertEpisodeState = z.infer<typeof EpisodeStateSchema>;

@@ -78,6 +78,14 @@ export function terminalOperations({
       }
     },
     refreshTicket: async ({ ptyId }) => ({ wsUrl: await terminalUrl(ptyId) }),
+    verifySession: async () => {
+      await (organizationId === undefined
+        ? personal.getSession.query({ cloudAgentSessionId })
+        : organization.cloudAgentNext.getSession.query({
+            cloudAgentSessionId,
+            organizationId,
+          }));
+    },
     resize: ({ ptyId, cols, rows }) => {
       const input = { cloudAgentSessionId, ptyId, cols, rows };
       const request =

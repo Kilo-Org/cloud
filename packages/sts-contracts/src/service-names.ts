@@ -93,6 +93,9 @@ export const FEED_SHARD_COUNT = 16;
 /** The most list text one combined `head({ list: true })` answer carries inline. */
 export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
+/** The clock skew allowance for a revocation-feed head issued slightly in the future. */
+export const FEED_MAX_FUTURE_MS = 5_000;
+
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
  * instead of a person, so its record carries the organization and no subject. The verifier parses

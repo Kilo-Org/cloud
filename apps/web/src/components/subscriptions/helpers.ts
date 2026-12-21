@@ -1,3 +1,4 @@
+import { isKiloPassSubscriptionTerminalStatus } from '@kilocode/app-shared/commerce';
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -5,7 +6,7 @@ import { formatKiloClawPlanPrice } from '@/app/(app)/claw/components/billing/bil
 import { isMonthlyCodingPlan } from '@/lib/coding-plans/pricing';
 
 export function isKiloPassTerminal(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
+  return isKiloPassSubscriptionTerminalStatus(status);
 }
 
 export function isKiloclawTerminal(status: string): boolean {

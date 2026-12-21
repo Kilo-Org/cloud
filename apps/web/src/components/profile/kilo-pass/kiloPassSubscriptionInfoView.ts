@@ -1,3 +1,4 @@
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import {
   KILO_PASS_FIRST_MONTH_PROMO_BONUS_PERCENT,
@@ -156,10 +157,6 @@ export type KiloPassSubscriptionInfoView = {
   };
 };
 
-function isStripeSubscriptionEnded(status: KiloPassSubscription['status']): boolean {
-  return status === 'canceled' || status === 'unpaid' || status === 'incomplete_expired';
-}
-
 function formatUsdLabel(value: number | null | undefined): string | null {
   if (typeof value !== 'number') return null;
   return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(value);
@@ -177,7 +174,7 @@ function getCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
 }
 
 function getStatusView(subscription: KiloPassSubscription): KiloPassSubscriptionStatusView {
-  const isEnded = isStripeSubscriptionEnded(subscription.status);
+  const isEnded = isKiloPassSubscriptionEndedStatus(subscription.status);
 
   if (subscription.cancelAtPeriodEnd) {
     return {

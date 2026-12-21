@@ -1,3 +1,8 @@
+import {
+  isKiloPassSubscriptionEndedStatus,
+  type KiloPassEndedSubscriptionStatus,
+} from './kilo-pass-subscription-status';
+
 /**
  * Pure, platform-agnostic purchase presentation and status helpers.
  *
@@ -141,18 +146,20 @@ export function resolvePurchasePresentation(
   return unavailable('unsupported_combination', program);
 }
 
+type KiloPassLiveSubscriptionStatus = Exclude<
+  KiloPassSubscriptionStatus,
+  KiloPassEndedSubscriptionStatus
+>;
+
 const KILO_PASS_STATUS_CLASSES = {
   active: 'healthy',
   incomplete: 'pending',
   trialing: 'pending',
   past_due: 'retryable',
-  canceled: 'terminal',
-  incomplete_expired: 'terminal',
-  unpaid: 'terminal',
   paused: 'inactive',
-} satisfies Record<KiloPassSubscriptionStatus, PurchaseStatusClass>;
+} satisfies Record<KiloPassLiveSubscriptionStatus, PurchaseStatusClass>;
 
-function isKiloPassSubscriptionStatus(status: string): status is KiloPassSubscriptionStatus {
+function isKiloPassSubscriptionStatus(status: string): status is KiloPassLiveSubscriptionStatus {
   // Object.hasOwn (not `in`) so inherited keys like 'constructor' fall
   // through to the inactive fallback instead of leaking prototype members.
   return Object.hasOwn(KILO_PASS_STATUS_CLASSES, status);
@@ -161,13 +168,15 @@ function isKiloPassSubscriptionStatus(status: string): status is KiloPassSubscri
 /**
  * Map a Kilo Pass subscription status (plus whether a subscription exists) to
  * a presentation status class. `status` accepts the provider's value as-is: the
- * listed statuses are the known ones and anything else presents as inactive.
+ * ended statuses come from the shared canonical set, the listed live statuses
+ * are the known ones, and anything else presents as inactive.
  */
 export function mapKiloPassStatusToClass(
   status: string,
   options: { hasSubscription: boolean }
 ): PurchaseStatusClass {
   if (!options.hasSubscription) return 'inactive';
+  if (isKiloPassSubscriptionEndedStatus(status)) return 'terminal';
 
   return isKiloPassSubscriptionStatus(status) ? KILO_PASS_STATUS_CLASSES[status] : 'inactive';
 }

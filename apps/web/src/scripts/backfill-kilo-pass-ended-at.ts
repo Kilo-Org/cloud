@@ -16,6 +16,7 @@
  *   pnpm --filter web script src/scripts/backfill-kilo-pass-ended-at.ts --apply --resume=<id>
  */
 import '@/lib/load-env';
+import { KILO_PASS_ENDED_SUBSCRIPTION_STATUSES } from '@kilocode/app-shared/commerce';
 import { kilo_pass_subscriptions } from '@kilocode/db/schema';
 import { closeAllDrizzleConnections, db } from '@kilocode/web-shared/lib/drizzle';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -24,11 +25,6 @@ import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { and, asc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
 
 const BATCH_SIZE = 100;
-
-// Same set as `isKiloPassSubscriptionEndedStatus` in
-// `@kilocode/worker-utils/kilo-pass-bonus-projection`; the SQL filter needs the
-// literals, so keep both in sync.
-const TERMINAL_STATUSES = ['canceled', 'unpaid', 'incomplete_expired'] as const;
 
 const isDryRun = !process.argv.includes('--apply');
 const resumeArg = process.argv.find(arg => arg.startsWith('--resume='));
@@ -66,7 +62,7 @@ async function run(): Promise<Summary> {
   for (;;) {
     const pendingWhere = and(
       eq(kilo_pass_subscriptions.payment_provider, KiloPassPaymentProvider.Stripe),
-      inArray(kilo_pass_subscriptions.status, [...TERMINAL_STATUSES]),
+      inArray(kilo_pass_subscriptions.status, [...KILO_PASS_ENDED_SUBSCRIPTION_STATUSES]),
       isNotNull(kilo_pass_subscriptions.stripe_subscription_id),
       isNull(kilo_pass_subscriptions.ended_at)
     );

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { isKiloPassSubscriptionTerminalStatus } from '@kilocode/app-shared/commerce';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 
 const SHARE_WIDGET_ANCHOR_ID = 'kilo-pass-referral-share';
@@ -145,7 +146,7 @@ function rewardStatusPresentation(status: KiloPassReferralRewardStatus): StatusP
 }
 
 function isTerminalKiloPassStatus(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
+  return isKiloPassSubscriptionTerminalStatus(status);
 }
 
 export function getKiloPassReferralEligibilityPresentation(

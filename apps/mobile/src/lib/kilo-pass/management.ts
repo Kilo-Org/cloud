@@ -1,6 +1,5 @@
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-
-import { ENDED_STATUSES } from '@/lib/kilo-pass/state';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -33,7 +32,7 @@ export function selectKiloPassManagementAction(subscription: {
   if (subscription.paymentProvider !== 'stripe') {
     return 'none';
   }
-  if (ENDED_STATUSES.has(subscription.status)) {
+  if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
     return 'none';
   }
   if (subscription.status === 'paused') {

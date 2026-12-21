@@ -190,7 +190,12 @@ describe('invariants', () => {
       { nowMs }
     );
     expect(violating.kind).toBe('violation');
-    if (violating.kind === 'violation') expect(violating.finding.signalClass).toBe('E');
+    if (violating.kind === 'violation') {
+      expect(violating.finding.signalClass).toBe('E');
+      // The finding window comes from the definition lookback, not the
+      // caller-supplied/default window.
+      expect(violating.finding.evidence.windowMinutes).toBe(1440);
+    }
     const compliant = evaluateInvariant(
       'byok_errored_billed_managed',
       [
@@ -365,11 +370,13 @@ describe('invariants', () => {
     }
     // Usage-table specs that order by created_at carry a bounded lookback so
     // the replica scan stays on the recent created_at index range.
+    expect(INVARIANTS.byok_errored_billed_managed.lookbackMinutes).toBe(1440);
+    expect(INVARIANTS.midstream_disconnect_cancelled_null.lookbackMinutes).toBe(1440);
     expect(INVARIANTS.byok_errored_billed_managed.query).toContain(
-      "u.created_at >= now() - interval '1 day'"
+      "u.created_at >= now() - interval '1440 minutes'"
     );
     expect(INVARIANTS.midstream_disconnect_cancelled_null.query).toContain(
-      "m.created_at >= now() - interval '1 day'"
+      "m.created_at >= now() - interval '1440 minutes'"
     );
   });
 

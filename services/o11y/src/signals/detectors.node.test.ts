@@ -88,6 +88,16 @@ describe('route normalization', () => {
       '/api/openrouter/chat/completions'
     );
     expect(normalizeRoute('/api/trpc/user.get')).toBe('/api/trpc/user.get');
+    // Distinct static procedures/routes must not collapse into [param]:
+    // camelCase parts with a short trailing/internal digit group survive,
+    // and so do long hyphenated cron names up to 64 chars.
+    expect(normalizeRoute('/api/trpc/cliSessionsV2.list')).toBe('/api/trpc/cliSessionsV2.list');
+    expect(normalizeRoute('/api/trpc/kiloPass.getAverageMonthlyUsageLast3Months')).toBe(
+      '/api/trpc/kiloPass.getAverageMonthlyUsageLast3Months'
+    );
+    expect(normalizeRoute('/api/cron/dispatch-bouncer-credit-event-outbox')).toBe(
+      '/api/cron/dispatch-bouncer-credit-event-outbox'
+    );
     expect(normalizeRoute('/users/accept-invite')).toBe('/users/accept-invite');
     expect(normalizeRoute('/.well-known/vercel/flags')).toBe('/.well-known/vercel/flags');
   });

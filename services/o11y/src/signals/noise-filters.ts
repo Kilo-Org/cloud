@@ -75,7 +75,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const NUMERIC_ID_PATTERN = /^\d+$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const WORD_SEGMENT_PATTERN = /^[a-z][a-z0-9_.-]{0,31}$/;
-const TRPC_PROCEDURE_SEGMENT_PATTERN = /^[a-z][a-zA-Z0-9_.-]{0,47}$/;
+const TRPC_PROCEDURE_PART_PATTERN = /^[a-z][a-zA-Z0-9_]*$/;
 const VERSION_SEGMENT_PATTERN = /^v\d{1,3}$/;
 
 function decodeSegment(segment: string): string {
@@ -95,24 +95,60 @@ export function isEmailLike(value: string): boolean {
 }
 
 /**
- * A segment survives only on an allowlist: a lowercase word-like segment (or,
- * directly after a `trpc` segment, a camelCase procedure name) with no
- * alphanumeric run of 8+ chars mixing letters and digits and no run of 6+
- * digits (dates and numeric identifiers). Version segments (`v1`, `v2`) and
- * `.well-known` always survive.
+ * A tRPC procedure segment (`cliSessionsV2.list`,
+ * `kiloPass.getAverageMonthlyUsageLast3Months`) survives when every
+ * dot-separated part is camelCase: digits may appear as one trailing group
+ * of at most 3 (`V2`) and as at most two internal groups of 1-2 digits
+ * between letters (`Last3Months`). A digit run of 3+ inside a part, a
+ * trailing run over 3, or 6+ digits in total redacts the segment.
+ */
+function isAllowedTrpcProcedureSegment(decoded: string): boolean {
+  if (decoded.length > 64) return false;
+  if (decoded.replace(/[^0-9]/g, '').length >= 6) return false;
+  return decoded.split('.').every(part => {
+    if (!TRPC_PROCEDURE_PART_PATTERN.test(part)) return false;
+    const digitRuns = [...part.matchAll(/\d+/g)];
+    const internalRuns = digitRuns.filter(run => (run.index ?? 0) + run[0].length < part.length);
+    const trailingRun = digitRuns.find(run => (run.index ?? 0) + run[0].length === part.length);
+    if (internalRuns.length > 2 || internalRuns.some(run => run[0].length > 2)) return false;
+    return trailingRun === undefined || trailingRun[0].length <= 3;
+  });
+}
+
+/**
+ * Long static names (`dispatch-bouncer-credit-event-outbox`) survive up to
+ * 64 chars when they are hyphen/underscore-separated lowercase words, each
+ * part at most 20 chars and carrying no digits beyond an optional trailing
+ * group of at most 2.
+ */
+function isLongWordSegment(decoded: string): boolean {
+  if (decoded.length > 64) return false;
+  if (!/^[a-z][a-z0-9_-]*[a-z0-9]$/.test(decoded)) return false;
+  return decoded
+    .split(/[-_]+/)
+    .every(part => part.length >= 1 && part.length <= 20 && /^[a-z]+\d{0,2}$/.test(part));
+}
+
+/**
+ * A segment survives only on an allowlist: a lowercase word-like segment, a
+ * long hyphenated word segment, or (directly after a `trpc` segment) a
+ * camelCase procedure name — in all cases with no alphanumeric run of 8+
+ * chars mixing letters and digits and no run of 6+ digits (dates and
+ * numeric identifiers). Version segments (`v1`, `v2`) and `.well-known`
+ * always survive.
  */
 function isAllowedRouteSegment(segment: string, isTrpcProcedure: boolean): boolean {
   const decoded = decodeSegment(segment);
   if (decoded === '.well-known') return true;
   if (VERSION_SEGMENT_PATTERN.test(decoded)) return true;
   if (/\d{6,}/.test(decoded)) return false;
+  if (isTrpcProcedure) return isAllowedTrpcProcedureSegment(decoded);
+  if (isLongWordSegment(decoded)) return true;
   const hasMixedRun = decoded
     .split(/[^A-Za-z0-9]+/)
     .some(part => part.length >= 8 && /\d/.test(part) && /[A-Za-z]/.test(part));
   if (hasMixedRun) return false;
-  return isTrpcProcedure
-    ? TRPC_PROCEDURE_SEGMENT_PATTERN.test(decoded)
-    : WORD_SEGMENT_PATTERN.test(decoded);
+  return WORD_SEGMENT_PATTERN.test(decoded);
 }
 
 /**

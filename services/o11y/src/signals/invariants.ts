@@ -101,11 +101,20 @@ type InvariantDefinition<Row> = {
   failure: string;
   description: string;
   source: InvariantSource;
+  /**
+   * Bounded `created_at` lookback for usage-table specs, in minutes. The
+   * number is baked into the constant SQL below at module load (no runtime
+   * input reaches the query), and findings report it as `windowMinutes`.
+   */
+  lookbackMinutes?: number;
   /** Read-only spec. Postgres: a single SELECT. Axiom: an APL template. */
   query: string;
   rowSchema: z.ZodType<Row>;
   isViolating: (row: Row, nowMs: number) => boolean;
 };
+
+/** One day, shared by the usage-table specs that order by `created_at`. */
+const USAGE_LOOKBACK_MINUTES = 1440;
 
 function defineInvariant<Row>(definition: InvariantDefinition<Row>): InvariantDefinition<Row> {
   return definition;
@@ -125,6 +134,7 @@ export const INVARIANTS: {
     failure: 'errored_byok_request_billed_against_managed_credit',
     description: 'An errored request served with a BYOK credential must never bill managed credit.',
     source: 'postgres',
+    lookbackMinutes: USAGE_LOOKBACK_MINUTES,
     // `microdollar_usage.cost` is the amount charged against managed credit;
     // `microdollar_usage_metadata` (joined on the shared request id) carries
     // the BYOK and cancellation flags. `has_error` after a cancellation is a
@@ -137,7 +147,7 @@ export const INVARIANTS: {
       '  u.cost::double precision AS "billedAmountMicrousd"',
       'FROM "microdollar_usage" u',
       'JOIN "microdollar_usage_metadata" m ON m.id = u.id',
-      "WHERE u.created_at >= now() - interval '1 day'",
+      `WHERE u.created_at >= now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
       '  AND m.is_user_byok IS TRUE AND u.has_error IS TRUE',
       '  AND (m.cancelled IS NOT TRUE) AND u.cost > 0',
       'ORDER BY u.created_at DESC LIMIT 500',
@@ -157,6 +167,7 @@ export const INVARIANTS: {
     description:
       'A streamed request that ends with no finish reason and an unknown (NULL) cancellation flag lost its terminal record mid-stream, so billing and retry logic cannot tell a client abort from a lost stream.',
     source: 'postgres',
+    lookbackMinutes: USAGE_LOOKBACK_MINUTES,
     // `microdollar_usage_metadata` carries `streamed` / `cancelled` and the
     // `finish_reason` dictionary join; there is no cancelled-at timestamp.
     query: [
@@ -166,7 +177,7 @@ export const INVARIANTS: {
       '  fr.finish_reason AS "finishReason"',
       'FROM "microdollar_usage_metadata" m',
       'LEFT JOIN "finish_reason" fr ON fr.finish_reason_id = m.finish_reason_id',
-      "WHERE m.created_at >= now() - interval '1 day'",
+      `WHERE m.created_at >= now() - interval '${USAGE_LOOKBACK_MINUTES} minutes'`,
       '  AND m.streamed IS TRUE AND m.cancelled IS NULL AND fr.finish_reason IS NULL',
       'ORDER BY m.created_at DESC LIMIT 500',
     ].join('\n'),
@@ -305,7 +316,7 @@ function evaluateDefinition<Row>(
         distinctActors: 0,
         okCount: parsed.data.length - violations.length,
         failCount: violations.length,
-        windowMinutes,
+        windowMinutes: definition.lookbackMinutes ?? windowMinutes,
       },
     },
   };

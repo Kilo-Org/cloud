@@ -6,6 +6,8 @@ import { z } from 'zod';
  * This is the backward-compatible superset of the web and worker declarations:
  * it validates session model metadata, preserves unknown keys, and leaves
  * message/part metadata fields optional where either consumer omitted them.
+ * Malformed optional metadata is read as absent instead of rejecting the whole
+ * snapshot, so consumers can still drop or ignore unreadable entries one by one.
  */
 const SessionInfoSchema = z.looseObject({
   id: z.string().optional(),
@@ -25,13 +27,13 @@ export const SessionSnapshotSchema = z.object({
     z.looseObject({
       info: z.looseObject({
         id: z.string(),
-        role: z.string().optional(),
+        role: z.string().optional().catch(undefined),
       }),
       parts: z.array(
         z.looseObject({
           id: z.string(),
-          type: z.string().optional(),
-          text: z.string().optional(),
+          type: z.string().optional().catch(undefined),
+          text: z.string().optional().catch(undefined),
         })
       ),
     })

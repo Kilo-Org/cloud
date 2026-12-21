@@ -151,6 +151,41 @@ describe('fetchSessionSnapshot', () => {
     await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual(snapshot);
   });
 
+  it('reads malformed optional message and part metadata as absent', async () => {
+    const snapshot = {
+      info: {},
+      messages: [
+        {
+          info: { id: 'msg_0', role: null },
+          parts: [
+            { id: 'part_0', type: 'text', text: 'hello' },
+            { id: 'part_1', type: 'text', text: null },
+            { id: 'part_2', type: 42 },
+          ],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual({
+      info: {},
+      messages: [
+        {
+          info: { id: 'msg_0', role: undefined },
+          parts: [
+            { id: 'part_0', type: 'text', text: 'hello' },
+            { id: 'part_1', type: 'text', text: undefined },
+            { id: 'part_2', type: undefined },
+          ],
+        },
+      ],
+    });
+  });
+
   it('returns null on 404', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
 

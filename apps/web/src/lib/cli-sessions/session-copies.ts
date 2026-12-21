@@ -20,6 +20,38 @@ export const BLOB_TYPES = [
   'git_state',
 ] as const satisfies readonly FileName[];
 
+type MissingBlobType = Exclude<FileName, (typeof BLOB_TYPES)[number]>;
+
+function assertBlobTypesExhaustive(_missing: never): void {}
+
+assertBlobTypesExhaustive(undefined as MissingBlobType);
+
+/** Column name storing the URL of one blob type. */
+export function blobUrlKey(filename: FileName): BlobUrlKeys {
+  return `${filename}_blob_url` as BlobUrlKeys;
+}
+
+/** Blob types whose URL is present on a row, in the canonical blob order. */
+export function presentBlobTypes(blobs: Partial<Record<BlobUrlKeys, string | null>>): FileName[] {
+  return BLOB_TYPES.filter(filename => Boolean(blobs[blobUrlKey(filename)]));
+}
+
+/** Drizzle column selection for every blob URL column of a session table. */
+function blobUrlColumnSelection<T extends Record<BlobUrlKeys, unknown>>(table: T) {
+  return Object.fromEntries(
+    BLOB_TYPES.map(filename => {
+      const column = blobUrlKey(filename);
+      return [column, table[column]];
+    })
+  ) as { [K in BlobUrlKeys]: T[K] };
+}
+
+/** Blob URL columns of `cli_sessions`, derived from {@link BLOB_TYPES}. */
+export const cliSessionBlobUrlColumns = blobUrlColumnSelection(cliSessions);
+
+/** Blob URL columns of `shared_cli_sessions`, derived from {@link BLOB_TYPES}. */
+export const sharedSessionBlobUrlColumns = blobUrlColumnSelection(sharedCliSessions);
+
 /** Largest blob the CLI session upload route accepts, per blob type. */
 export const CLI_SESSION_BLOB_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -102,32 +134,28 @@ export type PublishSharedSessionCopyParams = {
 export type CopiedSessionBlobUrls = Partial<Record<BlobUrlKeys, string>>;
 
 /** One row per blob type; a missing copy is stored as NULL rather than left out. */
-export function blobUrlColumns(copiedBlobs: CopiedSessionBlobUrls) {
-  return {
-    api_conversation_history_blob_url: copiedBlobs.api_conversation_history_blob_url ?? null,
-    task_metadata_blob_url: copiedBlobs.task_metadata_blob_url ?? null,
-    ui_messages_blob_url: copiedBlobs.ui_messages_blob_url ?? null,
-    git_state_blob_url: copiedBlobs.git_state_blob_url ?? null,
-  };
+export function blobUrlColumns(
+  copiedBlobs: CopiedSessionBlobUrls
+): Record<BlobUrlKeys, string | null> {
+  const columns = {} as Record<BlobUrlKeys, string | null>;
+
+  for (const filename of BLOB_TYPES) {
+    const column = blobUrlKey(filename);
+    columns[column] = copiedBlobs[column] ?? null;
+  }
+
+  return columns;
 }
 
 type SharedSessionCopyRow = Pick<
   typeof sharedCliSessions.$inferSelect,
-  | 'share_id'
-  | 'api_conversation_history_blob_url'
-  | 'task_metadata_blob_url'
-  | 'ui_messages_blob_url'
-  | 'git_state_blob_url'
-  | 'pending_copy_ids'
+  'share_id' | 'pending_copy_ids' | BlobUrlKeys
 >;
 
 /** Columns a copy decision reads; shared by the publish and fork paths. */
 export const sharedSessionCopyColumns = {
   share_id: sharedCliSessions.share_id,
-  api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-  task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-  ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-  git_state_blob_url: sharedCliSessions.git_state_blob_url,
+  ...sharedSessionBlobUrlColumns,
   pending_copy_ids: sharedCliSessions.pending_copy_ids,
 } as const;
 
@@ -139,12 +167,8 @@ export const sharedSessionCopyColumns = {
 export function publishedShareCopyIds(share: SharedSessionCopyRow): string[] {
   const copyIds = new Set<string>();
 
-  for (const blobUrl of [
-    share.api_conversation_history_blob_url,
-    share.task_metadata_blob_url,
-    share.ui_messages_blob_url,
-    share.git_state_blob_url,
-  ]) {
+  for (const filename of BLOB_TYPES) {
+    const blobUrl = share[blobUrlKey(filename)];
     const [folderName, copyId] = blobUrl?.split('/') ?? [];
     if (folderName === 'shared-sessions' && copyId) {
       copyIds.add(copyId);

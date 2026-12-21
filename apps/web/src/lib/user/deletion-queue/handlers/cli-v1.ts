@@ -1,8 +1,19 @@
 import { asc, eq, inArray, or } from 'drizzle-orm';
 import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { sharedSessionCurrentCopyIds } from '@/lib/cli-sessions/session-copies';
-import { deleteBlobsBatch, getBlobKey, type FileName } from '@/lib/r2/cli-sessions';
+import {
+  BLOB_TYPES,
+  blobUrlKey,
+  cliSessionBlobUrlColumns,
+  sharedSessionBlobUrlColumns,
+  sharedSessionCurrentCopyIds,
+} from '@/lib/cli-sessions/session-copies';
+import {
+  deleteBlobsBatch,
+  getBlobKey,
+  type BlobUrlKeys,
+  type FileName,
+} from '@/lib/r2/cli-sessions';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import {
@@ -17,41 +28,18 @@ import type {
   DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 
-const SESSION_BLOB_COLUMNS = [
-  'api_conversation_history_blob_url',
-  'task_metadata_blob_url',
-  'ui_messages_blob_url',
-  'git_state_blob_url',
-] as const;
-
-type SessionBlobColumn = (typeof SESSION_BLOB_COLUMNS)[number];
-type BlobFilename = SessionBlobColumn extends `${infer Base}_blob_url` ? Base : never;
-
-const FILENAME_BY_COLUMN = {
-  api_conversation_history_blob_url: 'api_conversation_history',
-  task_metadata_blob_url: 'task_metadata',
-  ui_messages_blob_url: 'ui_messages',
-  git_state_blob_url: 'git_state',
-} as const satisfies Record<SessionBlobColumn, BlobFilename>;
+type BlobUrlFields = { [K in BlobUrlKeys]: string | null };
 
 type SessionRow = {
   kind: 'session';
   id: string;
-  api_conversation_history_blob_url: string | null;
-  task_metadata_blob_url: string | null;
-  ui_messages_blob_url: string | null;
-  git_state_blob_url: string | null;
-};
+} & BlobUrlFields;
 
 type SharedRow = {
   kind: 'shared';
   id: string;
-  api_conversation_history_blob_url: string | null;
-  task_metadata_blob_url: string | null;
-  ui_messages_blob_url: string | null;
-  git_state_blob_url: string | null;
   pending_copy_ids: string[];
-};
+} & BlobUrlFields;
 
 type BlobRow = SessionRow | SharedRow;
 
@@ -60,9 +48,9 @@ function blobsForRow(
 ): { folderName: 'sessions' | 'shared-sessions'; filename: FileName }[] {
   const folderName = row.kind === 'session' ? 'sessions' : 'shared-sessions';
   const blobs: { folderName: 'sessions' | 'shared-sessions'; filename: FileName }[] = [];
-  for (const column of SESSION_BLOB_COLUMNS) {
-    if (row[column]) {
-      blobs.push({ folderName, filename: FILENAME_BY_COLUMN[column] });
+  for (const filename of BLOB_TYPES) {
+    if (row[blobUrlKey(filename)]) {
+      blobs.push({ folderName, filename });
     }
   }
   return blobs;
@@ -86,13 +74,10 @@ function copyTargetsForRow(row: BlobRow): BlobCopyTarget[] {
     pending_copy_ids: row.pending_copy_ids,
   });
   const pendingCopyIds = row.pending_copy_ids.filter(id => !currentCopyIds.includes(id));
-  const allSharedBlobs = SESSION_BLOB_COLUMNS.map(
-    column =>
-      ({
-        folderName: 'shared-sessions',
-        filename: FILENAME_BY_COLUMN[column],
-      }) satisfies BlobCopyTarget['blobs'][number]
-  );
+  const allSharedBlobs = BLOB_TYPES.map(filename => ({
+    folderName: 'shared-sessions' as const,
+    filename,
+  }));
 
   return [
     ...currentCopyIds.map(id => ({ id, blobs: rowBlobs })),
@@ -131,10 +116,7 @@ async function loadCliV1Rows(userId: string): Promise<BlobRow[]> {
   const shared = await db
     .select({
       id: sharedCliSessions.share_id,
-      api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-      task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-      ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-      git_state_blob_url: sharedCliSessions.git_state_blob_url,
+      ...sharedSessionBlobUrlColumns,
       pending_copy_ids: sharedCliSessions.pending_copy_ids,
     })
     .from(sharedCliSessions)
@@ -152,10 +134,7 @@ async function loadCliV1Rows(userId: string): Promise<BlobRow[]> {
   const sessions = await db
     .select({
       id: cliSessions.session_id,
-      api_conversation_history_blob_url: cliSessions.api_conversation_history_blob_url,
-      task_metadata_blob_url: cliSessions.task_metadata_blob_url,
-      ui_messages_blob_url: cliSessions.ui_messages_blob_url,
-      git_state_blob_url: cliSessions.git_state_blob_url,
+      ...cliSessionBlobUrlColumns,
     })
     .from(cliSessions)
     .where(eq(cliSessions.kilo_user_id, userId))
@@ -276,10 +255,7 @@ async function cleanupSharedRows(
       const lockedRows = await tx
         .select({
           share_id: sharedCliSessions.share_id,
-          api_conversation_history_blob_url: sharedCliSessions.api_conversation_history_blob_url,
-          task_metadata_blob_url: sharedCliSessions.task_metadata_blob_url,
-          ui_messages_blob_url: sharedCliSessions.ui_messages_blob_url,
-          git_state_blob_url: sharedCliSessions.git_state_blob_url,
+          ...sharedSessionBlobUrlColumns,
           pending_copy_ids: sharedCliSessions.pending_copy_ids,
         })
         .from(sharedCliSessions)

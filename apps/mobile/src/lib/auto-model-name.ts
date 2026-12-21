@@ -12,11 +12,19 @@ import { stripModelPrefix } from './model-id';
  * catalogue by model id; any other model (a third party's, or a tier added
  * after this list) keeps the name the catalogue gave it.
  */
+const AUTO_MODEL_NAME_KEYS_BY_TIER = {
+  frontier: 'models.auto.frontier',
+  balanced: 'models.auto.balanced',
+  efficient: 'models.auto.efficient',
+  free: 'models.auto.free',
+  small: 'models.auto.small',
+  organization: 'models.auto.organization',
+} as const satisfies Record<keyof typeof KILO_AUTO_MODEL_TIERS, string>;
+
 const AUTO_MODEL_NAME_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(KILO_AUTO_MODEL_TIERS).map(([tier, metadata]) => [
-    metadata.id,
-    `models.auto.${tier}`,
-  ])
+  (Object.keys(AUTO_MODEL_NAME_KEYS_BY_TIER) as (keyof typeof KILO_AUTO_MODEL_TIERS)[]).map(
+    tier => [KILO_AUTO_MODEL_TIERS[tier].id, AUTO_MODEL_NAME_KEYS_BY_TIER[tier]]
+  )
 );
 
 /** Looks up a possibly-unknown key in a literal dictionary without widening its type. */

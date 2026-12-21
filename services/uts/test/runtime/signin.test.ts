@@ -2866,11 +2866,10 @@ describe('one-time tickets', () => {
         'invalid_request'
       );
     }
-    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
-    // grant: no statement runs.
+    // A client the mapping does not list, and a preview ticket, mint nothing from a grant: no
+    // statement runs.
     const unlisted: Record<string, string>[] = [
       { ...stream, client_id: 'kilo-cli' },
-      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
       { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
     ];
     for (const fields of unlisted) {
@@ -2884,6 +2883,69 @@ describe('one-time tickets', () => {
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
     });
     expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
+  });
+
+  it('mint a terminal ticket for the mobile app under its session write scope and organization', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 30_500) }),
+    });
+    const terminal = {
+      client_id: 'kilo-mobile',
+      purpose: 'terminal',
+      resource: 'urn:kilo:service:cloud-agent-terminal',
+      resource_id: 'terminal:session-1:pty_1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...terminal, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 30,
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-terminal',
+      purpose: 'terminal',
+      resource: 'terminal:session-1:pty_1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.write',
+      orgId,
+    });
+
+    const personal = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(terminal), personal.deps)).status).toBe(200);
+    expect(personal.calls[0].input[0]).toMatchObject({ orgId: null });
+
+    // A grant without the session write scope is refused by the statement.
+    const unscoped = fakeTickets({ issueForScope: async () => ({ outcome: 'invalid_target' }) });
+    expect(
+      await errorOf(await handleTicketIssue(await issueRequest(terminal), unscoped.deps))
+    ).toBe('invalid_target');
+
+    // Another client mints no terminal ticket, and a terminal audience opens no stream: no
+    // statement runs.
+    const none = fakeTickets();
+    expect(
+      await errorOf(
+        await handleTicketIssue(
+          await issueRequest({ ...terminal, client_id: 'kilo-cli' }),
+          none.deps
+        )
+      )
+    ).toBe('invalid_target');
+    expect(
+      await errorOf(
+        await handleTicketIssue(await issueRequest({ ...terminal, purpose: 'stream' }), none.deps)
+      )
+    ).toBe('invalid_request');
+    expect(none.calls).toEqual([]);
   });
 
   const redeemedStore = () =>

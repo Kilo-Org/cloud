@@ -1236,6 +1236,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   createTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CreateTerminalInput)
     .output(baseCreateTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1257,6 +1258,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           cols: input.cols,
           rows: input.rows,
         });
+        // A bearer caller mints its terminal ticket at UTS from its own grant.
+        if (input.mintTicket === false) return { pty: result.pty, ptyId: result.pty.id };
         // The ticket names the PTY, so it is minted after the create. A PTY nobody can open is
         // closed before the error returns, so it does not keep the sandbox busy and a retry
         // does not leave a second shell running.
@@ -1366,6 +1369,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       );
     }),
 
+  // Browser sessions only: a bearer caller mints a fresh ticket at UTS `POST /tickets`.
   refreshTerminalTicket: organizationMemberMutationProcedure
     .input(RefreshTerminalTicketInput)
     .output(baseRefreshTerminalTicketNextOutputSchema)
@@ -1387,6 +1391,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   resizeTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(ResizeTerminalInput)
     .output(baseResizeTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1415,6 +1420,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   closeTerminal: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CloseTerminalInput)
     .output(baseCloseTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {

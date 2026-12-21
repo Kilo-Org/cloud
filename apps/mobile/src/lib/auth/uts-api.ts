@@ -1,4 +1,7 @@
 import {
+  cloudAgentEntryTicketResource,
+  cloudAgentEntryTicketScopeAndAudience,
+  type CloudAgentEntryTicketTarget,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
@@ -9,7 +12,7 @@ import {
 import { currentAuthEpoch } from './auth-epoch';
 import { GATEWAY_SCOPE, LATENCY_INGEST_SCOPE, mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { mobileAccessToken } from './uts-session';
+import { mobileAccessToken, mobileUtsTicket } from './uts-session';
 
 /** The origin the selected environment registers for `audience`, or null when it names none. */
 function originOf(audience: string): string {
@@ -54,6 +57,25 @@ export function kiloMcpAccessToken(epoch = currentAuthEpoch()): Promise<string> 
  */
 export function latencyIngestAccessToken(epoch = currentAuthEpoch()): Promise<string> {
   return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf('latency-ingest'), epoch);
+}
+
+/**
+ * A one-time Cloud Agent entry ticket for exactly `target`, minted at UTS from the app's grant:
+ * the Worker redeems it for that one session stream or PTY. `organizationId` names the
+ * organization that owns the session; absent for a personal session.
+ */
+export function cloudAgentEntryTicket(
+  target: CloudAgentEntryTicketTarget,
+  organizationId?: string,
+  epoch = currentAuthEpoch()
+): Promise<{ ticket: string; expiresAt: number }> {
+  return mobileUtsTicket({
+    purpose: target.purpose,
+    audience: cloudAgentEntryTicketScopeAndAudience(target.purpose).audience,
+    resourceId: cloudAgentEntryTicketResource(target),
+    organizationId,
+    epoch,
+  });
 }
 
 /** The AI gateway origin the selected environment registers. */

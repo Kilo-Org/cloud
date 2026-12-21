@@ -181,6 +181,7 @@ import {
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
+import { UTS_TICKET_SCOPE_MAPPING, ticketMappingOfAudience } from './signin';
 import {
   BOT_EMAIL_DOMAIN,
   DEFAULT_BENCHMARK_BOT_SLUG,
@@ -228,6 +229,7 @@ import {
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
@@ -3264,6 +3266,31 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('ticket scope mapping grants', () => {
+  it('lets each listed client mint a ticket only under a registered scope it may hold', () => {
+    for (const mapping of Object.values(UTS_TICKET_SCOPE_MAPPING)) {
+      if (mapping.grant === undefined) continue;
+      const entry = utsScopeEntry(mapping.grant.scope);
+      expect(entry, mapping.grant.scope).not.toBeNull();
+      for (const client of mapping.grant.clients) {
+        expect(entry?.allowedClients, `${client} may hold ${mapping.grant.scope}`).toContain(
+          client
+        );
+      }
+    }
+  });
+
+  it('lets the mobile app mint a terminal ticket under the session write scope it creates the terminal with', () => {
+    expect(ticketMappingOfAudience('cloud-agent-terminal')).toEqual({
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+      service: 'cloud-agent-next',
+      grant: { clients: ['kilo-mobile'], scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite },
+    });
+    expect(ticketMappingOfAudience('cloud-agent-preview')?.grant).toBeUndefined();
   });
 });
 

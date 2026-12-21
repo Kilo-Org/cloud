@@ -1,4 +1,4 @@
-import { UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
@@ -109,7 +109,7 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
       db
         .select({
           amr: browserSessions.handleAmr,
-          clientId: sql<string>`'kilo-web'`.as('client_id'),
+          clientId: sql<string>`${KILO_WEB_CLIENT_ID}`.as('client_id'),
           deviceSessionId: sql<string | null>`NULL::uuid`.as('device_session_id'),
           browserSessionId: sql<string | null>`${browserSessions.id}`.as('browser_session_id'),
           selectedSsoConnection: sql<string | null>`${browserSessions.ssoConnectionId}`.as(

@@ -763,16 +763,8 @@ function isSameCloneStage(
  */
 const SCOPED_RETIREMENT_READ_ATTEMPTS = 2;
 
-/** Marks a failure of the in-transaction retirement read, and only that read. */
-class ScopedRetirementReadError extends Error {
-  readonly failure: unknown;
-
-  constructor(failure: unknown) {
-    super('Scoped session retirement read failed');
-    this.name = 'ScopedRetirementReadError';
-    this.failure = failure;
-  }
-}
+/** No retirement read has failed in this attempt yet. */
+const NO_RETIREMENT_READ_ERROR = Symbol('no retirement read error');
 
 export class SessionIngestDO extends DurableObject<Env> {
   static {
@@ -817,37 +809,46 @@ export class SessionIngestDO extends DurableObject<Env> {
    * publication upsert and the live write, so nothing ambiguous replays.
    * Every other failure (lock, upsert, live write, commit) propagates as-is.
    */
-  private async runScopedUploadTransaction<T>(run: (db: WorkerDb) => Promise<T>): Promise<T> {
+  private async runScopedUploadTransaction<T>(
+    kiloUserId: string,
+    sessionId: string,
+    run: (
+      db: WorkerDb,
+      checkRetired: (tx: Pick<WorkerDb, 'select'>) => Promise<boolean>
+    ) => Promise<T>
+  ): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
+      // Recorded per attempt, before the read rethrows: a rollback of the
+      // broken transaction can reject with its own connection error and mask
+      // the callback's, so the attempt classifies and reports this recorded
+      // read failure instead of whatever the transaction boundary throws.
+      let retirementReadError: unknown = NO_RETIREMENT_READ_ERROR;
+      const checkRetired = async (tx: Pick<WorkerDb, 'select'>): Promise<boolean> => {
+        try {
+          return await isSessionRetired(tx, kiloUserId, sessionId);
+        } catch (error) {
+          retirementReadError = error;
+          throw error;
+        }
+      };
       try {
-        return await run(getWorkerDb(this.env.HYPERDRIVE.connectionString));
+        return await run(getWorkerDb(this.env.HYPERDRIVE.connectionString), checkRetired);
       } catch (error) {
-        if (!(error instanceof ScopedRetirementReadError)) throw error;
+        if (retirementReadError === NO_RETIREMENT_READ_ERROR) throw error;
+        const failure = retirementReadError;
         const retried =
-          attempt < SCOPED_RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(error.failure);
+          attempt < SCOPED_RETIREMENT_READ_ATTEMPTS && isRetryableTransportFailure(failure);
         if (retried) {
           console.warn({
             event: 'db_operation_retry',
             attempt,
-            ...dbFailureFields('session_retirement_read', error.failure),
+            ...dbFailureFields('session_retirement_read', failure),
           });
         } else {
-          reportDbFailureOnce('session_retirement_read', error.failure, { attempt });
-          throw error.failure;
+          reportDbFailureOnce('session_retirement_read', failure, { attempt });
+          throw failure;
         }
       }
-    }
-  }
-
-  private async isRetiredInScopedUpload(
-    tx: Pick<WorkerDb, 'select'>,
-    kiloUserId: string,
-    sessionId: string
-  ): Promise<boolean> {
-    try {
-      return await isSessionRetired(tx, kiloUserId, sessionId);
-    } catch (error) {
-      throw new ScopedRetirementReadError(error);
     }
   }
 
@@ -902,42 +903,53 @@ export class SessionIngestDO extends DurableObject<Env> {
       JSON.stringify({ payload, ingestVersion, ingestedAt, r2References, personalUpload })
     );
 
-    const published = await this.runScopedUploadTransaction(db =>
-      db.transaction(async tx => {
-        const authorization = await lockScopedUploadAccess(
-          tx,
-          kiloUserId,
-          sessionId,
-          expectedOrganizationId
-        );
-        // The row lock above serializes against a delete committing its retirement
-        // rows, so this read on the transaction's own connection cannot miss a
-        // retirement that committed while this ingest waited for the lock. It runs
-        // before the authorization rejection because a completed delete already
-        // removed the session row the lock looks for, leaving only the retirement
-        // row: that batch is 'deleted', not 'scope_changed'.
-        if (await this.isRetiredInScopedUpload(tx, kiloUserId, sessionId)) {
-          return 'retired' as const;
-        }
-        if (!authorization) return false;
-        const manifest = {
-          publication_id: crypto.randomUUID(),
-          organization_id: expectedOrganizationId,
-          manifest_sha256: manifestSha256,
-        };
-        await tx
-          .insert(cli_session_ingest_publications)
-          .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
-          .onConflictDoUpdate({
-            target: [
-              cli_session_ingest_publications.session_id,
-              cli_session_ingest_publications.kilo_user_id,
-            ],
-            set: manifest,
-          });
-        return authorization;
-      })
-    );
+    let publicationRetired = false;
+    const published = await this.runScopedUploadTransaction(
+      kiloUserId,
+      sessionId,
+      (db, checkRetired) =>
+        db.transaction(async tx => {
+          publicationRetired = false;
+          const authorization = await lockScopedUploadAccess(
+            tx,
+            kiloUserId,
+            sessionId,
+            expectedOrganizationId
+          );
+          // The row lock above serializes against a delete committing its retirement
+          // rows, so this read on the transaction's own connection cannot miss a
+          // retirement that committed while this ingest waited for the lock. It runs
+          // before the authorization rejection because a completed delete already
+          // removed the session row the lock looks for, leaving only the retirement
+          // row: that batch is 'deleted', not 'scope_changed'.
+          if (await checkRetired(tx)) {
+            publicationRetired = true;
+            return 'retired' as const;
+          }
+          if (!authorization) return false;
+          const manifest = {
+            publication_id: crypto.randomUUID(),
+            organization_id: expectedOrganizationId,
+            manifest_sha256: manifestSha256,
+          };
+          await tx
+            .insert(cli_session_ingest_publications)
+            .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
+            .onConflictDoUpdate({
+              target: [
+                cli_session_ingest_publications.session_id,
+                cli_session_ingest_publications.kilo_user_id,
+              ],
+              set: manifest,
+            });
+          return authorization;
+        })
+    ).catch((error: unknown) => {
+      // A confirmed retirement ran no publication upsert, so a failure closing
+      // this read-only transaction cannot make the batch ambiguous.
+      if (publicationRetired) return 'retired' as const;
+      throw error;
+    });
     if (published === 'retired') {
       writeIngestMetaValue(this.db, 'deleted', 'true');
     }
@@ -959,18 +971,20 @@ export class SessionIngestDO extends DurableObject<Env> {
               published.personalDiffEligible ? personalUpload : undefined,
               async apply => {
                 let confirmedRetired = false;
-                try {
-                  return await this.runScopedUploadTransaction(db =>
+                const applied = await this.runScopedUploadTransaction(
+                  kiloUserId,
+                  sessionId,
+                  (db, checkRetired) =>
                     db.transaction(async tx => {
+                      confirmedRetired = false;
                       const current = await lockScopedUploadAccess(
                         tx,
                         kiloUserId,
                         sessionId,
                         expectedOrganizationId
                       );
-                      if (await this.isRetiredInScopedUpload(tx, kiloUserId, sessionId)) {
+                      if (await checkRetired(tx)) {
                         confirmedRetired = true;
-                        writeIngestMetaValue(this.db, 'deleted', 'true');
                         return false;
                       }
                       if (current === false || current.revision !== published.revision) {
@@ -978,15 +992,18 @@ export class SessionIngestDO extends DurableObject<Env> {
                       }
                       return apply();
                     })
-                  );
-                } catch (error) {
+                ).catch((error: unknown) => {
                   // The retirement is a committed row this transaction only read,
                   // and `apply` never ran, so a failure closing the read-only
                   // transaction cannot make the batch ambiguous: it is refused
                   // as deleted. Any other failure keeps its original contract.
                   if (confirmedRetired) return false;
                   throw error;
-                }
+                });
+                // Outside the transaction's catch above, so a SQLite marker
+                // failure propagates instead of reading as 'scope_changed'.
+                if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
+                return applied;
               }
             )
           : { accepted: false, reason: 'scope_changed', changes: [] };

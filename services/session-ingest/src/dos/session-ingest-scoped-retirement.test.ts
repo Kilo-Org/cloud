@@ -71,6 +71,9 @@ type HarnessOptions = {
   failApply?: boolean;
   /** 1-based overall transaction number whose commit (after its callback) rejects. */
   failTransactionAfter?: number;
+  /** Every callback rejection leaves the transaction as a different rollback error. */
+  maskCallbackErrors?: boolean;
+  failDeletedMarker?: boolean;
 };
 
 function makeHarness(
@@ -96,14 +99,19 @@ function makeHarness(
     all: () => [],
   };
 
+  const deletedMarkerFailure = new Error('sqlite marker write failed');
   drizzleMocks.db = {
     select: vi.fn(() => selectQuery),
     insert: vi.fn(() => ({
       values: (values: { key?: string; value?: string }) => ({
         onConflictDoUpdate: () => ({
           run: () => {
-            if (values.key !== undefined) meta.set(values.key, values.value ?? '');
-            else itemInserts.push(values);
+            if (values.key !== undefined) {
+              if (values.key === 'deleted' && options.failDeletedMarker) {
+                throw deletedMarkerFailure;
+              }
+              meta.set(values.key, values.value ?? '');
+            } else itemInserts.push(values);
           },
         }),
       }),
@@ -114,6 +122,7 @@ function makeHarness(
   const publicationFailure = transportFailure('58000');
   const applyFailure = transportFailure('58000');
   const commitFailure = new Error('transaction commit failed');
+  const rollbackFailure = new Error('rollback failed');
   const txs: Array<{
     insert: () => {
       values: (values: unknown) => { onConflictDoUpdate: () => Promise<void> };
@@ -137,7 +146,12 @@ function makeHarness(
         }),
       };
       txs.push(tx);
-      const result = await run(tx);
+      let result: unknown;
+      try {
+        result = await run(tx);
+      } catch (error) {
+        throw options.maskCallbackErrors ? rollbackFailure : error;
+      }
       if (transactionCount === options.failTransactionAfter) throw commitFailure;
       return result;
     },
@@ -200,6 +214,8 @@ function makeHarness(
     deletions,
     publicationFailure,
     applyFailure,
+    rollbackFailure,
+    deletedMarkerFailure,
     settle: () => Promise.all(pending),
   };
 }
@@ -489,5 +505,113 @@ describe('SessionIngestDO scoped ingest retirement inside the upload transaction
     expect(harness.publicationInserts).toHaveLength(1);
     expect(harness.itemInserts).toEqual([]);
     expect(harness.doInstance.isDeleted()).toBe(true);
+  });
+
+  it('retries a rollback-masked retirement-read failure from its recorded error', async () => {
+    const harness = makeHarness([transportFailure('58000'), true], [], {
+      maskCallbackErrors: true,
+    });
+
+    await expect(
+      harness.doInstance.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_1',
+        'ses_1',
+        1,
+        Date.now(),
+        null
+      )
+    ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
+
+    expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(harness.txs).toHaveLength(2);
+    expect(harness.txs[0]).not.toBe(harness.txs[1]);
+    expect(harness.publicationInserts).toEqual([]);
+    expect(harness.doInstance.isDeleted()).toBe(true);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        attempt: 1,
+        operation: 'session_retirement_read',
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      },
+    ]);
+    const serializedLogs = JSON.stringify(loggedLines(warn));
+    expect(serializedLogs).not.toContain('rollback failed');
+  });
+
+  it('reports the recorded error when a rollback-masked read failure survives the repeat', async () => {
+    const second = transportFailure('08006');
+    const harness = makeHarness([transportFailure('58000'), second], [], {
+      maskCallbackErrors: true,
+    });
+
+    await expect(
+      harness.doInstance.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_1',
+        'ses_1',
+        1,
+        Date.now(),
+        null
+      )
+    ).rejects.toBe(second);
+
+    expect(dbClientMocks.getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(errorLog)).toEqual([
+      {
+        event: 'db_operation_failed',
+        attempt: 2,
+        operation: 'session_retirement_read',
+        errorClass: 'DrizzleQueryError',
+        sqlState: '08006',
+        reason: 'connection_lost',
+      },
+    ]);
+    const serializedLogs = JSON.stringify([...loggedLines(warn), ...loggedLines(errorLog)]);
+    expect(serializedLogs).not.toContain('rollback failed');
+  });
+
+  it('reports deleted and cleans up when closing the retired publication transaction fails', async () => {
+    const harness = makeHarness([true], [], { failTransactionAfter: 1 });
+
+    await expect(
+      harness.doInstance.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_1',
+        'ses_1',
+        1,
+        Date.now(),
+        null,
+        { item_1: 'ref/orphan' }
+      )
+    ).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
+    await harness.settle();
+
+    expect(harness.deletions).toEqual([['ref/orphan']]);
+    expect(harness.publicationInserts).toEqual([]);
+    expect(harness.itemInserts).toEqual([]);
+    expect(harness.doInstance.isDeleted()).toBe(true);
+  });
+
+  it('propagates a SQLite deletion-marker failure after a retired live write', async () => {
+    const harness = makeHarness([false, true], [], { failDeletedMarker: true });
+
+    await expect(
+      harness.doInstance.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_1',
+        'ses_1',
+        1,
+        Date.now(),
+        null
+      )
+    ).rejects.toBe(harness.deletedMarkerFailure);
+
+    expect(harness.publicationInserts).toHaveLength(1);
+    expect(harness.itemInserts).toEqual([]);
+    expect(harness.meta.has('deleted')).toBe(false);
   });
 });

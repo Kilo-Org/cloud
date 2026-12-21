@@ -1,0 +1,2 @@
+ALTER TABLE "user_github_app_tokens" ADD COLUMN "signing_key_claim_id" uuid;--> statement-breakpoint
+ALTER TABLE "user_github_app_tokens" ADD COLUMN "signing_key_claim_expires_at" timestamp with time zone;

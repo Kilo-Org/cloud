@@ -5861,6 +5861,11 @@ export const user_github_app_tokens = pgTable(
     // separate from credential_version: OAuth refresh discards its rotated token unless
     // credential_version is still the one it read.
     signing_key_version: integer().notNull().default(0),
+    // Short-lived reservation for a signing-key generation that is running outside the
+    // database transaction. Kept apart from signing_key_version so committed key revisions
+    // stay monotonic and never name two different stored key states.
+    signing_key_claim_id: uuid(),
+    signing_key_claim_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

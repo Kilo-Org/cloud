@@ -1,8 +1,8 @@
 import 'server-only';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { user_github_app_tokens } from '@kilocode/db/schema';
 import {
   GitHubIdentityConflictError,
@@ -157,11 +157,29 @@ type SigningKeyUpdateResult = {
 };
 
 type SigningKeyTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type SigningKeyRow = typeof user_github_app_tokens.$inferSelect;
+
+type SigningKeyClaim = {
+  kiloUserId: string;
+  authorizationId: string;
+  expectedVersion: number;
+  token: string;
+};
+
+const SIGNING_KEY_CLAIM_TTL_MS = 2 * 60 * 1000;
+
+function hasActiveSigningKeyClaim(row: SigningKeyRow): boolean {
+  return (
+    row.signing_key_claim_id !== null &&
+    row.signing_key_claim_expires_at !== null &&
+    new Date(row.signing_key_claim_expires_at).getTime() > Date.now()
+  );
+}
 
 async function selectLockedSigningKeyRow(
-  tx: SigningKeyTransaction,
+  tx: DrizzleConnection,
   input: SigningKeyWrite
-): Promise<typeof user_github_app_tokens.$inferSelect> {
+): Promise<SigningKeyRow> {
   const [row] = await tx
     .select()
     .from(user_github_app_tokens)
@@ -183,9 +201,11 @@ async function selectLockedSigningKeyRow(
 
 async function applySigningKeyUpdate(
   tx: SigningKeyTransaction,
-  row: typeof user_github_app_tokens.$inferSelect,
-  input: SigningKeyWrite,
-  update: SigningKeyUpdate
+  row: SigningKeyRow,
+  expectedVersion: number,
+  nextVersion: number,
+  update: SigningKeyUpdate,
+  claimToken?: string
 ): Promise<SigningKeyUpdateResult> {
   if (update.signing_key_encrypted !== null) {
     throw new Error('private key upload is no longer supported');
@@ -194,13 +214,18 @@ async function applySigningKeyUpdate(
     .update(user_github_app_tokens)
     .set({
       ...update,
-      signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+      signing_key_version: nextVersion,
+      signing_key_claim_id: null,
+      signing_key_claim_expires_at: null,
       updated_at: new Date().toISOString(),
     })
     .where(
       and(
         eq(user_github_app_tokens.id, row.id),
-        eq(user_github_app_tokens.signing_key_version, input.expected.signingKeyVersion)
+        eq(user_github_app_tokens.signing_key_version, expectedVersion),
+        claimToken === undefined
+          ? undefined
+          : eq(user_github_app_tokens.signing_key_claim_id, claimToken)
       )
     )
     .returning({
@@ -240,13 +265,100 @@ async function updateUserSigningKey(
     return await db.transaction(async tx => {
       await lockGitHubIdentityWrites(tx, input.kiloUserId);
       const row = await selectLockedSigningKeyRow(tx, input);
-      return applySigningKeyUpdate(tx, row, input, update);
+      return applySigningKeyUpdate(
+        tx,
+        row,
+        input.expected.signingKeyVersion,
+        input.expected.signingKeyVersion + 1,
+        update
+      );
     });
   } catch (error) {
     if (error instanceof GitHubIdentityConflictError) {
       throw signingKeyDenied('connection_conflict');
     }
     throw error;
+  }
+}
+
+/**
+ * Reserves a short-lived generation claim in a short transaction so concurrent
+ * requests for the same revision cannot both create a KMS key. The claim leaves
+ * the stored key and its committed revision untouched until the KMS response is
+ * persisted. An expired claim can be taken over by a later request.
+ */
+async function claimSigningKeyGeneration(input: SigningKeyWrite): Promise<SigningKeyClaim> {
+  try {
+    return await db.transaction(async tx => {
+      await lockGitHubIdentityWrites(tx, input.kiloUserId);
+      const row = await selectLockedSigningKeyRow(tx, input);
+      requireConnectedAuthorization(row);
+      if (hasActiveSigningKeyClaim(row)) {
+        throw signingKeyDenied('connection_conflict');
+      }
+      const now = Date.now();
+      const token = crypto.randomUUID();
+      const [claimed] = await tx
+        .update(user_github_app_tokens)
+        .set({
+          signing_key_claim_id: token,
+          signing_key_claim_expires_at: new Date(now + SIGNING_KEY_CLAIM_TTL_MS).toISOString(),
+          updated_at: new Date(now).toISOString(),
+        })
+        .where(
+          and(
+            eq(user_github_app_tokens.id, row.id),
+            eq(user_github_app_tokens.signing_key_version, input.expected.signingKeyVersion)
+          )
+        )
+        .returning({ id: user_github_app_tokens.id });
+      if (!claimed) throw signingKeyDenied('connection_conflict');
+      return {
+        kiloUserId: input.kiloUserId,
+        authorizationId: row.id,
+        expectedVersion: input.expected.signingKeyVersion,
+        token,
+      };
+    });
+  } catch (error) {
+    if (error instanceof GitHubIdentityConflictError) {
+      throw signingKeyDenied('connection_conflict');
+    }
+    throw error;
+  }
+}
+
+/**
+ * Releases a claim that never stored its key without changing the committed
+ * revision. Matching the claim token keeps a later claim or a committed key
+ * untouched when this transaction's acknowledgement or release is delayed.
+ */
+async function releaseSigningKeyClaim(claim: SigningKeyClaim): Promise<void> {
+  try {
+    await db.transaction(async tx => {
+      await lockGitHubIdentityWrites(tx, claim.kiloUserId);
+      await tx
+        .update(user_github_app_tokens)
+        .set({
+          signing_key_claim_id: null,
+          signing_key_claim_expires_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .where(
+          and(
+            eq(user_github_app_tokens.id, claim.authorizationId),
+            eq(user_github_app_tokens.signing_key_version, claim.expectedVersion),
+            eq(user_github_app_tokens.signing_key_claim_id, claim.token)
+          )
+        );
+    });
+  } catch {
+    logExceptInTest(
+      JSON.stringify({
+        event: 'github_user_signing_key_claim_release_failed',
+        errorCode: 'ReleaseFailed',
+      })
+    );
   }
 }
 
@@ -287,44 +399,73 @@ export async function generateGitHubUserSigningKey(
   await requireSigningKeyFeature(kiloUserId);
 
   const signingKeyWrite: SigningKeyWrite = { kiloUserId, expected: input.expected };
+  // Reject stale, in-flight or disconnected requests before consuming the create budget.
+  const preflightRow = await selectLockedSigningKeyRow(db, signingKeyWrite);
+  requireConnectedAuthorization(preflightRow);
+  if (hasActiveSigningKeyClaim(preflightRow)) {
+    throw signingKeyDenied('connection_conflict');
+  }
+  await enforceSigningKeyCreateRateLimit(kiloUserId);
+  const claim = await claimSigningKeyGeneration(signingKeyWrite);
+
   let createdForCleanup: { keyArn: string; publicKey: string } | null = null;
   let unregisteredKeyArn: string | undefined;
-  const { created, updated, updatedAt } = await db
-    .transaction(async tx => {
-      await lockGitHubIdentityWrites(tx, kiloUserId);
-      const row = await selectLockedSigningKeyRow(tx, signingKeyWrite);
-      requireConnectedAuthorization(row);
-      await enforceSigningKeyCreateRateLimit(kiloUserId);
 
-      const createdKey = await createSigningKey(keyArn => {
+  const outcome = await (async (): Promise<{
+    created: { keyArn: string; publicKey: string };
+    updated: SigningKeyUpdateResult;
+    updatedAt: string;
+  }> => {
+    try {
+      const created = await createSigningKey(keyArn => {
         unregisteredKeyArn = keyArn;
       });
-      createdForCleanup = createdKey;
-      const createdAt = new Date().toISOString();
-      const updatedRow = await applySigningKeyUpdate(tx, row, signingKeyWrite, {
-        signing_key_encrypted: null,
-        signing_key_kms_key_arn: createdKey.keyArn,
-        signing_public_key: createdKey.publicKey,
-        signing_key_updated_at: createdAt,
+      createdForCleanup = created;
+      const updatedAt = new Date().toISOString();
+      const updated = await db.transaction(async tx => {
+        await lockGitHubIdentityWrites(tx, kiloUserId);
+        const row = await selectLockedSigningKeyRow(tx, {
+          kiloUserId,
+          expected: {
+            authorizationId: claim.authorizationId,
+            signingKeyVersion: claim.expectedVersion,
+          },
+        });
+        requireConnectedAuthorization(row);
+        return applySigningKeyUpdate(
+          tx,
+          row,
+          claim.expectedVersion,
+          claim.expectedVersion + 1,
+          {
+            signing_key_encrypted: null,
+            signing_key_kms_key_arn: created.keyArn,
+            signing_public_key: created.publicKey,
+            signing_key_updated_at: updatedAt,
+          },
+          claim.token
+        );
       });
-      return { created: createdKey, updated: updatedRow, updatedAt: createdAt };
-    })
-    .catch(async error => {
+      return { created, updated, updatedAt };
+    } catch (error) {
+      await releaseSigningKeyClaim(claim);
       if (unregisteredKeyArn !== undefined) await retireUnusedKey(kiloUserId, unregisteredKeyArn);
       if (createdForCleanup !== null) await retireUnusedKey(kiloUserId, createdForCleanup.keyArn);
       if (error instanceof GitHubIdentityConflictError) {
         throw signingKeyDenied('connection_conflict');
       }
       throw error;
-    });
-  if (updated.retiredKmsKeyArn !== null) {
-    await completeGitHubSigningKeyCleanup(updated.retiredKmsKeyArn);
+    }
+  })();
+
+  if (outcome.updated.retiredKmsKeyArn !== null) {
+    await completeGitHubSigningKeyCleanup(outcome.updated.retiredKmsKeyArn);
   }
   return {
-    authorizationId: updated.authorizationId,
-    signingKeyVersion: updated.signingKeyVersion,
-    publicKey: created.publicKey,
-    updatedAt: normalizeTimestamp(updated.updatedAt) ?? updatedAt,
+    authorizationId: outcome.updated.authorizationId,
+    signingKeyVersion: outcome.updated.signingKeyVersion,
+    publicKey: outcome.created.publicKey,
+    updatedAt: normalizeTimestamp(outcome.updated.updatedAt) ?? outcome.updatedAt,
   };
 }
 

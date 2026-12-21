@@ -373,6 +373,8 @@ export async function revokeStoredGitHubUserAuthorization(
           signing_key_kms_key_arn: null,
           signing_public_key: null,
           signing_key_updated_at: null,
+          signing_key_claim_id: null,
+          signing_key_claim_expires_at: null,
           signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
         })
         .where(eq(user_github_app_tokens.id, row.id));

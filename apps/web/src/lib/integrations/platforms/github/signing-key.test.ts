@@ -221,15 +221,24 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
     expect(stored.signing_key_version).toBe(0);
     expect(stored.signing_key_kms_key_arn).toBeNull();
     expect(stored.signing_public_key).toBeNull();
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).resolves.toMatchObject({ signingKeyVersion: 1, publicKey: generatedKey.publicKey });
   });
 
   it('keeps the active key when the database commits but the client receives an error', async () => {
     const user = await insertTestUser();
     const row = await insertAuthorization(user.id);
     const transaction = db.transaction.bind(db);
-    const spy = jest.spyOn(db, 'transaction').mockImplementationOnce(async (callback, config) => {
-      await transaction(callback, config);
-      throw new Error('Commit acknowledgement lost');
+    let transactionCount = 0;
+    const spy = jest.spyOn(db, 'transaction').mockImplementation(async (callback, config) => {
+      transactionCount += 1;
+      const result = await transaction(callback, config);
+      if (transactionCount === 2) throw new Error('Commit acknowledgement lost');
+      return result;
     });
 
     try {
@@ -245,6 +254,43 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
     expect((await readAuthorization(row.id)).signing_key_kms_key_arn).toBe(KEY_ARN_1);
     expect(mockKms.scheduleKeyDeletion).not.toHaveBeenCalled();
     await expect(readCleanupRows()).resolves.toEqual([]);
+  });
+
+  it('runs the rate limit and KMS calls outside database transactions', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const transaction = db.transaction.bind(db);
+    const incr = mockRedis.incr.getMockImplementation()!;
+    let openTransactions = 0;
+    const redisTransactionCounts: number[] = [];
+    const kmsTransactionCounts: number[] = [];
+    mockRedis.incr.mockImplementation(async key => {
+      redisTransactionCounts.push(openTransactions);
+      return incr(key);
+    });
+    mockKms.createKey.mockImplementation(async () => {
+      kmsTransactionCounts.push(openTransactions);
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+    const spy = jest.spyOn(db, 'transaction').mockImplementation(async (callback, config) => {
+      openTransactions += 1;
+      try {
+        return await transaction(callback, config);
+      } finally {
+        openTransactions -= 1;
+      }
+    });
+
+    try {
+      await generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(redisTransactionCounts).toEqual([0]);
+    expect(kmsTransactionCounts).toEqual([0]);
   });
 
   it('keeps the unused key in the outbox when public-key retrieval and retirement fail', async () => {
@@ -449,6 +495,113 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
     expect(rejected[0].reason).toMatchObject({ reason: 'connection_conflict' });
     expect(mockKms.createKey).toHaveBeenCalledTimes(1);
     expect((await readAuthorization(row.id)).signing_key_version).toBe(1);
+  });
+
+  it('keeps the stored key and revision visible unchanged while generation is in flight', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      signalStarted = resolve;
+    });
+    let releaseKms!: () => void;
+    const kmsGate = new Promise<void>(resolve => {
+      releaseKms = resolve;
+    });
+    mockKms.createKey.mockImplementationOnce(async () => {
+      signalStarted();
+      await kmsGate;
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    const pending = generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    await started;
+
+    const inFlight = await readAuthorization(row.id);
+    expect(inFlight.signing_key_version).toBe(0);
+    expect(inFlight.signing_key_kms_key_arn).toBeNull();
+    expect(inFlight.signing_public_key).toBeNull();
+
+    releaseKms();
+    await expect(pending).resolves.toMatchObject({ signingKeyVersion: 1 });
+    await expect(
+      removeGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'connection_conflict' });
+    const stored = await readAuthorization(row.id);
+    expect(stored.signing_key_version).toBe(1);
+    expect(stored.signing_key_kms_key_arn).toBe(KEY_ARN_1);
+    expect(stored.signing_public_key).toBe(generatedKey.publicKey);
+  });
+
+  it('lets a removal commit while generation is in flight and retires the unused key', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    let removal: Promise<unknown> | undefined;
+    mockKms.createKey.mockImplementationOnce(async () => {
+      const attempt = removeGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      });
+      removal = attempt;
+      void attempt.catch(() => undefined);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          attempt,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('removal was blocked while generation was in flight')),
+              2000
+            );
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    try {
+      await expect(
+        generateGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: 0 },
+        })
+      ).rejects.toMatchObject({ reason: 'connection_conflict' });
+      const stored = await readAuthorization(row.id);
+      expect(stored.signing_key_version).toBe(1);
+      expect(stored.signing_key_kms_key_arn).toBeNull();
+      expect(stored.signing_public_key).toBeNull();
+      expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledWith(KEY_ARN_1);
+      await expect(readCleanupRows()).resolves.toEqual([]);
+    } finally {
+      await removal?.catch(() => undefined);
+    }
+  });
+
+  it('takes over an expired generation claim without changing the stored key', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    await db
+      .update(user_github_app_tokens)
+      .set({
+        signing_key_claim_id: crypto.randomUUID(),
+        signing_key_claim_expires_at: new Date(Date.now() - 60_000).toISOString(),
+      })
+      .where(eq(user_github_app_tokens.id, row.id));
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).resolves.toMatchObject({ signingKeyVersion: 1, publicKey: generatedKey.publicKey });
+    const stored = await readAuthorization(row.id);
+    expect(stored.signing_key_version).toBe(1);
+    expect(stored.signing_key_claim_id).toBeNull();
+    expect(stored.signing_key_claim_expires_at).toBeNull();
+    expect(stored.signing_key_kms_key_arn).toBe(KEY_ARN_1);
   });
 
   it('rate-limits KMS key creation per user across replacement and removal', async () => {

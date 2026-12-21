@@ -29,26 +29,28 @@ export function validateEmbeddingDimensions(
 }
 
 /**
- * Build the upstream request body for the target provider.
- * Strips the deprecated `user` field (replaced by `safety_identifier`),
- * native Mistral fields that upstream providers (OpenRouter, Vercel) don't understand,
- * and any client `providerOptions`, which only the gateway may set.
+ * Build the upstream request body for the target provider from an explicit
+ * allowlist of supported fields. Deprecated `user`, native Mistral fields
+ * (OpenRouter and Vercel don't understand them), client/routing controls
+ * (`providerOptions`, `models`, `fallbacks`), paid server features, and any
+ * unknown caller properties are never forwarded upstream.
  * Catalog dimensions for fixed-width models describe local storage shape only.
  */
 export function buildUpstreamBody(
   body: EmbeddingProxyRequest & { user?: string },
   requestedModel = body.model
 ): Record<string, unknown> {
-  const {
-    output_dtype: _,
-    output_dimension: __,
-    user: ___,
-    providerOptions: _____,
-    models: ______,
-    fallbacks: _______,
-    ...upstreamBody
-  } = body;
-  if (getKiloEmbeddingModel(requestedModel)?.dimensionMode !== 'fixed') return upstreamBody;
-  const { dimensions: ____, ...fixedBody } = upstreamBody;
-  return fixedBody;
+  const fixedDimensions = getKiloEmbeddingModel(requestedModel)?.dimensionMode === 'fixed';
+  const upstreamBody: Record<string, unknown> = {
+    model: body.model,
+    input: body.input,
+  };
+  if (body.encoding_format !== undefined) upstreamBody.encoding_format = body.encoding_format;
+  if (!fixedDimensions && body.dimensions !== undefined) upstreamBody.dimensions = body.dimensions;
+  if (body.safety_identifier !== undefined) {
+    upstreamBody.safety_identifier = body.safety_identifier;
+  }
+  if (body.provider !== undefined) upstreamBody.provider = body.provider;
+  if (body.input_type !== undefined) upstreamBody.input_type = body.input_type;
+  return upstreamBody;
 }

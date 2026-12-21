@@ -86,6 +86,23 @@ describe('buildUpstreamBody', () => {
     }
   );
 
+  it.each([
+    ['plugins', [{ id: 'web' }]],
+    ['tools', [{ type: 'function' }]],
+    ['tool_choice', 'auto'],
+    ['route', 'fallback'],
+    ['unknown_field', 'value'],
+  ])('should strip unsupported caller %s field', (field, value) => {
+    const result = buildUpstreamBody({
+      model: 'openai/text-embedding-3-small',
+      input: 'hello',
+      [field]: value,
+    });
+
+    expect(result).toEqual({ model: 'openai/text-embedding-3-small', input: 'hello' });
+    expect(result).not.toHaveProperty(field);
+  });
+
   it('should strip client providerOptions', () => {
     expect(
       buildUpstreamBody({

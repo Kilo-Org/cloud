@@ -1,4 +1,3 @@
-/* oxlint-disable unicorn/filename-case -- the file name mirrors the Expo native module it loads */
 import { requireNativeModule } from 'expo';
 
 import  { type TerminalSize } from './terminal.types';

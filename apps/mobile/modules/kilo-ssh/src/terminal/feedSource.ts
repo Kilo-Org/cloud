@@ -1,4 +1,3 @@
-/* oxlint-disable unicorn/filename-case -- the file name mirrors the native feed source it wraps */
 import nativeModule from './ReactNativeSshTerminalModule';
 import  { type TerminalSize } from './terminal.types';
 

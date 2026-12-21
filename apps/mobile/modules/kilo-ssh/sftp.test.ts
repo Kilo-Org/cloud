@@ -119,7 +119,7 @@ describe('sftp transfers', () => {
   });
 
   it('delivers progress for its own transfer only and removes the listener', async () => {
-    const onProgress = vi.fn(() => {});
+    const onProgress = vi.fn<(progress: { transferred: number; total: number | null }) => void>();
     const listeners: ((event: {
       transferId: string;
       transferred: number;

@@ -1,6 +1,4 @@
-/* oxlint-disable unicorn/filename-case -- the file name mirrors the Expo native module it loads */
-import type { NativeModule} from 'expo';
-import { requireNativeModule } from 'expo';
+import { type NativeModule, requireNativeModule } from 'expo';
 
 import  {
   type GeneratedKey,

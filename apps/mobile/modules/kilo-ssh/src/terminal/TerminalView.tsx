@@ -1,4 +1,3 @@
-/* oxlint-disable unicorn/filename-case -- the file name mirrors the native terminal view component */
 import { requireNativeView } from 'expo';
 import { forwardRef, type Ref, useMemo } from 'react';
 

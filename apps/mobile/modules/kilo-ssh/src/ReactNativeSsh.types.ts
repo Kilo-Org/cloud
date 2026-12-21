@@ -1,4 +1,3 @@
-/* oxlint-disable unicorn/filename-case -- the file name mirrors the Expo native module it types */
 /**
  * An OpenSSH-encoded Ed25519 key pair produced by the Rust core.
  *

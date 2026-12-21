@@ -29,6 +29,11 @@ export const UTS_SIGNER_KEYS_ENTRYPOINT = 'SignerKeys';
  */
 export const UTS_SIGNER_KEYS_HOLD_MS = 24 * 60 * 60 * 1000;
 
+/** Key-set shard copy freshness and verifier unknown-`kid` recheck interval (design 3, 5.7). */
+export const UTS_KEY_SET_COPY_MS = 5 * 1000;
+/** Deadline of every `SignerKeys` entrypoint-to-shard call, retries included, and read lease. */
+export const UTS_KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
+
 /** The public keys one signer object publishes: its current key, its next key, retired keys. */
 export type SignerPublicKeys = { signer: number; keys: UtsPublicJwk[] };
 

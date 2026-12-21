@@ -71,12 +71,12 @@ export function isVercelExchangedFunctionToken(
   if (expectedIssuer !== undefined) {
     if (!expectedIssuer.startsWith(VERCEL_ISSUER_PREFIX)) return false;
     teamSlug = vercelTeamSlug(expectedIssuer.slice(VERCEL_ISSUER_PREFIX.length));
-    if (teamSlug === null || claims.iss !== expectedIssuer) return false;
+    if (teamSlug === null || claims['iss'] !== expectedIssuer) return false;
   } else {
-    teamSlug = vercelTeamSlug(claims.owner);
-    if (teamSlug === null || claims.iss !== `${VERCEL_ISSUER_PREFIX}${teamSlug}`) return false;
+    teamSlug = vercelTeamSlug(claims['owner']);
+    if (teamSlug === null || claims['iss'] !== `${VERCEL_ISSUER_PREFIX}${teamSlug}`) return false;
   }
-  const act = claims.act;
+  const act = claims['act'];
   if (typeof act !== 'object' || act === null || Array.isArray(act) || 'act' in act) return false;
   return 'aud' in act && act.aud === `${VERCEL_DEFAULT_AUDIENCE_PREFIX}${teamSlug}`;
 }
@@ -87,8 +87,8 @@ export function isVercelExchangedFunctionToken(
  * Cache partition with preview, so the token must stay out of the shared cache.
  */
 export function isVercelCustomEnvironment(claims: Record<string, unknown>): boolean {
-  if (claims.custom_environment_id !== undefined) return true;
-  return claims.environment !== 'preview' && claims.environment !== 'production';
+  if (claims['custom_environment_id'] !== undefined) return true;
+  return claims['environment'] !== 'preview' && claims['environment'] !== 'production';
 }
 
 /**

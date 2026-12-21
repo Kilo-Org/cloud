@@ -176,6 +176,7 @@ export type CloneInput = {
   createdOnPlatform?: string;
   branch?: string;
   branchMode?: ControlPlaneRouteSpec['branchMode'];
+  baseSha?: string;
   git: RepositoryGit | undefined;
   directory: string;
   cloneCwd?: string;

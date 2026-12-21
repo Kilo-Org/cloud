@@ -9,6 +9,7 @@ import { logExceptInTest, errorExceptInTest } from '@kilocode/web-shared/lib/uti
 import crypto from 'crypto';
 import { isUniqueViolation } from '@/lib/db-errors';
 import type { BotType } from './types';
+import { internalBotAccountIssue, type InternalBotAccountIssue } from './eligibility';
 import {
   BOT_EMAIL_DOMAIN,
   generateBotUserId,
@@ -313,6 +314,18 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
   }
 }
 
+function internalBotUnusableMessage(id: string, issue: InternalBotAccountIssue): string {
+  switch (issue) {
+    case 'not-an-internal-bot-id':
+    case 'not-a-bot':
+      return `User ${id} exists but is not a bot`;
+    case 'blocked':
+      return `Bot user ${id} is blocked`;
+    case 'missing-api-token-pepper':
+      return `Bot user ${id} has no API token pepper`;
+  }
+}
+
 /** The `bot-internal-<slug>` id is taken by a row that cannot be used as an internal bot. */
 export class InternalBotUnusableError extends Error {
   constructor(message: string) {
@@ -350,14 +363,12 @@ export async function ensureInternalBotUser(input: {
       .where(eq(kilocode_users.id, id))
       .for('update')
       .limit(1);
-    if (!user || !user.is_bot) {
+    if (!user) {
       throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
     }
-    if (isBlockedBotUser(user)) {
-      throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
-    }
-    if (!user.api_token_pepper?.trim()) {
-      throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
+    const accountIssue = internalBotAccountIssue(user);
+    if (accountIssue !== null) {
+      throw new InternalBotUnusableError(internalBotUnusableMessage(id, accountIssue));
     }
     if (user.is_admin || user.is_super_admin) {
       throw new InternalBotUnusableError(`Bot user ${id} is staff`);

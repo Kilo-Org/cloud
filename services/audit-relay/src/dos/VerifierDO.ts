@@ -123,8 +123,9 @@ export class VerifierDO extends DurableObject<Env> {
         ? stored
         : reconcileHolesToFloor(stored, floor, stored.legacyFloorUnfinished === true);
     let legacyFloor = floor;
-    const previouslyInitialized = stored !== undefined || savedFloor !== undefined;
-    if (previouslyInitialized && (savedFloor !== floor || state !== stored)) {
+    // Skip the pre-commit once state is canonical: only a lingering legacy checkpoint or a
+    // reconciliation change needs an atomic rewrite before scanning.
+    if (state !== stored || (savedFloor !== undefined && savedFloor !== floor)) {
       this.commitCheckpoint(state, floor);
     }
     if (state === undefined) {

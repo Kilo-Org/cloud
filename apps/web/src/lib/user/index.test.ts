@@ -100,6 +100,8 @@ import {
   cli_sessions_v2,
   session_closed_turns,
   cli_session_retirements,
+  cliSessions,
+  app_reported_messages,
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
@@ -4202,6 +4204,91 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('deletes owned and session-linked reported messages without touching another account', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const userSessionId = crypto.randomUUID();
+      const otherSessionId = crypto.randomUUID();
+      await db.insert(cliSessions).values([
+        { session_id: userSessionId, kilo_user_id: user.id, title: 'Deleted account session' },
+        { session_id: otherSessionId, kilo_user_id: other.id, title: 'Other account session' },
+      ]);
+      const [owned, legacy, otherOwned, otherLegacy] = await db
+        .insert(app_reported_messages)
+        .values([
+          {
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'owned report' },
+            kilo_user_id: user.id,
+          },
+          {
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'legacy session report' },
+            cli_session_id: userSessionId,
+          },
+          {
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'other owned report' },
+            kilo_user_id: other.id,
+          },
+          {
+            report_type: 'unparsed',
+            signature: {},
+            message: { text: 'other legacy report' },
+            cli_session_id: otherSessionId,
+          },
+        ])
+        .returning({
+          report_id: app_reported_messages.report_id,
+          kilo_user_id: app_reported_messages.kilo_user_id,
+          cli_session_id: app_reported_messages.cli_session_id,
+        });
+      if (!owned || !legacy || !otherOwned || !otherLegacy) {
+        throw new Error('Missing inserted reported messages');
+      }
+
+      try {
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+        const remaining = await db
+          .select()
+          .from(app_reported_messages)
+          .where(
+            inArray(app_reported_messages.report_id, [
+              owned.report_id,
+              legacy.report_id,
+              otherOwned.report_id,
+              otherLegacy.report_id,
+            ])
+          );
+        expect(remaining.map(row => row.report_id).sort()).toEqual(
+          [otherOwned.report_id, otherLegacy.report_id].sort()
+        );
+        expect(
+          remaining.every(
+            row => row.kilo_user_id === other.id || row.cli_session_id === otherSessionId
+          )
+        ).toBe(true);
+      } finally {
+        await db
+          .delete(app_reported_messages)
+          .where(
+            inArray(app_reported_messages.report_id, [
+              owned.report_id,
+              legacy.report_id,
+              otherOwned.report_id,
+              otherLegacy.report_id,
+            ])
+          );
+        await db
+          .delete(cliSessions)
+          .where(inArray(cliSessions.session_id, [userSessionId, otherSessionId]));
+      }
+    });
 
     it('erases closed-turn attribution only for the deleted account', async () => {
       const user = await insertTestUser();

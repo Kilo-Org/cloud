@@ -120,8 +120,12 @@
  *      than the account's own column names. The export no longer reads the primary at all,
  *      so every field in the file is as of the same snapshot.
  *
+ *  10  the `app_reported_messages` source (the reported message metadata, serialized
+ *      message and signature payloads). Personal exports only; the source has no
+ *      organization reading.
+ *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 9;
+export const EXPORT_FILE_SCHEMA_VERSION = 10;

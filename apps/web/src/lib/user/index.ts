@@ -209,6 +209,8 @@ import {
   cli_sessions_v2,
   session_closed_turns,
   cli_session_retirements,
+  app_reported_messages,
+  cliSessions,
   web_session_revoked_sessions,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
@@ -2522,6 +2524,22 @@ export async function anonymizeCloudUserData(
     ), updated_at = now()
   `);
   await tx.delete(user_data_exports).where(eq(user_data_exports.kilo_user_id, userId));
+  // Reported messages carry raw chat payloads. Remove rows owned by the account and
+  // legacy rows still linked through one of the account's CLI sessions.
+  await tx
+    .delete(app_reported_messages)
+    .where(
+      or(
+        eq(app_reported_messages.kilo_user_id, userId),
+        inArray(
+          app_reported_messages.cli_session_id,
+          tx
+            .select({ sessionId: cliSessions.session_id })
+            .from(cliSessions)
+            .where(eq(cliSessions.kilo_user_id, userId))
+        )
+      )
+    );
   await tx
     .delete(cloud_agent_workspace_folders)
     .where(eq(cloud_agent_workspace_folders.kilo_user_id, userId));

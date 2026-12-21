@@ -117,6 +117,11 @@
       "path": "/api/cron/cleanup-pr-watches",
       "requestMethod": "GET"
     },
+    "cleanup-app-reported-messages": {
+      "schedule": "30 5 * * *",
+      "path": "/api/cron/cleanup-app-reported-messages",
+      "requestMethod": "GET"
+    },
     "kilo-pass-yearly-monthly-base": {
       "schedule": "0 * * * *",
       "path": "/api/cron/kilo-pass-yearly-monthly-base",

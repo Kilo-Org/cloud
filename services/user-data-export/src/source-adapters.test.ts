@@ -181,6 +181,7 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'appReportedMessageUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -357,6 +358,7 @@ describe('warehouse availability probe', () => {
       'users',
       'app_builder_projects',
       'app_builder_messages',
+      'app_reported_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
       'system_prompt_prefix',
@@ -424,6 +426,7 @@ describe('source adapters', () => {
       'kilocode_users',
       'app_builder_projects',
       'app_builder_messages',
+      'app_reported_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
       'system_prompt_prefix',
@@ -641,6 +644,122 @@ describe('source adapters', () => {
   it('reads fewer message rows per page than the default', () => {
     const messages = requireAdapter(harness().adapters, 'app_builder_messages');
     expect(messages.pageSize).toBe(500);
+  });
+
+  it('exports reported app messages with serialized payloads keyed by report_id', async () => {
+    const { adapters, warehouseCalls } = harness([
+      {
+        report_id: 'report-1',
+        report_type: 'unparsed',
+        message: { role: 'user', text: 'reported' },
+        signature: { text: 'string' },
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        cli_session_id: 'session-1',
+        created_at: '2026-08-08T13:00:00.000Z',
+      },
+    ]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, 1]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('report_id::text > $2::text');
+    expect(page?.nextCursor).toEqual({ key: ['report-1'] });
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'message',
+        value: '{"role":"user","text":"reported"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'signature',
+        value: '{"text":"string"}',
+      },
+      { source: 'app_reported_messages', id: 'report-1', field: 'mode', value: 'code' },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'model',
+        value: 'openai/gpt-4.1',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'cli_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'created_at',
+        value: '2026-08-08T13:00:00.000Z',
+      },
+    ]);
+
+    const second = harness([
+      {
+        report_id: 'report-2',
+        report_type: 'unstyled',
+        message: null,
+        signature: null,
+        mode: null,
+        model: null,
+        cli_session_id: null,
+        created_at: null,
+      },
+    ]);
+    const secondPage = await requireAdapter(second.adapters, 'app_reported_messages').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['report-1'] },
+    });
+    expect(second.warehouseCalls[0]?.values).toEqual(['owner-user', 'report-1', 100]);
+    expect(secondPage?.nextCursor).toBeNull();
+    expect(secondPage?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-2',
+        field: 'report_type',
+        value: 'unstyled',
+      },
+      { source: 'app_reported_messages', id: 'report-2', field: 'message', value: null },
+      { source: 'app_reported_messages', id: 'report-2', field: 'signature', value: null },
+      { source: 'app_reported_messages', id: 'report-2', field: 'mode', value: null },
+      { source: 'app_reported_messages', id: 'report-2', field: 'model', value: null },
+      { source: 'app_reported_messages', id: 'report-2', field: 'cli_session_id', value: null },
+      { source: 'app_reported_messages', id: 'report-2', field: 'created_at', value: null },
+    ]);
+  });
+
+  it('refuses an organization read of reported app messages rather than returning nothing', async () => {
+    const { adapters } = harness([
+      {
+        report_id: 'report-1',
+        report_type: 'unparsed',
+        message: {},
+        signature: {},
+        mode: null,
+        model: null,
+        cli_session_id: null,
+        created_at: null,
+      },
+    ]);
+
+    await expect(
+      requireAdapter(adapters, 'app_reported_messages').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
   });
 
   // The sync metadata was dropped from this projection on request. The table does hold

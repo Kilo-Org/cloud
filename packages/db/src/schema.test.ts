@@ -1,7 +1,9 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Client } from 'pg';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as schema from './schema';
 import { SCHEMA_CHECK_ENUMS } from './schema';
@@ -21,6 +23,42 @@ const schemaTestDb = createDrizzleClient({
   connectionString: computeDatabaseUrl(),
   poolConfig: { application_name: 'db-schema-test', max: 1 },
 });
+
+beforeAll(async () => {
+  const workerUrl = computeDatabaseUrl();
+  const parsedWorkerUrl = new URL(workerUrl);
+  const workerDatabase = decodeURIComponent(parsedWorkerUrl.pathname.slice(1));
+  const workerId = process.env.JEST_WORKER_ID || '1';
+  const suffix = `-${workerId}`;
+  const baseDatabase = workerDatabase.endsWith(suffix)
+    ? workerDatabase.slice(0, -suffix.length)
+    : workerDatabase;
+  const adminUrl = new URL(workerUrl);
+  adminUrl.pathname = `/${baseDatabase}`;
+
+  const admin = new Client({ connectionString: adminUrl.toString() });
+  await admin.connect();
+  try {
+    const existing = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [
+      workerDatabase,
+    ]);
+    if (existing.rowCount === 0) {
+      const quoted = workerDatabase.replace(/"/g, '""');
+      await admin.query(`CREATE DATABASE "${quoted}"`);
+    }
+  } finally {
+    await admin.end();
+  }
+
+  const { rows } = await schemaTestDb.pool.query<{ name: string | null }>(
+    "SELECT to_regclass('public.kilocode_users')::text AS name"
+  );
+  if (!rows[0]?.name) {
+    await migrate(schemaTestDb.db, {
+      migrationsFolder: path.join(__dirname, 'migrations'),
+    });
+  }
+}, 60_000);
 
 afterAll(async () => {
   await schemaTestDb.pool.end();

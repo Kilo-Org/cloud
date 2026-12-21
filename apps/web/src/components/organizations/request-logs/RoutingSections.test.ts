@@ -128,7 +128,12 @@ describe('RoutingSections Auto routing', () => {
       expect(document.body.textContent).toContain('Best accuracy');
       expect(document.body.textContent).toContain('Configured strategy: Cheapest (organization)');
       expect(document.body.textContent).toContain('confidence in the task classification was low');
-      expect(document.body.textContent).not.toContain('Average benchmark cost');
+      const headings = document.querySelectorAll('[aria-label="Auto routing candidates"] th');
+      expect([...headings].map(heading => heading.textContent)).toEqual([
+        'Model',
+        'Benchmark accuracy',
+        'Estimated cost',
+      ]);
       expect(document.body.textContent).toContain('Showing 2 of 12 candidates.');
       expect(candidateRows(document)).toEqual([
         expect.stringContaining('OpenAI API key'),
@@ -136,6 +141,19 @@ describe('RoutingSections Auto routing', () => {
       ]);
     }
   );
+
+  it('keeps provider selection but hides Auto candidates for metadata-only views', () => {
+    const html = renderToStaticMarkup(
+      createElement(RoutingSections, {
+        metadata: {
+          status: 'available',
+          routing: { ...routing([]), kilo: { routing_candidates: candidates } },
+        },
+      })
+    );
+    expect(html).toContain('Provider selection');
+    expect(html).not.toContain('Auto routing candidates');
+  });
 
   it('shows no Auto section when the candidate list is empty or absent', () => {
     for (const kilo of [undefined, { routing_candidates: [] }]) {
@@ -174,6 +192,9 @@ describe('RoutingSections Auto routing', () => {
       { ...routing([]), kilo: { routing_candidates: candidates } },
       { ...decision, routing_candidate_count: candidates.length }
     );
+    expect(
+      document.querySelectorAll('[aria-label="Auto routing candidates"] tbody tr')
+    ).toHaveLength(candidates.length);
     expect(document.body.textContent).not.toContain('Showing');
   });
 

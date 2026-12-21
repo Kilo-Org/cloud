@@ -100,13 +100,15 @@ export function RoutingSections({
 }) {
   return (
     <>
-      <AutoRoutingSection
-        decision={request?.auto_routing}
-        servedModel={request?.model}
-        candidates={
-          metadata.status === 'available' ? metadata.routing.kilo?.routing_candidates : undefined
-        }
-      />
+      {request && (
+        <AutoRoutingSection
+          decision={request.auto_routing}
+          servedModel={request.model}
+          candidates={
+            metadata.status === 'available' ? metadata.routing.kilo?.routing_candidates : undefined
+          }
+        />
+      )}
       <ProviderSections metadata={metadata} />
     </>
   );

@@ -475,6 +475,88 @@ export async function finishEmailSignIn(
     : { ...result, returnTo: proof.returnTo };
 }
 
+export type TierACodeRequest = {
+  address: 'current' | 'new';
+  emailHash: Uint8Array | null;
+  codeHash: Uint8Array | null;
+};
+
+/**
+ * Checks Tier A email codes in one statement. Each address locks its newest pending code FOR
+ * UPDATE in request order, compares the code hash with IS NOT DISTINCT FROM semantics, and
+ * increments every mismatched code's attempts in one batched UPDATE. Matched codes stay pending
+ * when another requested address fails, and the returned ids line up with `requests`.
+ */
+export async function useTierACodes(
+  tx: UtsDb,
+  accountId: string,
+  requests: readonly TierACodeRequest[]
+): Promise<(string | null)[]> {
+  const active = requests.flatMap((request, index) =>
+    request.emailHash === null
+      ? []
+      : [
+          {
+            address: request.address,
+            emailHash: request.emailHash,
+            codeHash: request.codeHash,
+            index,
+          },
+        ]
+  );
+  if (active.length === 0) return requests.map(() => null);
+  const c = emailCodes;
+  const values = sql.join(
+    active.map(
+      request => sql`(${request.address}::uts.email_code_address,
+        ${bytes(request.emailHash)}::uts.sha256,
+        ${request.codeHash === null ? null : bytes(request.codeHash)}::uts.sha256,
+        ${request.index}::integer)`
+    ),
+    sql`, `
+  );
+  const { rows } = await tx.execute<{ source_index: number; id: string | null }>(sql`
+    with requested as materialized (
+      select * from (values ${values}) as request(address, email_hash, code_hash, source_index)
+      order by source_index
+    ), locked as (
+      select request.source_index, request.address, code.id, code.attempts,
+        (code.code_hash is not distinct from request.code_hash) as correct
+      from requested as request
+      cross join lateral (
+        select ${c.id}, ${c.codeHash}, ${c.attempts}
+        from ${c}
+        where ${c.emailHash} = request.email_hash
+          and ${c.purpose} = 'tier_a'
+          and ${c.address} = request.address
+          and ${c.status} = 'pending'
+          and ${c.accountId} = ${accountId}
+          and ${c.expiresAt} > now()
+        order by ${c.createdAt} desc
+        limit 1
+        for update
+      ) as code
+      order by request.source_index
+    ), failed as (
+      update ${c}
+      set ${col(c.attempts)} = ${c.attempts} + 1,
+        ${col(c.status)} = case when ${c.attempts} + 1 >= 5
+          then 'exhausted'::uts.email_code_status else 'pending'::uts.email_code_status end
+      from locked
+      where locked.id = ${c.id} and not locked.correct
+      returning ${c.id}
+    )
+    select locked.source_index,
+      case when locked.correct then locked.id::text else null end as id
+    from locked
+    left join failed on failed.id = locked.id
+    order by locked.source_index
+  `);
+  const ids: (string | null)[] = requests.map(() => null);
+  for (const row of rows) ids[row.source_index] = row.id;
+  return ids;
+}
+
 export async function useTierACode(
   tx: UtsDb,
   accountId: string,
@@ -482,34 +564,6 @@ export async function useTierACode(
   emailHash: Uint8Array | null,
   codeHash: Uint8Array | null
 ) {
-  if (emailHash === null) return null;
-  const c = emailCodes;
-  const [code] = await tx
-    .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
-    .from(c)
-    .where(
-      and(
-        eq(c.emailHash, bytes(emailHash)),
-        eq(c.purpose, 'tier_a'),
-        eq(c.address, address),
-        eq(c.status, 'pending'),
-        eq(c.accountId, accountId),
-        gt(c.expiresAt, now)
-      )
-    )
-    .orderBy(desc(c.createdAt))
-    .limit(1)
-    .for('update');
-  if (!code) return null;
-  const correct =
-    code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
-  if (!correct) {
-    const attempts = code.attempts + 1;
-    await tx
-      .update(c)
-      .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
-      .where(eq(c.id, code.id));
-    return null;
-  }
-  return code.id;
+  const [id] = await useTierACodes(tx, accountId, [{ address, emailHash, codeHash }]);
+  return id ?? null;
 }

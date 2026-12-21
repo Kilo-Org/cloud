@@ -3,10 +3,6 @@ import { waitUntil } from '@vercel/functions';
 import { and, eq, inArray } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
 import { NextResponse } from 'next/server';
-import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
   BOUNCER_WATCH_BOT,
@@ -31,12 +27,8 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { BENCHMARK_BOT, isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
 
-const BENCHMARK_BOT = {
-  workload: 'auto-routing-benchmark',
-  userId: DEFAULT_BENCHMARK_USER_ID,
-  organizationId: DEFAULT_BENCHMARK_ORG_ID,
-} as const;
 type CatalogRoute = { kind: 'gateway' } | { kind: 'organization'; organizationId: string };
 type Audience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 const verifiers: Partial<Record<Audience, Verifier<false> | null>> = {};
@@ -143,15 +135,17 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
   if (verified.credential !== 'access_token') return refuse(401, 'invalid_token');
   const claims = verified.claims;
   if (
-    claims.bot_user !== true ||
-    claims.sub !== bot.userId ||
-    claims.client_id !== bot.workload ||
-    claims.req !== bot.workload ||
-    claims.act !== undefined ||
-    claims.sid !== undefined ||
-    claims.auth_time !== undefined ||
-    claims.amr !== undefined ||
-    claims.exp - claims.iat > UTS_ACCESS_TOKEN_LIFETIME_SECONDS
+    watch
+      ? claims.bot_user !== true ||
+        claims.sub !== bot.userId ||
+        claims.client_id !== bot.workload ||
+        claims.req !== bot.workload ||
+        claims.act !== undefined ||
+        claims.sid !== undefined ||
+        claims.auth_time !== undefined ||
+        claims.amr !== undefined ||
+        claims.exp - claims.iat > UTS_ACCESS_TOKEN_LIFETIME_SECONDS
+      : !isBenchmarkBotGrant(claims)
   ) {
     return refuse(403, 'insufficient_scope');
   }

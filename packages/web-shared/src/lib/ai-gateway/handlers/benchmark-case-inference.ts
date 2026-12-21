@@ -21,6 +21,7 @@ import {
   type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import { BENCHMARK_BOT } from '../../user/benchmark-bot-grant';
 import { productionStsRoute } from './production-sts-route';
 
 const route = productionStsRoute({
@@ -116,7 +117,7 @@ async function authenticateCaseInference(
     );
   const metadata = `resource_metadata="${metadataUrl}"`;
   const result = await route.authenticate(request, {
-    workload: 'auto-routing-benchmark',
+    workload: BENCHMARK_BOT.workload,
     legacy: async (authorization, mode) => {
       if (authorization?.includes(',')) return refused();
       try {

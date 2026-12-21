@@ -10,10 +10,16 @@ import type { VerifySuccess } from '@kilocode/verify';
 
 type AccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
 
-export const BENCHMARK_BOT_GRANT = {
+export const BENCHMARK_BOT = {
   workload: 'auto-routing-benchmark',
+  userId: DEFAULT_BENCHMARK_USER_ID,
   organizationId: DEFAULT_BENCHMARK_ORG_ID,
-  subjects: [DEFAULT_BENCHMARK_USER_ID],
+} as const;
+
+export const BENCHMARK_BOT_GRANT = {
+  workload: BENCHMARK_BOT.workload,
+  organizationId: BENCHMARK_BOT.organizationId,
+  subjects: [BENCHMARK_BOT.userId],
   maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
 } as const;
 

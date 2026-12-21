@@ -2523,6 +2523,95 @@ describe('Wave 2 Apple code revocation', () => {
     );
   }
 
+  type DelegatedCode = {
+    code: Buffer;
+    accountId: string;
+    serviceAccountId: string;
+    orgId: string;
+  };
+
+  async function insertDelegatedCode(
+    owner: pg.Client,
+    accountId: string,
+    serviceAccountId: string
+  ): Promise<DelegatedCode> {
+    const code = randomHash();
+    const orgId = randomUUID();
+    const clientId = `https://client.example.test/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'Example', '{https://client.example.test/callback}', '{}', now(),
+         now() + interval '1 hour')`,
+      [clientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, scopes, gate_pass_id, org_id, service_account_id)
+       VALUES ($1, $2, '{gateway:models.read}', $3, $4, $5) RETURNING id`,
+      [
+        accountId,
+        clientId,
+        await insertGatePass(owner, accountId, 'third_party_approve'),
+        orgId,
+        serviceAccountId,
+      ]
+    );
+    await owner.query(
+      `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+         redirect_uri, scopes, org_id, code_challenge, auth_time, amr, expires_at, consent_id,
+         service_account_id)
+       VALUES ($1, $2, 'third_party', $3, 'https://client.example.test/callback',
+         '{gateway:models.read}', $4, $5, now(), '{oauth}', now() + interval '1 minute', $6, $7)`,
+      [code, clientId, accountId, orgId, CODE_CHALLENGE, consent.rows[0].id, serviceAccountId]
+    );
+    return { code, accountId, serviceAccountId, orgId };
+  }
+
+  async function writeOrgRemovedAudit(
+    app: pg.Client,
+    accountId: string,
+    orgId: string,
+    type = 'ai.kilo.uts.org_member.removed'
+  ) {
+    const eventId = randomUUID();
+    const base = auditEvent(eventId);
+    const event = {
+      ...base,
+      type,
+      data: {
+        ...base.data,
+        classUid: 3001,
+        activityId: 99,
+        actor: { kind: 'system', id: 'uts' },
+        attributes: { org: orgId },
+      },
+    };
+    await app.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+       VALUES ($1, $2, $3, $4)`,
+      [event.id, event.type, accountId, event]
+    );
+  }
+
+  async function writeSubjectRevocation(app: pg.Client, subjectId: string) {
+    await app.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '10 minutes')`,
+      [subjectId]
+    );
+  }
+
+  async function deleteDelegatedCode(code: Buffer, evidence?: (app: pg.Client) => Promise<void>) {
+    const app = await db.connect('uts_app_a');
+    await app.query('BEGIN');
+    if (evidence) await evidence(app);
+    expect(
+      (await app.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [code])).rowCount
+    ).toBe(1);
+    await app.query('COMMIT');
+  }
+
   it('commits an issued native code deletion with its Apple device-session evidence', async () => {
     const owner = await db.connectAsOwner();
     const subject = await insertAccount(owner);
@@ -2582,4 +2671,69 @@ describe('Wave 2 Apple code revocation', () => {
       expect(await codeExists(owner, code)).toBe(true);
     }
   );
+
+  it('commits a delegated code deletion with the service account organization removal audit', async () => {
+    const owner = await db.connectAsOwner();
+    const accountId = await insertAccount(owner);
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const row = await insertDelegatedCode(owner, accountId, serviceAccountId);
+    await deleteDelegatedCode(row.code, app =>
+      writeOrgRemovedAudit(app, serviceAccountId, row.orgId)
+    );
+    expect(await codeExists(owner, row.code)).toBe(false);
+  });
+
+  it('commits a delegated code deletion with the service account subject revocation row', async () => {
+    const owner = await db.connectAsOwner();
+    const accountId = await insertAccount(owner);
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const row = await insertDelegatedCode(owner, accountId, serviceAccountId);
+    await deleteDelegatedCode(row.code, app => writeSubjectRevocation(app, serviceAccountId));
+    expect(await codeExists(owner, row.code)).toBe(false);
+  });
+
+  it.each<[string, (app: pg.Client, row: DelegatedCode) => Promise<void>]>([
+    ['no evidence', async () => {}],
+    [
+      'an organization removal audit for another service account',
+      async (app, row) => writeOrgRemovedAudit(app, `bot-sa-${randomUUID()}`, row.orgId),
+    ],
+    [
+      'an organization removal audit for another organization',
+      async (app, row) => writeOrgRemovedAudit(app, row.serviceAccountId, randomUUID()),
+    ],
+    [
+      'an audit of another type',
+      async (app, row) =>
+        writeOrgRemovedAudit(
+          app,
+          row.serviceAccountId,
+          row.orgId,
+          'ai.kilo.uts.browser_sessions.ended'
+        ),
+    ],
+    [
+      'a subject revocation for another subject',
+      async (app, row) => writeSubjectRevocation(app, `bot-sa-${randomUUID()}`),
+    ],
+  ])('refuses a delegated code deletion at commit with %s', async (_name, evidenceOf) => {
+    const owner = await db.connectAsOwner();
+    const accountId = await insertAccount(owner);
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const row = await insertDelegatedCode(owner, accountId, serviceAccountId);
+    expect(await sqlStateOf(() => deleteDelegatedCode(row.code, app => evidenceOf(app, row)))).toBe(
+      '23514'
+    );
+    expect(await codeExists(owner, row.code)).toBe(true);
+  });
+
+  it('refuses a delegated code deletion with evidence from an earlier transaction', async () => {
+    const owner = await db.connectAsOwner();
+    const accountId = await insertAccount(owner);
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const row = await insertDelegatedCode(owner, accountId, serviceAccountId);
+    await writeOrgRemovedAudit(await db.connect('uts_app_b'), serviceAccountId, row.orgId);
+    expect(await sqlStateOf(() => deleteDelegatedCode(row.code))).toBe('23514');
+    expect(await codeExists(owner, row.code)).toBe(true);
+  });
 });

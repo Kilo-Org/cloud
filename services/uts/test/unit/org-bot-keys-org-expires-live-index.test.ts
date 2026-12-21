@@ -72,6 +72,7 @@ describe('org_bot_keys (org_id, expires_at) live partial index', () => {
     const indexes = getTableConfig(orgBotKeys).indexes;
     expect(indexes.map(({ config }) => config.name).sort()).toEqual([
       'org_bot_keys_active_creator_idx',
+      'org_bot_keys_bot_user_live_idx',
       'org_bot_keys_creator_idx',
       'org_bot_keys_creator_org_idx',
       'org_bot_keys_org_created_idx',

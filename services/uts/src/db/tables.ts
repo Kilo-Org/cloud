@@ -760,6 +760,11 @@ export const thirdPartyConsents = uts.table(
     index('third_party_consents_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.credential_status)`),
+    index('third_party_consents_service_account_idx')
+      .using('btree', table.serviceAccountId)
+      .where(
+        sql`((service_account_id IS NOT NULL) AND (status = 'active'::uts.credential_status))`
+      ),
     // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
     // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
     index('third_party_consents_client_idx').using('btree', table.clientId),
@@ -937,6 +942,9 @@ export const thirdPartyGrantFamilies = uts.table(
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('third_party_grant_families_service_account_idx')
+      .using('btree', table.serviceAccountId)
+      .where(sql`((service_account_id IS NOT NULL) AND (status = 'active'::uts.grant_status))`),
     index('third_party_grant_families_account_revoked_idx')
       .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
       .where(sql`(revoked_at IS NOT NULL)`),
@@ -1202,6 +1210,9 @@ export const orgBotKeys = uts.table(
     index('org_bot_keys_org_expires_live_idx')
       .using('btree', table.orgId, table.expiresAt)
       .where(sql`(status <> 'revoked'::uts.bot_key_status)`),
+    index('org_bot_keys_bot_user_live_idx')
+      .using('btree', table.botUserId)
+      .where(sql`((bot_user_id IS NOT NULL) AND (status <> 'revoked'::uts.bot_key_status))`),
     // org_bot_keys_gate_pass_fkey clears only gate_pass_id (custom SQL).
     unique('org_bot_keys_token_hash_key').on(table.tokenHash),
     unique('org_bot_keys_gate_pass_key').on(table.gatePassId),
@@ -1521,6 +1532,9 @@ export const authorizationCodes = uts.table(
     index('authorization_codes_issued_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'issued'::uts.code_status)`),
+    index('authorization_codes_issued_service_account_idx')
+      .using('btree', table.serviceAccountId)
+      .where(sql`((service_account_id IS NOT NULL) AND (status = 'issued'::uts.code_status))`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],

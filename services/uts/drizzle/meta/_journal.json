@@ -1058,6 +1058,13 @@
       "when": 1797636000000,
       "tag": "0150_service_account_authorization_code_delete_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797636400000,
+      "tag": "0151_service_account_credential_indexes",
+      "breakpoints": true
     }
   ]
 }

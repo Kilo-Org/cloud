@@ -23,6 +23,8 @@ import {
   AutoRoutingDecisionResponseSchema,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
+  MODEL_CAPABILITIES_KV_KEY,
+  ModelCapabilitiesCacheRowSchema,
   RoutingTableSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
@@ -85,13 +87,6 @@ const RouteRequestSchema = z.strictObject({
 });
 const CloseRequestSchema = z.strictObject({ runId: RunIdSchema });
 
-const CapabilityRowSchema = z.object({
-  inputModalities: z.array(z.string()),
-  contextLength: z.number().nullable(),
-  isActive: z.boolean().nullable().optional(),
-  absent: z.boolean().optional(),
-});
-
 const UsageRecordSchema = z.object({ core: z.object({ id: z.string(), cost: z.number() }) });
 
 type VersionSummary = {
@@ -125,16 +120,17 @@ function parseJson(raw: string, label: string): unknown {
 // Every value the Worker could otherwise fetch from the benchmark origin or Postgres must be in
 // the snapshot, so a decision can never degrade into an origin read.
 function validateVersion(version: Version, kv: Record<string, string>): VersionSummary {
-  const capabilitiesRaw = kv['model_capabilities_v2'];
-  if (capabilitiesRaw === undefined) fail(`${version}: model_capabilities_v2 missing`);
-  const capabilities = parseJson(capabilitiesRaw, `${version}: model_capabilities_v2`);
+  const capabilitiesRaw = kv[MODEL_CAPABILITIES_KV_KEY];
+  if (capabilitiesRaw === undefined) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} missing`);
+  const capabilities = parseJson(capabilitiesRaw, `${version}: ${MODEL_CAPABILITIES_KV_KEY}`);
   if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
-    fail(`${version}: model_capabilities_v2 must be an object`);
+    fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
   }
-  const capabilityRows = new Map<string, z.infer<typeof CapabilityRowSchema>>();
+  const capabilityRows = new Map<string, z.infer<typeof ModelCapabilitiesCacheRowSchema>>();
   for (const [id, row] of Object.entries(capabilities)) {
-    const parsed = CapabilityRowSchema.safeParse(row);
-    if (!parsed.success) fail(`${version}: model_capabilities_v2 row ${id} is invalid`);
+    if (id.length === 0) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} has an empty model id`);
+    const parsed = ModelCapabilitiesCacheRowSchema.safeParse(row);
+    if (!parsed.success) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} row ${id} is invalid`);
     capabilityRows.set(id, parsed.data);
   }
 

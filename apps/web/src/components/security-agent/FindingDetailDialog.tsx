@@ -84,6 +84,7 @@ import {
   getFindingSourceLabel,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
+  isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh as remediationNeedsAnalysisRefreshShared,
 } from '@kilocode/app-shared/security-agent';
@@ -297,10 +298,6 @@ function formatRemediationOrigin(origin: string): string {
   if (origin === 'bulk_existing') return 'Include existing policy';
   if (origin === 'manual') return 'Manual';
   return origin.replace(/_/g, ' ');
-}
-
-function isActiveRemediationStatus(status: string | null | undefined): boolean {
-  return status === 'queued' || status === 'launching' || status === 'running';
 }
 
 function getSeverityStatus(severity: string): StatusValue {

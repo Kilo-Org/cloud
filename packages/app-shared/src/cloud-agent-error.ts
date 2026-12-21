@@ -1,3 +1,5 @@
+export * from './operation-ledger-errors';
+
 /**
  * The parts of a cloud-agent error that every caller (web tRPC client, mobile
  * app, internal REST fetchers) needs, read from whichever shape it arrived in.

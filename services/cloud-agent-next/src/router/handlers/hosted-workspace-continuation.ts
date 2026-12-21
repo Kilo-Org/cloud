@@ -25,6 +25,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray } from 'drizzle-orm';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 
 import type { WorkerDb } from '@kilocode/db/client';
@@ -190,7 +191,7 @@ export function continuationError(code: string, retryable: boolean): TRPCError {
       ? 'PAYMENT_REQUIRED'
       : code === 'organization_mismatch'
         ? 'FORBIDDEN'
-        : code === 'operation_key_reuse_mismatch' ||
+        : code === OPERATION_KEY_REUSE_MISMATCH_MESSAGE ||
             code === 'continuation_incomplete' ||
             code === 'creation_in_progress'
           ? 'CONFLICT'
@@ -323,7 +324,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
     row.domain !== CONTINUATION_DOMAIN ||
     row.intent !== CONTINUATION_INTENT
   ) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -331,7 +332,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
 function assertDigestMatches(row: OperationLedgerRow, digest: string): void {
   const stored = row.canonical_result?.[continuationDigestKey];
   if (typeof stored !== 'string' || stored !== digest) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -528,9 +529,12 @@ async function classifyChildFailure(args: {
 }): Promise<TRPCError> {
   const { db, userId, parentRowId, childKey, error } = args;
   const message = error instanceof TRPCError ? error.message : undefined;
-  if (message === 'operation_key_reuse_mismatch' || message === 'session_create_intent_conflict') {
+  if (
+    message === OPERATION_KEY_REUSE_MISMATCH_MESSAGE ||
+    message === 'session_create_intent_conflict'
+  ) {
     await releaseParentForRetry(db, parentRowId);
-    return continuationError('operation_key_reuse_mismatch', false);
+    return continuationError(OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 
   let childStatus: string | undefined;
@@ -851,7 +855,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     });
 
     if (admission.admission === 'organization_mismatch') {
-      throw continuationError('operation_key_reuse_mismatch', false);
+      throw continuationError(OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
       return replayCompletedParent({ db, ctx, input, row: admission.row });

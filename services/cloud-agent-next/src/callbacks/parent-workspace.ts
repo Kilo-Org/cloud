@@ -13,11 +13,12 @@ import type { Env } from '../types.js';
 import { classifyCallbackError, type DeliveryResult } from './delivery.js';
 import { callbackResultInfo, resolveCallbackChildLineage } from './parent-session.js';
 import type { CallbackQueueJob, ExecutionCallbackPayload } from './types.js';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 /** Deterministic creation conflicts cannot recover through redelivery. */
 const PERMANENT_CONFLICT_MESSAGES = new Set([
   'Callback workspace session mismatch',
-  'operation_key_reuse_mismatch',
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   'session_create_intent_conflict',
 ]);
 

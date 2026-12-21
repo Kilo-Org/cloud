@@ -9,6 +9,7 @@
  */
 
 import * as z from 'zod';
+import { OPERATION_IN_PROGRESS_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 import type { AssociatedPr } from './utils/github-pr-link';
 
@@ -256,7 +257,7 @@ export function isCloudSessionCreationInProgressError(error: unknown): boolean {
   return (
     error.data.code === 'CONFLICT' &&
     'message' in error &&
-    (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+    (error.message === 'creation_in_progress' || error.message === OPERATION_IN_PROGRESS_MESSAGE)
   );
 }
 
@@ -268,7 +269,7 @@ export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
   if (error.data.code === 'CONFLICT') {
     return (
       'message' in error &&
-      (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+      (error.message === 'creation_in_progress' || error.message === OPERATION_IN_PROGRESS_MESSAGE)
     );
   }
 

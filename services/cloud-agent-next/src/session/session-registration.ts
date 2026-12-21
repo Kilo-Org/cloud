@@ -21,6 +21,7 @@ import { sameOrganizationId } from '../shared/organization-id.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
 import {
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
 } from '@kilocode/app-shared/cloud-agent-error';
@@ -458,7 +459,7 @@ export function assertSessionOperationIdentity(
     !sameOrganizationId(row.organization_id, expected.organizationId) ||
     row.resource_key !== (expected.resourceKey ?? null)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 }
 
@@ -2997,7 +2998,7 @@ export async function createSessionWithLedger(
   // A row admitted in another organization scope belongs to a different
   // operation, so it is refused before any stored state is honored.
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
   assertSessionOperationIdentity(admission.row, {
     userId: ctx.userId,
@@ -3657,7 +3658,7 @@ async function reconcileLedgerCreate(
       !sameOrganizationId(ownership.organizationId, input.options?.kilocodeOrganizationId) ||
       ownership.worktreeId !== worktreeAllocation.worktreeId)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
   if (!ownership) {
     // A tombstoned destination must never be resumed: the clone was explicitly

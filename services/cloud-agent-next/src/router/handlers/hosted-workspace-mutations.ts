@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -331,7 +332,7 @@ const KNOWN_HOSTED_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]
   ['session_deletion_incomplete', 'session_deletion_incomplete'],
   ['session_deletion_in_progress', 'session_deletion_in_progress'],
   ['session_deletion_failed', 'session_deletion_failed'],
-  ['operation_key_reuse_mismatch', 'operation_key_reuse_mismatch'],
+  [OPERATION_KEY_REUSE_MISMATCH_MESSAGE, OPERATION_KEY_REUSE_MISMATCH_MESSAGE],
 ];
 
 /** Bounded, sanitized cause fields. Never forwards a raw error message. */
@@ -601,7 +602,7 @@ async function resumeMissingSessionDeletion(input: {
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
   assertSessionOperationIdentity(admission.row, {
     userId: input.userId,
@@ -956,7 +957,7 @@ async function deleteHostedWorkspaceSession(
     leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
   });
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
   assertSessionOperationIdentity(admission.row, {
     userId,

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -258,7 +259,7 @@ function sourceRejected(): TRPCError {
 }
 
 function operationConflict(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+  return new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
 }
 
 function creationInProgress(): TRPCError {

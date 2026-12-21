@@ -21,6 +21,7 @@ import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-gra
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import { createCloudAgentNextClient, type CreateWorktreeChatOutput } from './cloud-agent-client';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { readCloudAgentErrorCode } from './cloud-agent-error';
 import { mintWorkspaceBrowserAdmission } from './workspace-browser-admission';
 import {
@@ -74,7 +75,7 @@ const WORKTREE_TRPC_CODES = new Set<TRPC_ERROR_CODE_KEY>([
 const safeWorktreeErrorMessages = new Set([
   'creation_in_progress',
   WORKSPACE_DELETING,
-  'operation_key_reuse_mismatch',
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
   'worktree_source_not_eligible',
   'worktree_chat_creation_failed',
   'worktree_chat_registration_failed',

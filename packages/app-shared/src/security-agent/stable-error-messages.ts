@@ -5,12 +5,18 @@
  * exact string match onto localized catalog copy. Rewording either side breaks
  * that mapping, so this module is the single source both apps import.
  *
- * The exact-match contract covers more markers than this module pins: the
- * ledger's other duplicated literals (`SECURITY_SERVICE_UNAVAILABLE_MESSAGE`,
- * the ledger marker sentences in `shared-handlers.ts`) keep their own web and
- * mobile copies. Moving them here is the same one-module-one-test pattern; this
- * module pins the sentences the security work changed.
+ * Operation-ledger markers now live in one canonical module and are re-exported
+ * here (and through the other app-shared entrypoints) so existing imports keep
+ * resolving.
  */
+export * from '../operation-ledger-errors';
+
+/**
+ * The marker a submission receives when its operation identity is already
+ * running. The mobile ledger and the web copy match it by exact string, so it
+ * never varies.
+ */
+export { OPERATION_IN_PROGRESS_MESSAGE as SECURITY_OPERATION_IN_PROGRESS_MESSAGE } from '../operation-ledger-errors';
 
 /**
  * Thrown when the deployment is misconfigured: the Worker URL or the internal
@@ -36,10 +42,3 @@ export const SECURITY_REMEDIATION_REJECTED_MESSAGE =
  * which is what lets the mobile ledger map it onto localized copy.
  */
 export const SECURITY_ANALYSIS_REJECTED_MESSAGE = 'Security analysis service request was rejected';
-
-/**
- * The marker a submission receives when its operation identity is already
- * running. The mobile ledger and the web copy match it by exact string, so it
- * never varies.
- */
-export const SECURITY_OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';

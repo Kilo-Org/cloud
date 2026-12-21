@@ -33,40 +33,9 @@ import {
   relevantChangesIsEmpty,
 } from '@/lib/organizations/auto-model-change-log';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
 type Scenario = 'added' | 'removed' | 'mixed';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  return {
-    providers: providers.map(({ slug, models }) => ({
-      name: slug,
-      displayName: slug,
-      slug,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-      models: models.map(modelSlug => ({
-        slug: modelSlug,
-        name: modelSlug,
-        author: slug,
-        description: '',
-        context_length: 0,
-        input_modalities: [],
-        output_modalities: [],
-        group: 'other',
-        updated_at: '',
-        endpoint: {
-          provider_display_name: slug,
-          is_free: false,
-          pricing: { prompt: '0', completion: '0' },
-        },
-      })),
-    })),
-    total_providers: providers.length,
-    total_models: providers.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: new Date().toISOString(),
-  };
-}
 
 function pickTargetProvider(settings: { provider_allow_list?: string[] }): {
   slug: string;
@@ -90,18 +59,30 @@ function buildScenarioSnapshots(
   switch (scenario) {
     case 'added':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
     case 'removed':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
     case 'mixed':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
   }
 }

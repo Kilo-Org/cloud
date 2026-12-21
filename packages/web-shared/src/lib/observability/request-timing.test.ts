@@ -22,13 +22,16 @@ function parseLines(spy: jest.SpiedFunction<typeof console.log>): Record<string,
 }
 
 let savedSampleRate: string | undefined;
+let savedFailureSampleRate: string | undefined;
 let savedDeploymentId: string | undefined;
 let logSpy: jest.SpiedFunction<typeof console.log>;
 
 beforeEach(() => {
   savedSampleRate = process.env.TRPC_TIMING_SAMPLE_RATE;
+  savedFailureSampleRate = process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
   savedDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
   delete process.env.TRPC_TIMING_SAMPLE_RATE;
+  delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
   delete process.env.VERCEL_DEPLOYMENT_ID;
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -38,6 +41,11 @@ afterEach(() => {
     delete process.env.TRPC_TIMING_SAMPLE_RATE;
   } else {
     process.env.TRPC_TIMING_SAMPLE_RATE = savedSampleRate;
+  }
+  if (savedFailureSampleRate === undefined) {
+    delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  } else {
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = savedFailureSampleRate;
   }
   if (savedDeploymentId === undefined) {
     delete process.env.VERCEL_DEPLOYMENT_ID;
@@ -180,6 +188,31 @@ describe('shouldLogTiming', () => {
     expect(timingSampleRate({ client: 'mobile', ok: true })).toBe(1);
     expect(timingSampleRate({ client: 'extension', ok: true })).toBe(0);
   });
+
+  test('TRPC_TIMING_FAILURE_SAMPLE_RATE=0 suppresses failures while the default logs 100%', () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+    expect(shouldLogTiming({ client: 'extension', ok: false })).toBe(true);
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '0';
+    expect(shouldLogTiming({ client: 'extension', ok: false })).toBe(false);
+    expect(shouldLogTiming({ client: 'extension', status: 429 })).toBe(false);
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(0);
+    // Mobile successes are unaffected by the failure knob.
+    expect(shouldLogTiming({ client: 'mobile', ok: true })).toBe(true);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '0.1';
+    expect(timingSampleRate({ client: 'extension', status: 500 })).toBe(0.1);
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.05);
+    expect(shouldLogTiming({ client: 'extension', status: 500 })).toBe(true);
+    random.mockReturnValue(0.5);
+    expect(shouldLogTiming({ client: 'extension', status: 500 })).toBe(false);
+
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = 'not-a-number';
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+    process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = '2';
+    expect(timingSampleRate({ client: 'extension', ok: false })).toBe(1);
+  });
 });
 
 describe('extractTimingError / normalizeTimingReason', () => {
@@ -191,6 +224,32 @@ describe('extractTimingError / normalizeTimingReason', () => {
         data: { reason: 'org_membership_required' },
       })
     ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'org_membership_required' });
+  });
+
+  test('rejects Object.prototype keys as codes', () => {
+    expect(extractTimingError({ code: 'constructor' })).toEqual({});
+    expect(extractTimingError({ code: 'toString' })).toEqual({});
+    expect(extractTimingError({ code: 'hasOwnProperty' })).toEqual({});
+  });
+
+  test('maps PAYMENT_REQUIRED to status 402', () => {
+    expect(extractTimingError({ code: 'PAYMENT_REQUIRED' })).toEqual({
+      code: 'PAYMENT_REQUIRED',
+      status: 402,
+    });
+  });
+
+  test('reads bounded reason and status from a plain-object cause (server TRPCError)', () => {
+    expect(
+      extractTimingError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'quota exceeded for alice@example.com',
+        cause: { reason: 'quota_exceeded' },
+      })
+    ).toEqual({ code: 'TOO_MANY_REQUESTS', status: 429, reason: 'quota_exceeded' });
+    expect(
+      extractTimingError({ code: 'BAD_REQUEST', cause: { status: 422, reason: 'Invalid Input!' } })
+    ).toEqual({ code: 'BAD_REQUEST', status: 422 });
   });
 
   test('prefers data.httpStatus and drops unknown codes and unsafe reasons', () => {
@@ -268,6 +327,18 @@ describe('buildTimingLine', () => {
       sampleRate: 1,
       deploymentId: 'dpl_abc123',
     });
+  });
+
+  test('drops a prototype-key code instead of deriving a status from it', () => {
+    const line = buildTimingLine({
+      surface: 'trpc',
+      durationMs: 5,
+      ok: false,
+      code: 'constructor',
+      dimensions: readClientDimensions(new Headers({ 'x-kilo-client': 'extension' })),
+    });
+    expect(line).not.toHaveProperty('code');
+    expect(line).not.toHaveProperty('status');
   });
 
   test('omits an unsafe reason instead of logging raw error text', () => {

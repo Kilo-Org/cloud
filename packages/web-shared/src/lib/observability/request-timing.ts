@@ -87,6 +87,7 @@ const TRPC_ERROR_CODE_STATUS: Readonly<Record<string, number>> = {
   PARSE_ERROR: 400,
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,
+  PAYMENT_REQUIRED: 402,
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   METHOD_NOT_SUPPORTED: 405,
@@ -117,17 +118,23 @@ export type TimingErrorInfo = { code?: string; status?: number; reason?: string 
  * Extract bounded classification fields from a tRPC error without ever reading
  * its `message`. `code` must be a known tRPC enum, `status` a valid HTTP
  * status (`data.httpStatus` wins over the code mapping), and `reason` a slug
- * from the error's structured `data.reason` / `reason` fields.
+ * from the error's structured `data.reason` / `reason` fields. A server-side
+ * `TRPCError` carries structured context on `cause` instead of `data`, so a
+ * plain-object cause's own `reason` / `httpStatus` / `status` fields apply too.
  */
 export function extractTimingError(error: unknown): TimingErrorInfo {
   if (error === null || typeof error !== 'object') return {};
   const record: Record<string, unknown> = { ...error };
   const data: Record<string, unknown> =
     record.data !== null && typeof record.data === 'object' ? { ...record.data } : {};
+  const cause: Record<string, unknown> =
+    record.cause !== null && typeof record.cause === 'object' ? { ...record.cause } : {};
   const rawCode = typeof record.code === 'string' ? record.code : data.code;
   const code =
-    typeof rawCode === 'string' && rawCode in TRPC_ERROR_CODE_STATUS ? rawCode : undefined;
-  const rawStatus = data.httpStatus ?? record.httpStatus;
+    typeof rawCode === 'string' && Object.hasOwn(TRPC_ERROR_CODE_STATUS, rawCode)
+      ? rawCode
+      : undefined;
+  const rawStatus = data.httpStatus ?? record.httpStatus ?? cause.httpStatus ?? cause.status;
   const status =
     typeof rawStatus === 'number' &&
     Number.isInteger(rawStatus) &&
@@ -137,7 +144,7 @@ export function extractTimingError(error: unknown): TimingErrorInfo {
       : code !== undefined
         ? TRPC_ERROR_CODE_STATUS[code]
         : undefined;
-  const reason = normalizeTimingReason(data.reason ?? record.reason);
+  const reason = normalizeTimingReason(data.reason ?? record.reason ?? cause.reason);
   return {
     ...(code !== undefined ? { code } : {}),
     ...(status !== undefined ? { status } : {}),
@@ -150,8 +157,10 @@ export function isTimingFailure({ ok, status }: { ok?: boolean; status?: number 
 }
 
 /**
- * Effective rate for one line: failures and mobile are always 1, every other
- * success uses the configured rate.
+ * Effective rate for one line: failures use `TRPC_TIMING_FAILURE_SAMPLE_RATE`
+ * (default 1, so every failure logs unless ops dial it down during an abusive
+ * 401/429 spike), mobile successes are always 1, and every other success uses
+ * the configured success rate.
  */
 export function timingSampleRate({
   client,
@@ -162,14 +171,17 @@ export function timingSampleRate({
   ok?: boolean;
   status?: number;
 }): number {
-  if (isMobileDimensions(client) || isTimingFailure({ ok, status })) return 1;
+  if (isTimingFailure({ ok, status })) return readFailureSampleRate();
+  if (isMobileDimensions(client)) return 1;
   return readSampleRate();
 }
 
 /**
- * Mobile and failures are always logged (100%); every other client is sampled at
- * `TRPC_TIMING_SAMPLE_RATE` (default `0.01`). A malformed value falls back to
- * the default. The env var is read per call so tests can set it.
+ * Mobile successes and (by default) every failure are always logged (100%);
+ * ops can throttle failures with `TRPC_TIMING_FAILURE_SAMPLE_RATE`, and every
+ * other client is sampled at `TRPC_TIMING_SAMPLE_RATE` (default `0.01`). A
+ * malformed value falls back to that knob's default. The env vars are read per
+ * call so tests can set them.
  */
 export function shouldLogTiming({
   client,
@@ -180,7 +192,8 @@ export function shouldLogTiming({
   ok?: boolean;
   status?: number;
 }): boolean {
-  if (isMobileDimensions(client) || isTimingFailure({ ok, status })) return true;
+  if (isTimingFailure({ ok, status })) return Math.random() < readFailureSampleRate();
+  if (isMobileDimensions(client)) return true;
   return Math.random() < readSampleRate();
 }
 
@@ -190,6 +203,14 @@ function readSampleRate(): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) return DEFAULT_SAMPLE_RATE;
   return parsed;
+}
+
+function readFailureSampleRate(): number {
+  const raw = process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  if (raw === undefined || raw.trim() === '') return 1;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(1, Math.max(0, parsed));
 }
 
 export type TimingSurface = 'trpc' | 'rest';
@@ -250,7 +271,8 @@ export function buildTimingLine(input: TimingLineInput): TimingLine {
     sampleRate,
     deploymentId,
   } = input;
-  const validCode = code !== undefined && code in TRPC_ERROR_CODE_STATUS ? code : undefined;
+  const validCode =
+    code !== undefined && Object.hasOwn(TRPC_ERROR_CODE_STATUS, code) ? code : undefined;
   const validStatus =
     status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
       ? status

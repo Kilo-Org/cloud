@@ -198,6 +198,33 @@ describe('timingMiddleware', () => {
     expect(JSON.stringify(lines()[0])).not.toContain('alice@example.com');
   });
 
+  test('preserves a bounded reason from a server TRPCError cause', async () => {
+    process.env.TRPC_TIMING_SAMPLE_RATE = '0';
+
+    await runTiming({
+      path: 'kiloPass.getState',
+      ctx: extensionCtx(),
+      next: async () => ({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_REQUESTS',
+          message: 'quota exceeded for alice@example.com',
+          cause: { reason: 'quota_exceeded' },
+        },
+      }),
+    });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(lines()[0]).toMatchObject({
+      ok: false,
+      code: 'TOO_MANY_REQUESTS',
+      status: 429,
+      reason: 'quota_exceeded',
+      sampleRate: 1,
+    });
+    expect(JSON.stringify(lines()[0])).not.toContain('alice@example.com');
+  });
+
   test('emits nothing when TRPC_TIMING_LOGGING is unset', async () => {
     delete process.env.TRPC_TIMING_LOGGING;
     process.env.TRPC_TIMING_SAMPLE_RATE = '1';

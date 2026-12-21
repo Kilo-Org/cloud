@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  ENVIRONMENT_BUILD_PUBLIC_STATES,
+  isEnvironmentBuildActive,
+} from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type TFunction } from 'i18next';
 
 import {
@@ -52,10 +56,15 @@ function status(overrides: Partial<EnvironmentBuildStatusRow> = {}): Environment
 
 describe('isBuildActive', () => {
   it('treats every non-terminal state as running', () => {
+    for (const state of ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      expect(isBuildActive(build({ state }))).toBe(isEnvironmentBuildActive(state));
+    }
     expect(isBuildActive(build({ state: 'queued' }))).toBe(true);
     expect(isBuildActive(build({ state: 'stopping' }))).toBe(true);
     expect(isBuildActive(build({ state: 'succeeded' }))).toBe(false);
     expect(isBuildActive(build({ state: 'failed' }))).toBe(false);
+    expect(isBuildActive(build({ state: 'canceled' }))).toBe(false);
+    expect(isBuildActive(build({ state: 'obsolete' }))).toBe(false);
     expect(isBuildActive(null)).toBe(false);
     expect(isBuildActive(undefined)).toBe(false);
   });

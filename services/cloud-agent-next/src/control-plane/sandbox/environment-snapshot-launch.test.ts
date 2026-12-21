@@ -634,7 +634,20 @@ describe('environmentSnapshotDecision', () => {
 
 describe('build state partitions', () => {
   it('partitions BUILD_STATES exhaustively from BUILD_OUTCOMES', () => {
+    expect(BUILD_STATES).toEqual([
+      'queued',
+      'preparing',
+      'capturing',
+      'publishing',
+      'stopping',
+      'succeeded',
+      'failed',
+      'canceled',
+      'obsolete',
+    ]);
+    expect(BUILD_OUTCOMES).toEqual(['succeeded', 'failed', 'canceled', 'obsolete']);
     expect(TERMINAL_STATES).toEqual(BUILD_OUTCOMES);
+    expect(ACTIVE_STATES).toEqual(['queued', 'preparing', 'capturing', 'publishing', 'stopping']);
     expect(ACTIVE_STATES).toEqual(
       BUILD_STATES.filter(state => !(BUILD_OUTCOMES as readonly string[]).includes(state))
     );

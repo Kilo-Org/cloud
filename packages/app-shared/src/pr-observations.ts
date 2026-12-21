@@ -1,44 +1,55 @@
 import * as z from 'zod';
 
 export const PR_OBSERVATION_LIMIT = 200;
-const id = z
+export const prObservationIdSchema = z
   .union([z.number().int().nonnegative(), z.string().max(20).regex(/^\d+$/)])
   .transform(String);
-const text = z.string().min(1).max(512);
-const sha = z
+export const prObservationTextSchema = z.string().min(1).max(512);
+export const prObservationShaSchema = z
   .string()
   .regex(/^[a-f\d]{40}$/i)
   .transform(value => value.toLowerCase());
-const timestamp = z.iso.datetime({ offset: true });
+export const prObservationTimestampSchema = z.iso.datetime({ offset: true });
+export const prThreadStateSchema = z.enum(['unresolved', 'resolved', 'unknown']);
+export const prUnavailableReasonSchema = z.enum(['checks', 'statuses', 'reviews']);
+export type PrUnavailableReason = z.infer<typeof prUnavailableReasonSchema>;
+export const prCheckRunStatusSchema = z.enum([
+  'queued',
+  'in_progress',
+  'completed',
+  'waiting',
+  'pending',
+  'requested',
+]);
+export const prCommitStatusStateSchema = z.enum(['pending', 'success', 'failure', 'error']);
 export const prCheckOutcomeSchema = z.enum(['passed', 'failed', 'pending', 'skipped', 'unknown']);
 export type PrCheckOutcome = z.infer<typeof prCheckOutcomeSchema>;
 export const prCheckSchema = z.object({
   key: z.string().max(1050),
-  id,
+  id: prObservationIdSchema,
   attempt: z.number().int().positive(),
-  at: timestamp.nullable(),
+  at: prObservationTimestampSchema.nullable(),
   phase: z.number().int().min(0).max(2),
   failed: z.boolean(),
   outcome: prCheckOutcomeSchema.optional(),
 });
 const threadSchema = z.object({
-  rootId: id,
-  threadId: text.nullable(),
-  state: z.enum(['unresolved', 'resolved', 'unknown']),
+  rootId: prObservationIdSchema,
+  threadId: prObservationTextSchema.nullable(),
+  state: prThreadStateSchema,
 });
-const unavailableSchema = z.enum(['checks', 'statuses', 'reviews']);
 export const prMergeabilitySchema = z.object({
-  headSha: sha,
-  baseSha: sha,
+  headSha: prObservationShaSchema,
+  baseSha: prObservationShaSchema,
   baseRef: z.string().min(1).max(512),
   mergeable: z.boolean().nullable(),
   state: z.string().max(100).nullable(),
-  observedAt: timestamp,
+  observedAt: prObservationTimestampSchema,
 });
 export type PrMergeability = z.infer<typeof prMergeabilitySchema>;
 export const prObservationsSchema = z.object({
   version: z.literal(1),
-  headSha: sha.nullable(),
+  headSha: prObservationShaSchema.nullable(),
   checks: z.array(prCheckSchema).max(PR_OBSERVATION_LIMIT),
   threads: z.array(threadSchema).max(PR_OBSERVATION_LIMIT),
   threadsObserved: z.boolean(),
@@ -48,7 +59,7 @@ export const prObservationsSchema = z.object({
   checksObserved: z.boolean().optional(),
   checksComplete: z.boolean().optional(),
   threadsComplete: z.boolean().optional(),
-  unavailable: z.array(unavailableSchema).optional(),
+  unavailable: z.array(prUnavailableReasonSchema).optional(),
   mergeability: prMergeabilitySchema.optional(),
 });
 export type PrObservations = z.infer<typeof prObservationsSchema>;
@@ -67,7 +78,7 @@ export const prObservationSummarySchema = z.object({
   truncated: z.boolean(),
   threadsComplete: z.boolean().optional(),
   mergeability: prMergeabilitySchema.nullable().optional(),
-  unavailable: z.array(unavailableSchema).optional(),
+  unavailable: z.array(prUnavailableReasonSchema).optional(),
 });
 export type PrObservationSummary = z.infer<typeof prObservationSummarySchema>;
 

@@ -3,13 +3,15 @@
  * module with no internal imports so scope/route contract files can reference it without cycles.
  */
 
+import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
+
 /**
  * The header carrying the approving operator's own UTS access token on a staff route (the
  * signing-key removal, credential-recovery clear, and internal-read-proxy management routes read
- * the same header). `@kilocode/sts-contracts` keeps its own lowercase spelling to avoid a
- * dependency between the contract packages.
+ * the same header). Re-exported from `@kilocode/sts-contracts` so both contract packages share
+ * one canonical spelling.
  */
-export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
+export { UTS_STAFF_AUTHORIZATION_HEADER };
 
 /** The `amr` value of a passkey sign-in or step-up. */
 export const UTS_PASSKEY_AMR = 'passkey';

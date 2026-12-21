@@ -855,7 +855,7 @@ export const controlPlaneCredentialSourceSchema = z
       .min(1)
       .max(64 * 1024)
       .optional(),
-    runtimeCredentialKind: z.literal('uts-inference').optional(),
+    runtimeCredentialKind: z.enum(['uts-inference', 'bot-runtime']).optional(),
     orgId: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)

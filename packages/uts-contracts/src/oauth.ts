@@ -18,6 +18,8 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** RFC 7591: loopback-only dynamic client registration endpoint, on the issuer origin. */
+export const UTS_REGISTRATION_PATH = '/register';
 /** RFC 9126: the pushed authorization request endpoint, on the issuer origin. */
 export const UTS_PAR_PATH = '/par';
 /** RFC 9126 section 2.2: the URN prefix of every `request_uri` the PAR endpoint issues. */
@@ -298,6 +300,10 @@ export const OAUTH_ERROR_CODES = [
   'unmet_authentication_requirements',
   /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
   'invalid_authorization_details',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected a redirect URI. */
+  'invalid_redirect_uri',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected client metadata. */
+  'invalid_client_metadata',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

@@ -313,7 +313,7 @@ export function utsCredentialIssuanceReceipt(input: {
   isKnownScope: (scope: string) => boolean;
 }): AuditEvent {
   const labels = utsCredentialIssuanceLabelsSchema(input.isKnownScope).parse(input.labels);
-  return utsCredentialIssuanceReceiptSchema({
+  const receipt = utsCredentialIssuanceReceiptSchema({
     isKnownScope: input.isKnownScope,
     environment: input.environment,
   }).parse({
@@ -331,4 +331,16 @@ export function utsCredentialIssuanceReceipt(input: {
       attributes: labels,
     },
   });
+  const attributes: Record<string, string> = Object.fromEntries(
+    Object.entries(receipt.data.attributes).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined
+    )
+  );
+  return {
+    ...receipt,
+    data: {
+      ...receipt.data,
+      attributes,
+    },
+  };
 }

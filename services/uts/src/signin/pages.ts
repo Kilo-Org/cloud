@@ -15,6 +15,7 @@ import {
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
   UTS_SWITCH_ACCOUNT_PATH,
+  isDynamicThirdPartyClientId,
   isPreregisteredThirdPartyClientId,
   resourceOriginOf,
   type UtsOAuthProvider,
@@ -1313,9 +1314,11 @@ function scopeLabel(scope: string): string {
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
 }
 
-/** The host of a Client ID Metadata Document URL client id; null for a pre-registered id. */
+/** The host of a Client ID Metadata Document URL client id; null for pre-registered or dynamic ids. */
 function metadataDocumentHost(clientId: string): string | null {
-  if (isPreregisteredThirdPartyClientId(clientId)) return null;
+  if (isPreregisteredThirdPartyClientId(clientId) || isDynamicThirdPartyClientId(clientId)) {
+    return null;
+  }
   try {
     const { protocol, hostname } = new URL(clientId);
     return protocol === 'https:' && hostname !== '' ? hostname : null;
@@ -1415,7 +1418,11 @@ export function confirmAppPage({
   const signedIn = signedInLine(signedInAs, switchAccount);
   const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
   const registeredAt =
-    clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
+    clientId !== undefined && isDynamicThirdPartyClientId(clientId)
+      ? '\n<p>Unverified local app (dynamically registered without domain verification)</p>'
+      : clientHost === null
+        ? ''
+        : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
@@ -1625,6 +1632,9 @@ export function logoutConfirmPage(view: {
 }
 
 function thirdPartyClientDetails(clientId: string): string {
+  if (isDynamicThirdPartyClientId(clientId)) {
+    return `<dt>Registration</dt><dd>Unverified local app (dynamically registered)</dd><dt>Client ID</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
+  }
   const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
   return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
 }
@@ -1903,10 +1913,13 @@ ${
 ${allowAction}
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`;
+  const intro = isDynamicThirdPartyClientId(view.clientId)
+    ? `<p><strong>${escapeHtml(view.clientName)}</strong> is an unverified local app registered without domain verification. Only allow it if you just started sign-in on this device.</p>`
+    : `<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>`;
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
-    `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
+    `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}${intro}
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 ${thirdPartyClientDetails(view.clientId)}${org}
@@ -1972,11 +1985,12 @@ export function appsPage(
       : `<input type="hidden" name="expected_account" value="${escapeHtml(account.accountId)}">\n`;
   const items = apps
     .map((app, index) => {
+      const unverified = isDynamicThirdPartyClientId(app.clientId) ? ' (unverified local app)' : '';
       const org =
         app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
       const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');
       return `<li>
-<p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
+<p><strong>${escapeHtml(app.clientName)}</strong>${unverified}${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
 <p><code>${escapeHtml(app.clientId)}</code></p>
 <ul>${lines}</ul>
 <form method="post" action="${escapeHtml(actionPath)}" id="withdraw-${index}">

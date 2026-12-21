@@ -9,9 +9,11 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   TokenResponseSchema,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_RESOURCE_PREFIX,
+  isDynamicThirdPartyClientId,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,7 +24,7 @@ import { handleDeviceAuthorization } from '../../src/signin/device/authorization
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
-import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
+import { PERSONAL_ORG_VALUE, appsPage, confirmAppPage } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { StartFlowInput } from '../../src/signin/providers/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
@@ -33,9 +35,16 @@ import {
   FAILED_FETCH_PAUSE_MS,
   type ThirdPartyClientsDeps,
   publicClientRefusalDescription,
+  publicUnknownClientDescription,
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
+import {
+  DCR_MAX_REDIRECT_URIS,
+  DCR_MAX_REDIRECT_URI_LENGTH,
+  clientRegistrationBudget,
+  handleClientRegistration,
+} from '../../src/third-party/register';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetcher,
@@ -3627,5 +3636,461 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       kind: 'refused',
       reason: 'unexpected 304',
     });
+  });
+});
+
+describe('loopback-only dynamic client registration (POST /register)', () => {
+  const registerRequest = (
+    body: unknown,
+    options?: { method?: string; contentType?: string; ip?: string }
+  ) =>
+    new Request(`${ORIGIN}/register`, {
+      method: options?.method ?? 'POST',
+      headers: {
+        ...(options?.contentType !== undefined
+          ? { 'Content-Type': options.contentType }
+          : { 'Content-Type': 'application/json' }),
+        'CF-Connecting-IP': options?.ip ?? '198.51.100.10',
+      },
+      body:
+        options?.method === 'GET'
+          ? undefined
+          : typeof body === 'string'
+            ? body
+            : JSON.stringify(body),
+    });
+
+  it('registers a loopback-only public client with defaults, deduped redirects, and 300s cacheSeconds', async () => {
+    const saved: Array<{ clientId: string; cacheSeconds: number; redirectUris: string[] }> = [];
+    const store = fakeStore({
+      saveClient: async input => {
+        saved.push({
+          clientId: input.clientId,
+          cacheSeconds: input.cacheSeconds,
+          redirectUris: input.metadata.redirect_uris,
+        });
+        return {
+          status: 'active',
+          record: {
+            clientId: input.clientId,
+            name: input.metadata.client_name,
+            redirectUris: input.metadata.redirect_uris,
+            authorizationCode: true,
+            deviceGrant: false,
+          },
+          etag: null,
+          cacheSeconds: input.cacheSeconds,
+          fetchedAt: new Date(1_700_000_000_000).toISOString(),
+          fresh: true,
+        };
+      },
+    });
+
+    const response = await handleClientRegistration(
+      registerRequest({
+        client_name: 'My Local MCP',
+        redirect_uris: [
+          'http://127.0.0.1:19876/mcp/oauth/callback',
+          'http://localhost:3000/callback',
+          'http://[::1]:8080/cb',
+          'http://localhost:3000/callback',
+        ],
+        grant_types: ['authorization_code', 'refresh_token'],
+        ignored_extra_field: 'dropped',
+      }),
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    const json = (await response.json()) as Record<string, unknown>;
+    expect(isDynamicThirdPartyClientId(String(json['client_id']))).toBe(true);
+    expect(json).toMatchObject({
+      client_id_issued_at: 1_700_000_000,
+      client_name: 'My Local MCP',
+      redirect_uris: [
+        'http://127.0.0.1:19876/mcp/oauth/callback',
+        'http://localhost:3000/callback',
+        'http://[::1]:8080/cb',
+      ],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    });
+    expect(json).not.toHaveProperty('client_secret');
+    expect(json).not.toHaveProperty('ignored_extra_field');
+    expect(saved).toEqual([
+      {
+        clientId: String(json['client_id']),
+        cacheSeconds: 300,
+        redirectUris: [
+          'http://127.0.0.1:19876/mcp/oauth/callback',
+          'http://localhost:3000/callback',
+          'http://[::1]:8080/cb',
+        ],
+      },
+    ]);
+
+    const minimal = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:49152/callback'] }),
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_000,
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(minimal.status).toBe(201);
+    expect(await minimal.json()).toMatchObject({
+      client_name: 'Local app',
+      grant_types: ['authorization_code'],
+    });
+  });
+
+  it('rejects non-loopback redirects with invalid_redirect_uri and invalid metadata with invalid_client_metadata', async () => {
+    const saveClient = vi.fn();
+    const store = fakeStore({ saveClient });
+    const deps = {
+      store: store.access,
+      budget: clientRegistrationBudget(100),
+      registerRetryAfter: () => null,
+    };
+
+    for (const badRedirects of [
+      undefined,
+      [],
+      ['https://evil.example.com/callback'],
+      ['https://127.0.0.1/callback'],
+      ['http://example.com/callback'],
+      ['myapp://oauth/callback'],
+      ['javascript:alert(1)'],
+      ['http://127.0.0.1:3000/callback#frag'],
+      ['http://user:pass@127.0.0.1:3000/callback'],
+      ['http://127.0.0.1:3000/callback', 'https://evil.example.com/callback'],
+      Array.from(
+        { length: DCR_MAX_REDIRECT_URIS + 1 },
+        (_, idx) => `http://127.0.0.1:${3000 + idx}/cb`
+      ),
+      [`http://127.0.0.1:3000/${'a'.repeat(DCR_MAX_REDIRECT_URI_LENGTH)}`],
+    ]) {
+      const res = await handleClientRegistration(
+        registerRequest(
+          badRedirects === undefined ? { client_name: 'Bad' } : { redirect_uris: badRedirects }
+        ),
+        deps
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_redirect_uri' });
+    }
+
+    for (const badBody of [
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        token_endpoint_auth_method: 'client_secret_basic',
+      },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret: 'secret' },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret_expires_at: 0 },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: [UTS_GRANT_TYPES.deviceCode],
+      },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: ['client_credentials'],
+      },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: ['refresh_token'],
+      },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], response_types: ['token'] },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_name: '' },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_name: 'bad\u0000name' },
+    ]) {
+      const res = await handleClientRegistration(registerRequest(badBody), deps);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    }
+
+    const wrongMethod = await handleClientRegistration(
+      registerRequest('', { method: 'GET' }),
+      deps
+    );
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get('Allow')).toBe('POST');
+
+    const wrongType = await handleClientRegistration(
+      registerRequest(
+        { redirect_uris: ['http://127.0.0.1:3000/cb'] },
+        { contentType: 'text/plain' }
+      ),
+      deps
+    );
+    expect(wrongType.status).toBe(400);
+    expect(await wrongType.json()).toMatchObject({ error: 'invalid_client_metadata' });
+
+    const oversized = await handleClientRegistration(
+      registerRequest(
+        JSON.stringify({ redirect_uris: ['http://127.0.0.1:3000/cb'], pad: 'x'.repeat(9000) })
+      ),
+      deps
+    );
+    expect(oversized.status).toBe(400);
+    expect(await oversized.json()).toMatchObject({ error: 'invalid_client_metadata' });
+
+    expect(saveClient).not.toHaveBeenCalled();
+  });
+
+  it('enforces per-network and isolate-wide budgets before DB writes and maps retryable store errors to 503', async () => {
+    const saveClient = vi.fn();
+    const budget = clientRegistrationBudget(2);
+    const limited = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
+      { store: fakeStore({ saveClient }).access, budget, registerRetryAfter: () => 42 }
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('42');
+    expect(saveClient).not.toHaveBeenCalled();
+
+    // Rotating IPs still hit the isolate-wide registration budget (limit = 2).
+    const okStore = fakeStore({
+      saveClient: async input => ({
+        status: 'active',
+        record: {
+          clientId: input.clientId,
+          name: input.metadata.client_name,
+          redirectUris: input.metadata.redirect_uris,
+          authorizationCode: true,
+          deviceGrant: false,
+        },
+        etag: null,
+        cacheSeconds: input.cacheSeconds,
+        fetchedAt: new Date(1_700_000_000_000).toISOString(),
+        fresh: true,
+      }),
+    });
+    const perNetworkSpy = vi.fn(() => null);
+    for (const ip of ['198.51.100.1', '203.0.113.2']) {
+      const ok = await handleClientRegistration(
+        registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip }),
+        {
+          store: okStore.access,
+          budget,
+          now: () => 1_700_000_000_000,
+          registerRetryAfter: perNetworkSpy,
+        }
+      );
+      expect(ok.status).toBe(201);
+    }
+    const spent = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip: '192.0.2.3' }),
+      {
+        store: okStore.access,
+        budget,
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: perNetworkSpy,
+      }
+    );
+    expect(spent.status).toBe(429);
+    expect(spent.headers.get('Retry-After')).toBe('60');
+    // Peeking the spent isolate budget must not burn the caller's per-network bucket.
+    expect(perNetworkSpy).toHaveBeenCalledTimes(2);
+
+    const retryable = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
+      {
+        store: fakeStore({
+          saveClient: async () => {
+            throw storeFailure('retryable');
+          },
+        }).access,
+        budget: clientRegistrationBudget(),
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(retryable.status).toBe(503);
+  });
+
+  it('resolves active dynamic clients without HTTP fetch even past cache_expires_at, and refuses missing/blocked/Kilo-host CIMD IDs', async () => {
+    const dcrId = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}11111111-2222-4333-8444-555555555555`;
+    const fetcher = vi.fn(async () => new Response('should never fetch', { status: 500 }));
+    const staleActive: CachedClient = {
+      status: 'active',
+      record: {
+        clientId: dcrId,
+        name: 'Local MCP',
+        redirectUris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
+      etag: null,
+      cacheSeconds: 300,
+      fetchedAt: new Date(0).toISOString(),
+      fresh: false,
+    };
+
+    const resolveActive = thirdPartyClients({
+      store: fakeStore({ readClient: async () => staleActive }).access,
+      fetcher,
+      now: () => 1_000_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+      publish: recordingPublisher().publish,
+    });
+    expect(await resolveActive(dcrId, '198.51.100.10')).toEqual({
+      kind: 'client',
+      client: staleActive.record,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const resolveMissing = thirdPartyClients({
+      store: fakeStore({ readClient: async () => null }).access,
+      fetcher,
+      now: () => 1_000_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+      publish: recordingPublisher().publish,
+    });
+    expect(await resolveMissing(dcrId, '198.51.100.10')).toEqual({
+      kind: 'refused',
+      reason: 'registration unavailable',
+    });
+    expect(publicUnknownClientDescription(dcrId)).toBe('unknown client');
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // External Kilo-domain CIMD URLs remain blocked.
+    expect(
+      await resolveMissing('https://kilo.ai/docs/oauth/kilo/client.json', '198.51.100.10')
+    ).toEqual({
+      kind: 'refused',
+      reason: 'client id names a Kilo host',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('authorizes MCP scopes for dynamic clients with ephemeral loopback ports and labels them unverified on the consent page', async () => {
+    const dcrId = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+    const record = {
+      clientId: dcrId,
+      name: 'Local Harness',
+      redirectUris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+      authorizationCode: true,
+      deviceGrant: false,
+    };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => true,
+    });
+    const step = consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+      },
+      noSignInMethods
+    );
+    const pending: PendingAuthorization = {
+      client: { kind: 'third_party', clientId: dcrId, name: record.name, redirectKind: 'loopback' },
+      redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE, KILO_MCP_CATALOG_READ_SCOPE],
+      audiences: ['kilo-mcp'],
+      orgHint: null,
+    };
+    const handed = await step(
+      new Request(`${ORIGIN}/authorize?client_id=${encodeURIComponent(dcrId)}`),
+      pending,
+      session
+    );
+    expect(handed.status).toBe('interaction');
+    if (handed.status === 'interaction') {
+      const html = await handed.response.text();
+      expect(html).toContain('Unverified local app (dynamically registered)');
+      expect(html).toContain('registered without domain verification');
+      expect(html).not.toContain('<dt>Registered at</dt>');
+      expect(html).toContain(dcrId);
+    }
+
+    // confirmAppPage and appsPage also display the unverified local app warning for dynamic clients.
+    const confirmHtml = await confirmAppPage({
+      appName: record.name,
+      redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+      clientId: dcrId,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      confirmation: 'confirm-token',
+    }).text();
+    expect(confirmHtml).toContain(
+      'Unverified local app (dynamically registered without domain verification)'
+    );
+    expect(confirmHtml).not.toContain('Registered at');
+
+    const appsHtml = await appsPage(
+      [
+        {
+          consentId: CONSENT_ID,
+          clientId: dcrId,
+          clientName: record.name,
+          orgId: null,
+          grantedAt: new Date(1_700_000_000_000),
+          lines: [KILO_MCP_CATALOG_CONSENT_TEXT],
+        },
+      ],
+      null
+    ).text();
+    expect(appsHtml).toContain('(unverified local app)');
+
+    // Verify /authorize admits ephemeral loopback port and MCP scopes for the dynamic client.
+    const authRes = await handleAuthorize(
+      new Request(
+        `${ORIGIN}/authorize?${new URLSearchParams({
+          response_type: 'code',
+          client_id: dcrId,
+          redirect_uri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+          scope: `${KILO_MCP_CATALOG_READ_SCOPE} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`,
+          code_challenge: 'a'.repeat(43),
+          code_challenge_method: 'S256',
+          state: 'st-1',
+        }).toString()}`
+      ),
+      {
+        ...oauthDeps(fakeGrants().access),
+        attestation: { kind: 'refused' as const, problems: [] },
+        clients: async id =>
+          id === dcrId
+            ? { kind: 'client', client: record }
+            : { kind: 'refused', reason: 'unknown' },
+        handoff: async () => ({
+          status: 'interaction',
+          response: new Response('consent-shown', { status: 200 }),
+        }),
+      }
+    );
+    expect(authRes.status).toBe(200);
+    expect(await authRes.text()).toBe('consent-shown');
+
+    // Device grant is refused for dynamic clients.
+    const deviceRes = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: dcrId,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'client', client: record }),
+          store: store.access,
+        },
+      }
+    );
+    expect(deviceRes.status).toBe(400);
+    expect(await deviceRes.json()).toMatchObject({ error: 'unauthorized_client' });
   });
 });

@@ -8,7 +8,12 @@ import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import { filterAuthorizedGitHubInstallationIntegrationIds } from '@/lib/integrations/github/runtime-authorization';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { GitHubAppType } from './app-selector';
-import { normalizePrObservationEvent, reducePrObservation } from './pr-observations';
+import {
+  normalizePrObservationEvent,
+  prObservationsSchema,
+  reducePrObservation,
+  withPrObservationSummary,
+} from './pr-observations';
 
 export async function observePrWebhook(input: {
   eventType: string;
@@ -134,12 +139,14 @@ export async function observePrWebhook(input: {
     for (const row of rows) {
       if (row.pr_number === null) continue;
       const observations = reducePrObservation(row.pr_observations, row.pr_head_sha, event);
-      if (observations === null || isDeepStrictEqual(row.pr_observations, observations)) continue;
+      if (observations === null) continue;
+      const existing = prObservationsSchema.safeParse(row.pr_observations);
+      if (existing.success && isDeepStrictEqual(existing.data, observations)) continue;
       updates.push({
         owned_by_organization_id: row.owned_by_organization_id,
         owned_by_user_id: row.owned_by_user_id,
         pr_number: row.pr_number,
-        pr_observations: observations,
+        pr_observations: withPrObservationSummary(observations),
       });
     }
     if (updates.length === 0) return;

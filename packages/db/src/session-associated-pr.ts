@@ -1,6 +1,26 @@
-import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { cli_sessions_v2, cloud_agent_worktrees, github_branch_pull_requests } from './schema';
+
+/**
+ * Project only the compact `{ summary, mergeability }` envelope when the
+ * persisted observations carry a precomputed summary, falling back to the full
+ * JSONB for legacy rows until their next write.
+ */
+export function compactPrObservationEnvelopeSql(column: SQL): SQL {
+  return sql`CASE
+    WHEN jsonb_typeof(${column}) = 'object' AND jsonb_exists(${column}, 'summary')
+    THEN CASE
+      WHEN jsonb_exists(${column}, 'mergeability')
+      THEN jsonb_build_object(
+        'summary', ${column} -> 'summary',
+        'mergeability', ${column} -> 'mergeability'
+      )
+      ELSE jsonb_build_object('summary', ${column} -> 'summary')
+    END
+    ELSE ${column}
+  END`;
+}
 
 /**
  * The PR cache row of a session's Cloud Agent workspace: a PR on the
@@ -46,7 +66,6 @@ const sessionAssociatedPrColumns = {
   pr_state: github_branch_pull_requests.pr_state,
   pr_title: github_branch_pull_requests.pr_title,
   pr_head_sha: github_branch_pull_requests.pr_head_sha,
-  pr_observations: github_branch_pull_requests.pr_observations,
   pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
   pr_review_decision: github_branch_pull_requests.pr_review_decision,
   review_decision_pending: github_branch_pull_requests.review_decision_pending,
@@ -59,6 +78,8 @@ const sessionAssociatedPrColumns = {
 export type SessionAssociatedPrQueryOptions =
   | { workspaceMatch: 'correlated'; tenant: 'mixed' }
   | { workspaceMatch: 'joined'; tenant: 'organization' | 'user' };
+
+export type SessionAssociatedPrObservations = 'compact' | 'full';
 
 function tenantOwnershipPredicate(tenant: 'mixed' | 'organization' | 'user') {
   if (tenant === 'organization') {
@@ -96,14 +117,22 @@ function tenantOwnershipPredicate(tenant: 'mixed' | 'organization' | 'user') {
  * wins over the session link, then the newest PR number. The row is always in
  * the session's tenant.
  */
-export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptions) {
+export function createSessionAssociatedPr(
+  options: SessionAssociatedPrQueryOptions & { observations?: SessionAssociatedPrObservations }
+) {
   const isWorkspacePr =
     options.workspaceMatch === 'joined'
       ? workspacePrFromJoinedWorktree
       : workspacePrFromCorrelatedWorktree;
+  const observations = (
+    options.observations === 'full'
+      ? sql`${github_branch_pull_requests.pr_observations}`
+      : compactPrObservationEnvelopeSql(sql`${github_branch_pull_requests.pr_observations}`)
+  ).as('pr_observations');
   return new QueryBuilder()
     .select({
       ...sessionAssociatedPrColumns,
+      pr_observations: observations,
       updated_at: github_branch_pull_requests.updated_at,
       git_url: github_branch_pull_requests.git_url,
       git_branch: github_branch_pull_requests.git_branch,
@@ -133,6 +162,17 @@ export function createSessionAssociatedPr(options: SessionAssociatedPrQueryOptio
 export const sessionAssociatedPr = createSessionAssociatedPr({
   workspaceMatch: 'correlated',
   tenant: 'mixed',
+  observations: 'compact',
+});
+
+/**
+ * Refresh-only variant that reads the full raw observations so incremental
+ * GitHub reads can merge existing check and thread evidence.
+ */
+export const sessionAssociatedPrForRefresh = createSessionAssociatedPr({
+  workspaceMatch: 'correlated',
+  tenant: 'mixed',
+  observations: 'full',
 });
 
 type SessionAssociatedPrAlias = ReturnType<typeof createSessionAssociatedPr>;

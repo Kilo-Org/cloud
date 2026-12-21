@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { sessionAssociatedPr } from '@kilocode/db';
+import { sessionAssociatedPr, sessionAssociatedPrForRefresh } from '@kilocode/db';
 
 /**
  * The associated-PR wire schema, parser and formatter live in the shared
@@ -21,7 +21,7 @@ export {
   type AssociatedPrRow,
   type SessionPrFields,
 } from '@kilocode/app-shared/cloud-agent';
-export { sessionAssociatedPr };
+export { sessionAssociatedPr, sessionAssociatedPrForRefresh };
 
 /**
  * The PR of a session's Cloud Agent workspace, when the PR `sessionAssociatedPr`

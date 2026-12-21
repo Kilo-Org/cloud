@@ -12,7 +12,11 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
-import { createSessionAssociatedPr, sessionAssociatedPr } from './session-associated-pr';
+import {
+  createSessionAssociatedPr,
+  sessionAssociatedPr,
+  sessionAssociatedPrForRefresh,
+} from './session-associated-pr';
 
 const MIGRATION_TAG = '0540_github_branch_prs_tenant_url_branch_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
@@ -174,6 +178,29 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     expect(userQuery.sql).not.toContain('"owned_by_organization_id"');
     expect(userQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
     expect(userQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+  });
+
+  it('projects only the compact observation envelope on session reads', () => {
+    const mixedQuery = compiledLateralQuery(sessionAssociatedPr);
+    expect(mixedQuery.params).toEqual([1]);
+    expect(mixedQuery.sql).toContain(
+      `jsonb_exists("github_branch_pull_requests"."pr_observations", 'summary')`
+    );
+    expect(mixedQuery.sql).toContain(
+      `'summary', "github_branch_pull_requests"."pr_observations" -> 'summary'`
+    );
+    expect(mixedQuery.sql).toContain(
+      `'mergeability', "github_branch_pull_requests"."pr_observations" -> 'mergeability'`
+    );
+    expect(mixedQuery.sql).toContain(`ELSE "github_branch_pull_requests"."pr_observations"`);
+  });
+
+  it('keeps full raw observations for the refresh lateral query', () => {
+    const refreshQuery = compiledLateralQuery(sessionAssociatedPrForRefresh);
+    expect(refreshQuery.params).toEqual([1]);
+    expect(refreshQuery.sql).not.toContain('jsonb_exists');
+    expect(refreshQuery.sql).not.toContain('jsonb_build_object');
+    expect(refreshQuery.sql).toContain(`"pr_observations"`);
   });
 
   it('generates the mixed-tenant correlated session PR query for web', () => {

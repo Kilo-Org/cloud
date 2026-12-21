@@ -13,6 +13,7 @@ import {
 import type * as SharedAdapterMock from '@/tests/setup/__mocks__/lib/integrations/platforms/github/adapter';
 import {
   createEmptyPrObservations,
+  withPrObservationSummary,
   type PrObservations,
 } from '@/lib/integrations/platforms/github/pr-observations';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
@@ -589,7 +590,7 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({
-        pr_observations: observations,
+        pr_observations: withPrObservationSummary(observations),
         pr_review_decision: 'approved',
         review_decision_pending: false,
       })

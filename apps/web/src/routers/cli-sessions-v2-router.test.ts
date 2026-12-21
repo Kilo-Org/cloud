@@ -31,6 +31,7 @@ import * as githubAdapter from '@/lib/integrations/platforms/github/adapter';
 import type * as GitHubAdapterModule from '@/lib/integrations/platforms/github/adapter';
 import {
   createEmptyPrObservations,
+  withPrObservationSummary,
   type PrObservations,
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { TRPCClientError } from '@trpc/client';
@@ -4740,7 +4741,7 @@ describe('cli-sessions-v2-router', () => {
         threadsComplete: true,
       });
       const [persisted] = await readCacheRows();
-      expect(persisted.pr_observations).toEqual(observations);
+      expect(persisted.pr_observations).toEqual(withPrObservationSummary(observations));
       expect(persisted.pr_head_sha).toBe(head);
     });
 

@@ -5,7 +5,9 @@ import {
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
   reducePrObservation,
+  withPrObservationSummary,
   type PrObservationEvent,
+  type PrObservations,
 } from './pr-observations';
 
 const head = 'a'.repeat(40);
@@ -514,5 +516,188 @@ describe('webhook-only PR observations', () => {
       state = apply(state, comment(100 + index));
     expect(state?.threads).toHaveLength(PR_OBSERVATION_LIMIT);
     expect(getPrObservationSummary(apply(state, comment()), head)?.truncated).toBe(true);
+  });
+});
+
+describe('compact PR observation summaries', () => {
+  const mergeability = {
+    headSha: head,
+    baseSha: base,
+    baseRef: 'main',
+    mergeable: true,
+    state: 'clean',
+    observedAt: at,
+  };
+  const staleMergeability = { ...mergeability, headSha: oldHead };
+
+  function compactEnvelope(state: PrObservations) {
+    const stored = withPrObservationSummary(state);
+    return stored.mergeability === undefined
+      ? { summary: stored.summary }
+      : { summary: stored.summary, mergeability: stored.mergeability };
+  }
+
+  it('returns the same summary from compact projections as from full observations', () => {
+    const states: PrObservations[] = [
+      {
+        ...createEmptyPrObservations(),
+        headSha: head,
+        checksObserved: true,
+        checksComplete: true,
+        checks: [
+          {
+            key: 'check:1:a',
+            id: '1',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: false,
+            outcome: 'passed',
+          },
+          {
+            key: 'check:1:b',
+            id: '2',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: true,
+            outcome: 'failed',
+          },
+          {
+            key: 'check:1:c',
+            id: '3',
+            attempt: 1,
+            at: null,
+            phase: 1,
+            failed: false,
+            outcome: 'pending',
+          },
+          {
+            key: 'check:1:d',
+            id: '4',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: false,
+            outcome: 'skipped',
+          },
+          { key: 'check:1:e', id: '5', attempt: 1, at: null, phase: 2, failed: false },
+        ],
+        threadsObserved: true,
+        threadsComplete: true,
+        threads: [
+          { rootId: '10', threadId: null, state: 'unresolved' },
+          { rootId: '11', threadId: null, state: 'resolved' },
+        ],
+        mergeability,
+      },
+      {
+        ...createEmptyPrObservations(),
+        headSha: head,
+        checksObserved: true,
+        checksComplete: true,
+        checksTruncated: true,
+        unavailable: ['statuses'],
+        threadsObserved: true,
+        threadsComplete: true,
+        threadsTruncated: true,
+        threadsUnknown: true,
+        threads: [{ rootId: '20', threadId: null, state: 'unknown' }],
+        mergeability: staleMergeability,
+      },
+      {
+        ...createEmptyPrObservations(),
+        headSha: head,
+        threadsObserved: true,
+        threadsTruncated: true,
+        threads: [{ rootId: '30', threadId: null, state: 'unresolved' }],
+        unavailable: ['checks', 'reviews'],
+      },
+      {
+        ...createEmptyPrObservations(),
+        headSha: oldHead,
+        checksObserved: true,
+        checksComplete: true,
+        checks: [
+          {
+            key: 'check:1:old',
+            id: '6',
+            attempt: 1,
+            at: null,
+            phase: 2,
+            failed: false,
+            outcome: 'passed',
+          },
+        ],
+        mergeability,
+      },
+    ];
+
+    for (const state of states) {
+      for (const currentHeadSha of [head, oldHead, null]) {
+        const expected = getPrObservationSummary(state, currentHeadSha);
+        expect(getPrObservationSummary(compactEnvelope(state), currentHeadSha)).toEqual(expected);
+        expect(getPrObservationSummary(withPrObservationSummary(state), currentHeadSha)).toEqual(
+          expected
+        );
+      }
+    }
+  });
+
+  it('handles present, stale, and absent mergeability without full observations', () => {
+    const baseState: PrObservations = {
+      ...createEmptyPrObservations(),
+      headSha: head,
+      threadsObserved: true,
+      threads: [{ rootId: '40', threadId: null, state: 'unresolved' }],
+    };
+    for (const item of [
+      { state: baseState, expectedAtHead: undefined },
+      { state: { ...baseState, mergeability }, expectedAtHead: mergeability },
+      { state: { ...baseState, mergeability: staleMergeability }, expectedAtHead: null },
+    ]) {
+      const expectedAtHead = getPrObservationSummary(item.state, head);
+      expect(expectedAtHead?.mergeability).toEqual(item.expectedAtHead);
+      const envelope = compactEnvelope(item.state);
+      expect(getPrObservationSummary(envelope, head)).toEqual(expectedAtHead);
+      expect(getPrObservationSummary(envelope, oldHead)).toEqual(
+        getPrObservationSummary(item.state, oldHead)
+      );
+    }
+  });
+
+  it('keeps legacy observations without a stored summary readable', () => {
+    const legacy: PrObservations = {
+      ...createEmptyPrObservations(),
+      headSha: head,
+      checksObserved: true,
+      checksComplete: true,
+      checks: [
+        {
+          key: 'check:1:ci',
+          id: '1',
+          attempt: 1,
+          at: null,
+          phase: 2,
+          failed: false,
+          outcome: 'passed',
+        },
+      ],
+      mergeability,
+    };
+    expect(getPrObservationSummary(legacy, head)).toEqual({
+      checks: {
+        total: 1,
+        failed: 0,
+        passed: 1,
+        pending: 0,
+        skipped: 0,
+        unknown: 0,
+        complete: true,
+      },
+      unresolvedThreads: null,
+      truncated: false,
+      mergeability,
+    });
   });
 });

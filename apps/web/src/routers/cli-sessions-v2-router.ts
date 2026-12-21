@@ -130,6 +130,7 @@ import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/plat
 import {
   createEmptyPrObservations,
   prObservationsSchema,
+  withPrObservationSummary,
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { fetchPullRequestObservations } from '@/lib/integrations/platforms/github/pr-status';
 import {
@@ -158,6 +159,7 @@ import {
 } from '@/lib/session-associated-pr';
 import {
   sessionAssociatedPr,
+  sessionAssociatedPrForRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
@@ -2664,11 +2666,11 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPr),
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPrForRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrForRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .leftJoinLateral(sessionAssociatedPrForRefresh, sql`true`)
         .where(
           and(
             eq(cli_sessions_v2.session_id, sessionId),
@@ -3044,7 +3046,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           pr_state: fetched.state,
           pr_title: fetched.title,
           pr_head_sha: fetched.headSha,
-          pr_observations: observations,
+          pr_observations: withPrObservationSummary(observations),
           pr_review_decision: reviewDecision,
           review_decision_pending: !reviewDecisionFetched,
           review_decision_fetching_at: null,

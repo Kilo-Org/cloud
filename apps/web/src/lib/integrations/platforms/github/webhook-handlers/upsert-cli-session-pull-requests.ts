@@ -17,6 +17,7 @@ import type { PullRequestPayload } from '@/lib/integrations/platforms/github/web
 import {
   createEmptyPrObservations,
   prMergeabilitySchema,
+  withPrObservationSummary,
 } from '@/lib/integrations/platforms/github/pr-observations';
 
 /**
@@ -383,7 +384,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
     };
     const observationsSet = mergeability.success
       ? sql`jsonb_set(
-          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(createEmptyPrObservations())}::jsonb),
+          coalesce(${github_branch_pull_requests.pr_observations}, ${JSON.stringify(withPrObservationSummary(createEmptyPrObservations()))}::jsonb),
           '{mergeability}', ${JSON.stringify(mergeability.data)}::jsonb
         )`
       : sql`${github_branch_pull_requests.pr_observations} - 'mergeability'`;
@@ -459,7 +460,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         pr_state: state,
         pr_title: pull_request.title,
         pr_head_sha: pull_request.head.sha,
-        pr_observations: observations,
+        pr_observations: withPrObservationSummary(observations),
         pr_base_ref: pull_request.base.ref,
         stack_number: stack.number,
         stack_position: stack.position,

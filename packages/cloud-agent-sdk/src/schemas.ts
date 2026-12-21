@@ -5,8 +5,12 @@ import {
   cloudBackgroundActivityChangedEventSchema,
   cloudSandboxStatusEventSchema,
   cloudWakeupUpdatedEventSchema,
+  activeSessionCapabilitiesSchema,
+  activeSessionWireShape,
+  type ActiveSessionCapabilities,
   type CustomerBillingFailure,
 } from '@kilocode/session-ingest-contracts';
+export { activeSessionCapabilitiesSchema, type ActiveSessionCapabilities };
 export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
@@ -505,45 +509,12 @@ export const webInboundMessageSchema = z.discriminatedUnion('type', [
 ]);
 export type WebInboundMessage = z.infer<typeof webInboundMessageSchema>;
 
-export const activeSessionCapabilitiesSchema = z
-  .object({
-    attachments: z.boolean().optional(),
-  })
-  .optional();
-export type ActiveSessionCapabilities = z.infer<typeof activeSessionCapabilitiesSchema>;
-
-export const activeSessionSchema = z
-  .object({
-    id: z.string(),
-    status: z.string(),
-    title: z.string(),
-    gitUrl: z.string().optional(),
-    gitBranch: z.string().optional(),
-    parentSessionId: z.string().optional(),
-    /**
-     * ISO-8601 wake time for a `scheduled` session, as advertised by the
-     * owning CLI in its `sessions.list` / `sessions.heartbeat` payload. Absent
-     * when the CLI reports `scheduled` without a wake time, and an explicit
-     * null from a producer that serializes the absent field reads the same way.
-     * Declared here so typed consumers (the mobile session list) can read it
-     * without a cast.
-     */
-    scheduledAt: z.string().optional().catch(undefined),
-    /**
-     * Per-session capabilities advertised by the owning CLI in its
-     * `sessions.heartbeat` / `sessions.list` payload. Only an explicit
-     * `attachments: false` closes the remote-CLI attachment path; absent
-     * (the CLI predates the capability or has not yet reported it) is
-     * treated as supported.
-     *
-     * Declared here (rather than relying on `.passthrough()`) so typed
-     * consumers can reason about the shape without an extra `as` cast. The
-     * surrounding `activeSessionSchema` is `.passthrough()` so older
-     * forward-compatible fields continue to be preserved verbatim.
-     */
-    capabilities: activeSessionCapabilitiesSchema,
-  })
-  .passthrough();
+/**
+ * The canonical active-session wire shape lives in
+ * `@kilocode/session-ingest-contracts`; this schema keeps the SDK's
+ * forward-compatible `.passthrough()` mode so unknown worker fields survive.
+ */
+export const activeSessionSchema = z.object(activeSessionWireShape).passthrough();
 export type ActiveSessionData = z.infer<typeof activeSessionSchema>;
 
 export const activeSessionWithConnectionSchema = activeSessionSchema.extend({

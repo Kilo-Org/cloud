@@ -24,6 +24,11 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
+  CLOUD_AGENT_CONNECTION_ID,
+  isAttentionStatus,
+  resolveEffectiveStatus,
+} from '@kilocode/session-ingest-contracts';
+import {
   type CliConnectionData,
   cliConnectionDataSchema,
   type HeartbeatData,
@@ -38,13 +43,9 @@ import {
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 
-/**
- * Sentinel `connectionId` for cloud-agent rows merged into `activeSessions.list`
- * when `includeCloudAgentSessions` is on. Must match the router contract in
- * `apps/web/src/routers/active-sessions-router.ts`. Real CLI connection ids are
- * generated and never equal this literal.
- */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+// Re-exported for existing consumers and tests; the sentinel lives in the
+// shared active-session contract so web and mobile cannot drift.
+export { CLOUD_AGENT_CONNECTION_ID, isAttentionStatus };
 
 /**
  * Tray list input: the org context plus the cloud-merge opt-in. The live-sync
@@ -83,23 +84,15 @@ export type CachedActiveSessionsData = {
 /** The three fields that mark a row as having been through a tRPC fetch. */
 const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as const;
 
-/** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
-export function isAttentionStatus(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
-}
-
 /**
- * Prefer stored attention over live idle/busy so released-CLI heartbeats
- * do not clear NEEDS INPUT. Non-attention stored values yield to live.
+ * Structured question/permission attention — the Active Now "NEEDS INPUT"
+ * badge — resolved through the shared overlay so web and mobile agree.
  */
 export function effectiveStatus(
   live: string | null | undefined,
   stored: string | null | undefined
 ): string {
-  if (isAttentionStatus(stored) && stored != null) {
-    return stored;
-  }
-  return live ?? '';
+  return resolveEffectiveStatus(live, stored);
 }
 
 function isRootWsSession(session: IncomingWsSession): boolean {

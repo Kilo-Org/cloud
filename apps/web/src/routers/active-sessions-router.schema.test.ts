@@ -102,6 +102,38 @@ describe('activeSessionSchema capabilities', () => {
     expect(activeSessionSchema.safeParse(row).success).toBe(false);
   });
 
+  it('preserves canonical parentSessionId and platform fields', () => {
+    const row = {
+      id: 's1',
+      status: 'busy',
+      title: 'Fix bug',
+      connectionId: 'cli-1',
+      parentSessionId: 's0',
+      platform: 'cli',
+    };
+    const result = activeSessionSchema.safeParse(row);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.parentSessionId).toBe('s0');
+      expect(result.data.platform).toBe('cli');
+    }
+  });
+
+  it('reads an explicit null scheduledAt as absent', () => {
+    const row = {
+      id: 's1',
+      status: 'scheduled',
+      title: 'Fix bug',
+      connectionId: 'cli-1',
+      scheduledAt: null,
+    };
+    const result = activeSessionSchema.safeParse(row);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.scheduledAt).toBeUndefined();
+    }
+  });
+
   it('rejects unknown capability keys (strict object)', () => {
     const row = {
       id: 's1',

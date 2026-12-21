@@ -3,7 +3,13 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import {
+  ACTIVE_SESSIONS_REFUSAL_ID_HEADER,
+  CLOUD_AGENT_CONNECTION_ID,
+  activeSessionWireShape,
+  isAttentionStatus,
+  resolveEffectiveStatus,
+} from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import {
   ActiveSessionsReadError,
@@ -42,14 +48,10 @@ import {
 } from '@/lib/cloud-agent/hosted-session-rows';
 
 export const activeSessionSchema = z.object({
-  id: z.string(),
-  status: z.string(),
-  title: z.string(),
+  ...activeSessionWireShape,
   connectionId: z.string(),
   scopedRosterWorktreeId: z.string().nullable().optional(),
   scopedRosterFence: z.uuid().optional(),
-  gitUrl: z.string().optional(),
-  gitBranch: z.string().optional(),
   worktreeId: z.string().optional(),
   createdOnPlatform: z.string().optional(),
   createdAt: z.string().optional(),
@@ -69,23 +71,6 @@ export const activeSessionSchema = z.object({
    * parses the ISO form.
    */
   statusUpdatedAt: z.string().optional(),
-  /**
-   * Wake time for a `scheduled` session, as an ISO 8601 string relayed on the
-   * live worker row. `z.object` strips undeclared keys, so the field must be
-   * declared here or the worker's value never reaches the client or the
-   * server-built glanceable snapshot. The cloud-agent candidate path has no
-   * wake time and omits the key; a `scheduled` row without one omits it too.
-   */
-  scheduledAt: z.string().optional(),
-  /**
-   * Capabilities advertised by the CLI connection that owns this session.
-   * Omitted when the owning connection's latest heartbeat did not include a
-   * capabilities object (legacy CLI, or a CLI that predates the field).
-   */
-  capabilities: z.object({ attachments: z.boolean().optional() }).optional(),
-  // Optional: legacy CLIs (predating the `kilo remote` spawner) never
-  // report a platform. Only present in the response when the CLI supplied it.
-  platform: z.string().optional(),
   /**
    * Optional total session cost from `cli_sessions_v2.total_cost_microdollars`
    * (microdollars, bigint). Only present when the DB row carries a non-null
@@ -119,8 +104,7 @@ export type ActiveSession = z.infer<typeof activeSessionSchema> & {
   organizationId?: string | null;
 };
 
-/** Sentinel `connectionId` for cloud-agent rows merged when the flag is on. */
-export const CLOUD_AGENT_CONNECTION_ID = 'cloud-agent';
+export { CLOUD_AGENT_CONNECTION_ID };
 
 /**
  * Recency window shared by the two time-bounded liveness proofs for a cloud
@@ -255,10 +239,7 @@ export function resolveActiveSessionStatus(
   liveStatus: string,
   storedStatus: string | null | undefined
 ): string {
-  if (storedStatus === 'question' || storedStatus === 'permission') {
-    return storedStatus;
-  }
-  return liveStatus;
+  return resolveEffectiveStatus(liveStatus, storedStatus);
 }
 
 /**
@@ -275,7 +256,7 @@ export function resolveCloudCandidateStatus(
   storedStatus: string | null | undefined,
   runOpen: boolean
 ): string {
-  if (storedStatus === 'question' || storedStatus === 'permission' || storedStatus === 'retry') {
+  if (storedStatus != null && (isAttentionStatus(storedStatus) || storedStatus === 'retry')) {
     return storedStatus;
   }
   if (runOpen) {

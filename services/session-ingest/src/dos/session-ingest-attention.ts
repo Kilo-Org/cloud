@@ -24,12 +24,8 @@ export type AttentionSignal =
       message: string;
     };
 
-const NEEDS_INPUT_STATUSES = new Set(['question', 'permission']);
-
 /** Statuses that mean the session is waiting for the user to answer a question or approve a permission. */
-export function isNeedsInputStatus(status: string | null | undefined): boolean {
-  return status !== null && status !== undefined && NEEDS_INPUT_STATUSES.has(status);
-}
+export { isAttentionStatus as isNeedsInputStatus } from '@kilocode/session-ingest-contracts';
 
 /**
  * The raise kind a needs-input status carries to the push: a `question` status asks for a typed

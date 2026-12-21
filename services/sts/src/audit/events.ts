@@ -923,7 +923,12 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';
+export type DbMigrationLeaseDropCause =
+  | 'caller'
+  | 'expired'
+  | 'late'
+  | 'audit_failed'
+  | 'grant_withdrawn';
 
 /** Outcome of dropping a CI DB migration login. */
 export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';

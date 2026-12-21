@@ -359,6 +359,7 @@ describe('warehouse availability probe', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -426,6 +427,7 @@ describe('source adapters', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -722,6 +724,114 @@ describe('source adapters', () => {
 
     const sessionIds = page?.records.filter(record => record.field === 'session_id');
     expect(sessionIds?.map(record => record.value)).toEqual(['session-1', 'session-1']);
+  });
+
+  it('exports cloud agent feedback fields and serializes recent messages', async () => {
+    const row = {
+      id: 'feedback-1',
+      cloud_agent_session_id: 'session-1',
+      session_type: 'cloud-agent',
+      model: 'synthetic-model',
+      repository: 'acme/synthetic-repo',
+      is_streaming: true,
+      message_count: 7,
+      feedback_text: 'Synthetic feedback canary',
+      recent_messages: [
+        { role: 'user', text: 'synthetic conversation canary', ts: 1 },
+        { role: 'assistant', text: 'synthetic reply canary', ts: 2 },
+      ],
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'cloud_agent_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('WHERE kilo_user_id = $1'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(page?.records).toEqual([
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'cloud_agent_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'session_type',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'model',
+        value: 'synthetic-model',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'repository',
+        value: 'acme/synthetic-repo',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'is_streaming',
+        value: true,
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'message_count',
+        value: '7',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'recent_messages',
+        value:
+          '[{"role":"user","text":"synthetic conversation canary","ts":1},' +
+          '{"role":"assistant","text":"synthetic reply canary","ts":2}]',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('scopes cloud agent feedback to the organization and pages on its id', async () => {
+    const { adapters, warehouseCalls } = harness([
+      {
+        id: 'feedback-2',
+        cloud_agent_session_id: null,
+        session_type: null,
+        model: null,
+        repository: null,
+        is_streaming: null,
+        message_count: null,
+        feedback_text: 'Synthetic org feedback',
+        recent_messages: null,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_feedback');
+
+    const page = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      cursor: { key: ['feedback-1'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[0]?.values).toEqual(['org-1', 'feedback-1', 1]);
+    expect(page?.nextCursor).toEqual({ key: ['feedback-2'] });
   });
 
   it('feeds a cli session cursor back as both position bounds', async () => {

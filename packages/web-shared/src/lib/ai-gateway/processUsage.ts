@@ -983,27 +983,42 @@ function scheduleUsageAutoTopUp(usage: CoreUsage, result: UsageStatementResult):
   }
 }
 
+function scheduleBouncerUsageEventDelivery(
+  usage: CoreUsage,
+  bouncerUsageEvent: BouncerUsageEventEnqueue
+): void {
+  const start = Promise.withResolvers<boolean>();
+  const delivery = start.promise.then(async registered => {
+    if (!registered) return;
+    try {
+      await deliverBouncerUsageEventNow(bouncerUsageEvent.request_id);
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit bouncer usage delivery failed',
+        error,
+        { source: 'postCommitBouncerUsageDelivery' },
+        usage.id
+      );
+    }
+  });
+  try {
+    // The committed outbox row is durable, so delivery belongs after the response. The gate keeps
+    // the work from starting when there is no request lifetime to track it.
+    after(delivery);
+    start.resolve(true);
+  } catch {
+    // No request scope or `waitUntil`: leave the row pending for the cron drainer.
+    start.resolve(false);
+  }
+}
+
 async function runPostCommitUsageWork(
   usage: CoreUsage,
   result: UsageStatementResult,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null
 ): Promise<void> {
+  if (bouncerUsageEvent) scheduleBouncerUsageEventDelivery(usage, bouncerUsageEvent);
   const tasks = [organizationUsageMutationTask(usage, result)].filter(task => task !== null);
-  if (bouncerUsageEvent) {
-    tasks.push({
-      run: async () => {
-        await deliverBouncerUsageEventNow(bouncerUsageEvent.request_id);
-      },
-      reportError: error => {
-        reportPostCommitFailure(
-          'post-commit bouncer usage delivery failed',
-          error,
-          { source: 'postCommitBouncerUsageDelivery' },
-          usage.id
-        );
-      },
-    });
-  }
   await runBestEffortPostCommitTasks(tasks);
   scheduleUsageAutoTopUp(usage, result);
 }

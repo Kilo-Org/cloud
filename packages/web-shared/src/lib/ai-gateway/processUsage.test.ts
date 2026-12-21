@@ -32,6 +32,7 @@ import {
   deliverUsageEventWireBody,
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
+import { dispatchQueuedBouncerUsageEvents } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ModelPricing } from '@kilocode/db/schema-types';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
@@ -4069,7 +4070,7 @@ describe('logMicrodollarUsage', () => {
       mockedDeliverUsageEventWireBody.mockClear();
     });
 
-    test('enqueues a spend-watched usage event with the billing row and delivers it', async () => {
+    test('enqueues a spend-watched usage event with the billing row and leaves delivery to the cron drainer without a request lifetime', async () => {
       const user = await insertTestUser({
         id: 'test-bouncer-outbox-watched-user',
         microdollars_used: 0,
@@ -4090,14 +4091,29 @@ describe('logMicrodollarUsage', () => {
         .where(eq(bouncer_usage_event_outbox.request_id, requestId));
       expect(rows).toHaveLength(1);
       expect(rows[0]?.user_id).toBe(user.id);
-      expect(rows[0]?.status).toBe('delivered');
+      expect(rows[0]?.status).toBe('pending');
       expect(rows[0]?.payload).toMatchObject({
         requestId,
         accountId: `user:${user.id}`,
         costMicrodollars: BASE_USAGE_STATS.cost_mUsd,
       });
-      expect(mockedDeliverUsageEventWireBody).toHaveBeenCalledTimes(1);
+      expect(mockedDeliverUsageEventWireBody).not.toHaveBeenCalled();
       expect(mockedReportUsageEvent).not.toHaveBeenCalled();
+
+      const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+      expect(summary.delivered).toBeGreaterThanOrEqual(1);
+      const delivered = await db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, requestId));
+      expect(delivered[0]?.status).toBe('delivered');
+      expect(mockedDeliverUsageEventWireBody).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestId,
+          accountId: `user:${user.id}`,
+          costMicrodollars: BASE_USAGE_STATS.cost_mUsd,
+        })
+      );
     });
 
     test('keeps the best-effort send and enqueues nothing without spendWatch', async () => {

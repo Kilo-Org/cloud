@@ -1,5 +1,22 @@
+import { KNOWN_SESSION_PLATFORMS } from './session-metrics-schema';
 import type { SessionMetricsParams } from './session-metrics-schema';
 import { scheduleStreamSend } from './stream-export';
+
+const KNOWN_SESSION_PLATFORM_SET: ReadonlySet<string> = new Set(KNOWN_SESSION_PLATFORMS);
+const UNKNOWN_PLATFORM_INDEX = 'unknown';
+
+/**
+ * Bound the Analytics Engine sampling index to the canonical platform allowlist.
+ * Unrecognized client-supplied platforms collapse to a single `unknown` index while the
+ * raw value is preserved in blob2 and the exported stream.
+ */
+export function normalizeSessionMetricsPlatformIndex(platform: string): string {
+  if (KNOWN_SESSION_PLATFORM_SET.has(platform)) {
+    return platform;
+  }
+  const normalized = platform.trim().toLowerCase();
+  return KNOWN_SESSION_PLATFORM_SET.has(normalized) ? normalized : UNKNOWN_PLATFORM_INDEX;
+}
 
 /**
  * Write a session metrics data point to Analytics Engine,
@@ -43,7 +60,7 @@ export function writeSessionMetricsDataPoint(
     params.totalTokens.cacheWrite;
 
   env.O11Y_SESSION_METRICS.writeDataPoint({
-    indexes: [params.platform],
+    indexes: [normalizeSessionMetricsPlatformIndex(params.platform)],
     blobs: [
       params.terminationReason,
       params.platform,

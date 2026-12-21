@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export { KNOWN_PLATFORMS as KNOWN_SESSION_PLATFORMS } from '@kilocode/app-shared/platforms';
+
 export const TerminationReasons = [
   'completed',
   'error',

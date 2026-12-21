@@ -73,7 +73,13 @@ function composeSql(parts: SqlChunkPart[]): SQL {
 }
 
 const alwaysApplyPredicate = sql`true`;
-const liveOrganizationSql = liveOrganizationCondition(organizations);
+
+// Resolved on first use rather than at module load so importing this module
+// does not invoke every dependency during module evaluation.
+let liveOrganizationSql: SQL | undefined;
+function organizationLiveCondition(): SQL {
+  return (liveOrganizationSql ??= liveOrganizationCondition(organizations));
+}
 
 const memberUsageStart = sql`member_usage AS (
   INSERT INTO ${organization_user_usage} (
@@ -119,8 +125,9 @@ const memberUsageAfterMembership = sql`
       SELECT 1
       FROM ${organizations}
       WHERE ${organizations.id} = `;
-const memberUsageAfterOrganizationId = sql`
-        AND ${liveOrganizationSql}
+const memberUsageBeforeOrganizationLive = sql`
+        AND `;
+const memberUsageAfterOrganizationLive = sql`
     )
     AND (
       NOT period.bot_only
@@ -177,7 +184,9 @@ export function organizationUsageMemberCte(
     }),
     memberUsageAfterMembership,
     organization_id,
-    memberUsageAfterOrganizationId,
+    memberUsageBeforeOrganizationLive,
+    organizationLiveCondition(),
+    memberUsageAfterOrganizationLive,
     kilo_user_id,
     memberUsageAfterUserId,
     applyPredicate,

@@ -23,7 +23,7 @@ import {
 import { resolveConnectionConnector } from '../connector';
 import { getClaudeBillingPayerState, type ClaudeBillingPayerState } from './payer-state';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
-import { ANTHROPIC_USER_PROFILE_HEADER } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
+import { ANTHROPIC_USER_PROFILE_HEADER } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/header';
 import { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
 
 export { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';

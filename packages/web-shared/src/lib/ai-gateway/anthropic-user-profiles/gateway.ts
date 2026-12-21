@@ -11,7 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/decision';
 import { getRuntimeAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
 
-export const ANTHROPIC_USER_PROFILE_HEADER = 'anthropic-user-profile-id';
+export { ANTHROPIC_USER_PROFILE_HEADER } from './header';
 
 export type GatewayAnthropicUserProfile = {
   /** The subject's stored profile, sent on Kilo-paid Claude requests. */

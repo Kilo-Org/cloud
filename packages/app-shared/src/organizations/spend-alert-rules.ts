@@ -8,3 +8,19 @@ import { z } from 'zod';
 export const SPEND_ALERT_RULE_KINDS = ['threshold', 'anomaly'] as const;
 export type SpendAlertRuleKind = (typeof SPEND_ALERT_RULE_KINDS)[number];
 export const spendAlertRuleKindSchema = z.enum(SPEND_ALERT_RULE_KINDS);
+
+/**
+ * Rolling-window choices, in hours, in the order the settings surfaces render
+ * them. This is the only declaration of the accepted windows.
+ */
+export const SPEND_ALERT_WINDOW_HOURS = [24, 168, 720] as const;
+export type SpendAlertWindowHours = (typeof SPEND_ALERT_WINDOW_HOURS)[number];
+export const spendAlertWindowHoursSchema = z.union([z.literal(24), z.literal(168), z.literal(720)]);
+
+/** Inclusive USD threshold bounds accepted by the API. */
+export const SPEND_ALERT_MIN_THRESHOLD_USD = 0.000_001;
+export const SPEND_ALERT_MAX_THRESHOLD_USD = 1_000_000;
+
+/** Inclusive spike-multiplier bounds in basis points (100 = 1x). */
+export const SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS = 100;
+export const SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS = 5_000;

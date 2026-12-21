@@ -2,6 +2,11 @@
 load states, and two rule cards with their channel rows in one surface; splitting
 the pieces would re-encode the same draft state across files. */
 
+import {
+  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_WINDOW_HOURS,
+  type SpendAlertWindowHours,
+} from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
@@ -16,6 +21,7 @@ import { OrganizationBoundary } from '@/components/organization/organization-bou
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import {
   DEFAULT_MULTIPLIER,
+  DEFAULT_WINDOW_HOURS,
   DISABLED_MULTIPLIER,
   DISABLED_THRESHOLD_USD,
   multiplierBasisPoints,
@@ -86,23 +92,18 @@ const SPEND_ALERT_CARD_SETTING_IDS: ReadonlySet<string> = new Set(
   ].map(setting => setting.id)
 );
 
+type WindowOption = `${SpendAlertWindowHours}`;
+
 const WINDOW_LABEL_KEYS = {
   '24': 'spendAlerts.window24h',
   '168': 'spendAlerts.window7d',
   '720': 'spendAlerts.window30d',
-} as const;
-
-type WindowOption = keyof typeof WINDOW_LABEL_KEYS;
+} as const satisfies Record<WindowOption, string>;
 
 /** The option matching a stored window; an unsaved scope starts at 24 hours. */
 function windowOptionFor(value: number | null | undefined): WindowOption {
-  if (value === 168) {
-    return '168';
-  }
-  if (value === 720) {
-    return '720';
-  }
-  return '24';
+  const hours = SPEND_ALERT_WINDOW_HOURS.find(window => window === value) ?? DEFAULT_WINDOW_HOURS;
+  return `${hours}`;
 }
 
 /** A stored window option, or `fallback` for a value this build does not know. */
@@ -480,11 +481,11 @@ function SpendAlertsForm({
     ? formatPrefixedMoney(fromMicrodollars(spend24h), i18n.language)
     : t('spendAlerts.noSpend');
 
-  const windowOptions: readonly { value: WindowOption; label: string }[] = [
-    { value: '24', label: t(WINDOW_LABEL_KEYS['24']) },
-    { value: '168', label: t(WINDOW_LABEL_KEYS['168']) },
-    { value: '720', label: t(WINDOW_LABEL_KEYS['720']) },
-  ];
+  const windowOptions: readonly { value: WindowOption; label: string }[] =
+    SPEND_ALERT_WINDOW_HOURS.map(hours => ({
+      value: `${hours}`,
+      label: t(WINDOW_LABEL_KEYS[`${hours}`]),
+    }));
 
   // What a hidden rule field falls back to when its draft is unusable: the last
   // saved value, kept rather than clobbered by the stand-in. The server's schema
@@ -494,7 +495,8 @@ function SpendAlertsForm({
       ? threshold.threshold
       : DISABLED_THRESHOLD_USD;
   const storedMultiplierTimes =
-    anomaly?.multiplierBasisPoints != null && anomaly.multiplierBasisPoints >= 100
+    anomaly?.multiplierBasisPoints != null &&
+    anomaly.multiplierBasisPoints >= SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS
       ? anomaly.multiplierBasisPoints / 100
       : DISABLED_MULTIPLIER;
 

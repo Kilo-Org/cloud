@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { gitlabInstanceOrigin, providerPrRefKey, type ProviderPrRef } from './contracts';
+import {
+  gitlabInstanceOrigin,
+  providerPrCheckRollupStatus,
+  providerPrRefKey,
+  type ProviderPrRef,
+} from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
 const GITLAB: ProviderPrRef = {
@@ -85,6 +90,29 @@ describe('providerPrRefKey', () => {
     expect(providerPrRefKey({ ...GITHUB, number: 8 })).not.toBe(providerPrRefKey(GITHUB));
     expect(providerPrRefKey({ ...GITLAB, mrIid: 8 })).not.toBe(providerPrRefKey(GITLAB));
     expect(providerPrRefKey({ ...BITBUCKET, prId: 8 })).not.toBe(providerPrRefKey(BITBUCKET));
+  });
+});
+
+describe('providerPrCheckRollupStatus', () => {
+  // One canonical table so web and mobile can never drift: every verdict maps
+  // to the same bucket the server rollup and the rendered rows both use.
+  it.each([
+    ['in_progress', null, 'pending'],
+    ['queued', null, 'pending'],
+    ['completed', 'success', 'success'],
+    ['completed', 'SUCCESS', 'success'],
+    ['completed', 'failure', 'failure'],
+    ['completed', 'error', 'failure'],
+    ['completed', 'cancelled', 'failure'],
+    ['completed', 'timed_out', 'failure'],
+    ['completed', 'action_required', 'failure'],
+    ['completed', 'stale', 'failure'],
+    ['completed', 'skipped', 'skipped'],
+    ['completed', 'neutral', 'skipped'],
+    ['completed', null, 'pending'],
+    ['completed', 'something-else', 'pending'],
+  ] as const)('classifies %s/%s as %s', (status, conclusion, expected) => {
+    expect(providerPrCheckRollupStatus(status, conclusion)).toBe(expected);
   });
 });
 

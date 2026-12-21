@@ -287,6 +287,32 @@ describe('buildChecksResult', () => {
     ).toBe(result.rollup.total);
   });
 
+  it('buckets every completed conclusion once, including cancelled as failure', () => {
+    const result = buildChecksResult({
+      checkRuns: [
+        { name: 'passed', status: 'completed', conclusion: 'success' },
+        { name: 'cancelled', status: 'completed', conclusion: 'cancelled' },
+        { name: 'stale', status: 'completed', conclusion: 'stale' },
+        { name: 'skipped', status: 'completed', conclusion: 'skipped' },
+        { name: 'neutral', status: 'completed', conclusion: 'neutral' },
+        { name: 'unmapped', status: 'completed', conclusion: 'something-else' },
+        { name: 'no-conclusion', status: 'completed', conclusion: null },
+        { name: 'running', status: 'in_progress', conclusion: null },
+      ],
+      commitStatuses: [],
+    });
+    expect(result.rollup).toEqual({
+      total: 8,
+      success: 1,
+      failure: 2,
+      pending: 3,
+      skipped: 2,
+    });
+    expect(
+      result.rollup.success + result.rollup.failure + result.rollup.pending + result.rollup.skipped
+    ).toBe(result.rollup.total);
+  });
+
   it('carries the partial flag only when the caller read less than the ref has', () => {
     const args = {
       checkRuns: [{ name: 'ci', status: 'completed', conclusion: 'success' }],

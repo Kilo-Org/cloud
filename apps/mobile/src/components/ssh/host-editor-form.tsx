@@ -193,9 +193,9 @@ export function HostEditorForm({
         />
 
         <View className="gap-1.5">
-          <FormFieldLabel label={t('ssh.editor.authMethod')} />
+          <FormFieldLabel label={t('profile.providerKeys.authMethod')} />
           <SegmentedControl
-            accessibilityLabel={t('ssh.editor.authMethod')}
+            accessibilityLabel={t('profile.providerKeys.authMethod')}
             options={authOptions}
             value={authMethod}
             onChange={setAuthMethod}

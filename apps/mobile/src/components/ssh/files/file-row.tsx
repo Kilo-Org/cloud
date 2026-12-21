@@ -66,7 +66,7 @@ function meaningOf(t: TFunction, directory: boolean, preview: PreviewKind | null
     return t('ssh.files.kindFolder');
   }
   if (preview === 'image') {
-    return t('ssh.files.kindImage');
+    return t('common.image');
   }
   return t('common.file');
 }

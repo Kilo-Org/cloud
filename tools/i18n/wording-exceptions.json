@@ -677,7 +677,8 @@
     "superseded",
     "terms of service",
     "token",
-    "disconnect"
+    "disconnect",
+    "delete {{name}}?"
   ],
   "lv": [
     "cancelled",
@@ -722,7 +723,8 @@
     "terms of service",
     "token",
     "tokens",
-    "disconnect"
+    "disconnect",
+    "local"
   ],
   "mk": [
     "analysis failed",

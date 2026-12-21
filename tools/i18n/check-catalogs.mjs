@@ -479,6 +479,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'Afrikaans plural of the borrowed "item" noun is "items", so the condensed label keeps English word shape (toolRun.sheetTitle is native "Nutsmiddel-oproepe")',
     'Medium sandbox':
       'Afrikaans delegates sandbox tiers to English: the catalog\'s own large tier reads "Groot sandbox" (cloudAgent.compute.largeSandbox), so the medium tier matches with the borrowed "Medium sandbox"',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   az: {
     '{{count}} agent':
@@ -488,6 +489,9 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
     'Bearer token':
       'Azerbaijani keeps the auth scheme name "Bearer token" (the HTTP authentication scheme is a proper product term), matching the sibling mcpOAuth tokens',
     token: 'Azerbaijani borrows "token" (plural "tokenlər"), so the one-category value matches',
+  },
+  bg: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   bs: {
     '{{count}} agent': 'Bosnian spells agent the same way in the singular (Agenti, agenta)',
@@ -510,6 +514,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'Catalan spells the noun "error" identically in the singular (DIEC: l\'error), so the counted one form matches',
     '{{displayCount}} errors':
       'Catalan plurals "error" as "errors", which is spelled identically to English, so the counted base and other forms match',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   cs: {
     '{{count}} agent':
@@ -529,10 +534,14 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       "download is the Danish verb downloade in the imperative; the catalog's other labels read Download model til enheden",
     'Send review':
       'Send is the Danish imperative of sende and review is the borrowed noun this block already uses (Review sendt til agenten)',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   de: {
     'Name (optional)':
       'German spells both words identically: "Name" is the German word and "(optional)" is a natively German loan adjective, matching the catalog\'s own "API-Schlüssel (optional)" and "Zusammenfassung (optional)" unnamed labels elsewhere',
+  },
+  el: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   et: {
     '{{count}} agent': 'Estonian "agent" is the same word, so the one-category count label matches',
@@ -599,6 +608,10 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'Filipino keeps AWS field names in English (profile.providerKeys.accessKeyId)',
     token:
       'Filipino keeps the technical token noun in English: agentChat.contextUsage.ofWindowTokens="sa {{window}} na token" and plural form tokensWithPercentage keep it',
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+    'SSH key': '`SSH` is the protocol acronym, and this catalog keeps the protocol\'s own key term in English',
+    'Web app': 'an example label a reader gives their own port forward, which this catalog keeps in the English a reader names their app in',
   },
   fr: {
     '{{count}} agent':
@@ -609,6 +622,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'French "secret" is spelled the same (singular); the MCP count label reads correctly',
     '{{count}} secrets':
       'French plural "secrets" is spelled the same, so the MCP count label matches',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   hr: {
     '{{count}} agent':
@@ -617,6 +631,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       "Croatian keeps the OAuth scheme name 'Bearer token' as an English technical term; the family counts with the loanword (tokens_other 'tokena')",
     token:
       "Croatian uses the loanword token; the counted singular is identical, the plural is 'tokena'",
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
   },
   ht: {
     'merge request':
@@ -642,10 +657,14 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       "Bahasa Indonesia keeps the Git noun at every count ('komit' is not this catalog's wording; overview commit/commit_other and toolRun labels read 'commit')",
     token:
       "Bahasa Indonesia writes the LLM/context unit as the loanword 'token' (KBBI has no replacement; the catalog renders the concept identically in 5 sibling keys: contextUsage tokens, tokens_other, tokensWithPercentage, reviewDetail.tokens, usage.entrySubtitle)",
+    'Edit snippet': 'this catalog keeps the snippet-editing action in English, with the English technical vocabulary its ssh section uses',
+    '{{label}}, edit snippet': 'the label is the reader\'s own snippet name, and this catalog keeps the snippet-editing action in English with the English technical vocabulary its ssh section uses',
   },
   ig: {
     'Gateway model slug':
       'Igbo borrows the slug/deployment field names: this catalog\'s own provider-key sentences keep "slug" and "deployment name" untranslated inside Igbo sentences',
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
+    'Web app': 'an example label a reader gives their own port forward, which this catalog keeps in the English a reader names their app in',
   },
   it: {
     '{{displayCount}} file':
@@ -659,20 +678,39 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'Same product-name loanword with the GitLab ref marker, as English',
     token:
       "Italian loanword for the session/LLM unit; the catalog renders this concept with 'token' in five sibling keys (contextUsage tokens*, tokensWithPercentage, reviewDetail.tokens)",
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
+  },
+  ja: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
+  ko: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   mg: {
     commit:
       'Malagasy borrows the Git noun "commit"; the counted singular matches the family\'s English-identical loan form',
     'Gateway model slug':
       'Malagasy borrows the technical slug term: the catalog\'s own provider-key sentences keep "slug" and "deployment name" in English inside Malagasy sentences',
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   ms: {
     token:
       "Bahasa Melayu writes the LLM/context unit as the loanword 'token' (DBP kamus lists no replacement; the catalog renders the concept identically in sibling keys contextUsage tokens, tokens_other, tokensWithPercentage, reviewDetail.tokens)",
   },
+  mt: {
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
+    'Local forward': 'the SSH local-forwarding term, which this catalog keeps in English with the protocol\'s own vocabulary',
+    'Port forwards': 'the SSH port-forwarding term, which this catalog keeps in English with the protocol\'s own vocabulary',
+    'Remote forward': 'the SSH remote-forwarding term, which this catalog keeps in English with the protocol\'s own vocabulary',
+    'Web app': 'an example label a reader gives their own port forward, which this catalog keeps in the English a reader names their app in',
+  },
+  my: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
   nb: {
     '{{count}} agent': 'Norwegian spells agent the same way in the singular',
     token: 'Norwegian keeps the singular token unchanged; its plural is tokener',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   nl: {
     '{{count}} agent':
@@ -684,6 +722,13 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
     commit: "Dutch lowercases the Git noun 'commit' exactly as English does",
     'Online hosts':
       "Dutch keeps the loanword host (sibling nativeRemote.hostsEmpty says 'Geen online hosts') and online is the same word in Dutch",
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
+  },
+  om: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
+  or: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   pl: {
     '{{count}} agent':
@@ -693,6 +738,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
   pt: {
     commit:
       "Portuguese developer copy uses the English Git noun 'commit'; the catalog's own prReview.overview.commit_other also equals the loanword for the same concept",
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   'pt-BR': {
     '{{itemCount}} item; {{last}}':
@@ -705,6 +751,8 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       '"Merge request" is the catalog\'s established borrowed term for the GitLab noun across all 21 MR keys',
     'Merge request !{{number}}':
       "Same borrowed term with the reference suffix; the catalog's mergeRequestUnavailable/accessDenied keys use it identically",
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
   },
   ro: {
     '{{count}} agent':
@@ -728,6 +776,12 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
     token:
       'Romanian GitLab keeps the noun (ro_RO gitlab.po: "Access Token" → "Token de acces"); the ro catalog itself renders "tokenuri"',
   },
+  ru: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
+  si: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
   sk: {
     '{{count}} agent':
       'Slovak counts the model-word forms bare (profiles.counts.agents_other="{{count}} agentov", profiles.agents.limitReached="najviac {{max}} agentov"): singular "{{count}} agent" matches them',
@@ -744,6 +798,9 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
     '{{count}} agent':
       'Slovenian "agent" is the same loanword (catalog: "Agent"); {{count}} agent is correct copy',
   },
+  so: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
   sq: {
     token:
       "Albanian borrows the noun unchanged: family is 'token' (one) vs 'tokene' (other); the counted singular is identical to English",
@@ -755,6 +812,7 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       'Serbian "agent" is the same loanword (catalog: "Agent"); {{count}} agent is correct copy',
     token:
       'Serbian dev usage keeps "token"; the catalog itself renders "Token", "tokeni", "tokena"',
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
   },
   sv: {
     '{{count}} agent': 'Swedish spells agent the same way in the singular',
@@ -767,6 +825,13 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
     'Merge request !{{number}}':
       "GitLab's Swedish locale leaves Merge request untranslated, and this catalog inflects it as a Swedish loan noun (den här merge requesten)",
     token: 'Swedish leaves the singular token unchanged and uses the same form for the plural',
+    'via {{label}}': '`via` is the Latin preposition this catalog writes as-is, and the rest of the line is the reader\'s own host label',
+  },
+  sw: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
+  te: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   th: {
     'merge request':
@@ -775,6 +840,11 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
       "GitLab's Thai locale has no translated string, and this catalog names the GitLab object in English in every sibling string (เปิด merge request ไม่ได้)",
     'Merge request !{{number}}':
       "GitLab's Thai locale has no translated string, and this catalog names the GitLab object in English in every sibling string (เปิด merge request ไม่ได้)",
+    'Jump host': 'the OpenSSH jump-host term (the `ProxyJump` host), which this catalog keeps in English with the protocol\'s own vocabulary',
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
+  },
+  ur: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
   uz: {
     '{{count}} agent':
@@ -785,6 +855,9 @@ const MOBILE_ENGLISH_COPY_EXCEPTIONS = {
   vi: {
     commit: 'Vietnamese dev usage keeps "commit"; the vi catalog renders "commit" at every count',
     token: 'Vietnamese dev usage keeps "token"; the vi catalog renders "token" at every count',
+  },
+  yo: {
+    'SSH config': 'the OpenSSH configuration file\'s name: `SSH` is the protocol acronym, and this catalog keeps the protocol\'s own config term in English',
   },
 };
 

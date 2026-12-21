@@ -3958,14 +3958,11 @@ describe('secret-crud serve flow', () => {
       env: config.environment,
       auth_time: nowSeconds - 3600,
       amr: ['passkey'],
-      authorization_details: [
-        {
-          type: 'sts_secret_crud_decision',
-          action: 'approve',
-          request_id: staleRequestId,
-          nonce: challengeForStale.approvalNonce,
-        },
-      ],
+      decision_binding: {
+        action: 'approve',
+        request_id: staleRequestId,
+        nonce: challengeForStale.approvalNonce,
+      },
     });
     const staleBody = JSON.stringify({
       requestId: staleRequestId,

@@ -656,11 +656,10 @@ describe('Hono Routes', () => {
       expect(first.status).toBe(200);
       const firstBody = (await first.json()) as {
         success: boolean;
-        requestId: string;
-        deduplicated?: boolean;
+        data: { requestId: string; deduplicated?: boolean; message: string };
       };
       expect(firstBody.success).toBe(true);
-      expect(firstBody.deduplicated).toBeUndefined();
+      expect(firstBody.data.deduplicated).toBeUndefined();
 
       const second = await SELF.fetch(`http://localhost/inbound/user/${userId}/${triggerId}`, {
         method: 'POST',
@@ -673,12 +672,12 @@ describe('Hono Routes', () => {
       expect(second.status).toBe(200);
       const secondBody = (await second.json()) as {
         success: boolean;
-        requestId: string;
-        deduplicated?: boolean;
+        data: { requestId: string; deduplicated?: boolean; message: string };
       };
       expect(secondBody.success).toBe(true);
-      expect(secondBody.deduplicated).toBe(true);
-      expect(secondBody.requestId).toBe(firstBody.requestId);
+      expect(secondBody.data.deduplicated).toBe(true);
+      expect(secondBody.data.requestId).toBe(firstBody.data.requestId);
+      expect(secondBody.data.message).toBe('Webhook already captured');
 
       const stored = await stub.listRequests();
       expect(stored).toHaveLength(1);

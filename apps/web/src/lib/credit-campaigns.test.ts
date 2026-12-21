@@ -10,9 +10,33 @@
 import {
   CREDIT_CAMPAIGN_SLUG_FORMAT,
   credit_categoryForSlug,
+  grantCreditCampaignBonus,
   isCampaignEligible,
   isCreditCampaignCallback,
 } from './credit-campaigns';
+
+const mockLimit = jest.fn();
+const mockWhere = jest.fn(() => ({ limit: mockLimit }));
+const mockFrom = jest.fn(() => ({ where: mockWhere }));
+const mockSelect = jest.fn(() => ({ from: mockFrom }));
+const mockGrant = jest.fn();
+const mockCapture = jest.fn();
+
+jest.mock('server-only', () => ({}));
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCapture(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: (...args: unknown[]) => mockSelect(...args) },
+}));
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
+  GRANT_MSG_ALREADY_APPLIED: 'already applied',
+  GRANT_MSG_CAP_REACHED: 'cap reached',
+  grantCreditForCategoryConfig: (...args: unknown[]) => mockGrant(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  getPromoCreditCategory: jest.fn(),
+}));
 
 describe('CREDIT_CAMPAIGN_SLUG_FORMAT', () => {
   it('accepts 5-40 chars of lowercase alphanumerics and hyphens', () => {
@@ -227,6 +251,63 @@ describe('isCampaignEligible', () => {
           100
         )
       ).toEqual({ ok: false, reason: 'inactive' });
+    });
+  });
+});
+
+describe('grantCreditCampaignBonus error reporting', () => {
+  const CANARY_EMAIL = 'canary-pii-leak@example.invalid';
+  const user = {
+    id: 'user-canary-1',
+    google_user_email: CANARY_EMAIL,
+  } as Parameters<typeof grantCreditCampaignBonus>[0];
+  const campaign = {
+    slug: 'summit',
+    credit_category: 'c-summit',
+    amount_microdollars: 5_000_000,
+    credit_expiry_hours: null,
+    total_redemptions_allowed: 100,
+    campaign_ends_at: null,
+    active: true,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelect.mockImplementation(() => ({ from: mockFrom }));
+    mockFrom.mockImplementation(() => ({ where: mockWhere }));
+    mockWhere.mockImplementation(() => ({ limit: mockLimit }));
+  });
+
+  it('does not attach the user email when a grant fails unexpectedly', async () => {
+    mockLimit.mockResolvedValue([campaign]);
+    mockGrant.mockResolvedValue({ success: false, message: 'unexpected grant failure' });
+
+    const result = await grantCreditCampaignBonus(user, campaign.slug);
+
+    expect(result).toEqual({ granted: false, reason: 'error' });
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const [error, options] = mockCapture.mock.calls[0];
+    expect(error).toBeInstanceOf(Error);
+    expect(JSON.stringify(options)).not.toContain(CANARY_EMAIL);
+    expect(options).toMatchObject({
+      tags: { source: 'credit_campaign_grant_fail', slug: campaign.slug },
+      extra: { userId: user.id },
+    });
+  });
+
+  it('does not attach the user email when the grant path throws', async () => {
+    mockLimit.mockRejectedValue(new Error('database unavailable'));
+
+    const result = await grantCreditCampaignBonus(user, campaign.slug);
+
+    expect(result).toEqual({ granted: false, reason: 'error' });
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const [error, options] = mockCapture.mock.calls[0];
+    expect(error).toBeInstanceOf(Error);
+    expect(JSON.stringify(options)).not.toContain(CANARY_EMAIL);
+    expect(options).toMatchObject({
+      tags: { source: 'credit_campaign_grant', slug: campaign.slug },
+      extra: { userId: user.id },
     });
   });
 });

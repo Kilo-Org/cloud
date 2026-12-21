@@ -30,6 +30,7 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { ExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   buildSecurityFindingAuditHumanActor,
@@ -179,15 +180,11 @@ export const RemediationAttemptQueueMessageSchema = z.object({
 
 export type RemediationAttemptQueueMessage = z.infer<typeof RemediationAttemptQueueMessageSchema>;
 
-export const SecurityRemediationCallbackPayloadSchema = z.object({
+export const SecurityRemediationCallbackPayloadSchema = z.looseObject({
+  ...ExecutionCallbackPayloadSchema.shape,
   sessionId: z.string().min(1),
   cloudAgentSessionId: z.string().min(1),
   executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
 });
 
 export type SecurityRemediationCallbackPayload = z.infer<

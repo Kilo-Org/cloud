@@ -138,7 +138,10 @@ import {
   councilDecisionBlocksMerge,
   upsertCouncilVerdictInBody,
 } from '@kilocode/worker-utils/code-review-council';
-import { isCloudAgentNextBillingErrorBody } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  ExecutionCallbackPayloadSchema,
+  isCloudAgentNextBillingErrorBody,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   CloudAgentCallbackFailureSchema,
   type CloudAgentSafeFailure,
@@ -179,34 +182,20 @@ import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 
-const CallbackTextTruncationSchema = z
-  .object({
-    originalUtf8ByteLength: z.number().int().nonnegative(),
-    retainedUtf8ByteLength: z.number().int().nonnegative(),
-  })
-  .strict();
-
+// Extends the execution callback contract with orchestrator-only statuses and
+// keeps the legacy permissive handling of structured failures.
 const StatusUpdatePayloadSchema = z
-  .object({
+  .looseObject({
+    ...ExecutionCallbackPayloadSchema.shape,
     sessionId: z.string().optional(),
-    cliSessionId: z.string().optional(),
     cloudAgentSessionId: z.string().optional(),
-    executionId: z.string().optional(),
-    messageId: z.string().optional(),
-    kiloSessionId: z.string().optional(),
-    idempotencyKey: z.string().optional(),
     status: z.enum(['running', 'completed', 'failed', 'cancelled', 'interrupted']),
-    errorMessage: z.string().optional(),
+    cliSessionId: z.string().optional(),
     terminalReason: z.enum(CODE_REVIEW_TERMINAL_REASONS).optional(),
     modelNotFoundRuntimeDiagnostics: z.unknown().optional(),
     failure: z.unknown().optional(),
     failureStage: z.unknown().optional(),
     clientError: z.unknown().optional(),
-    errorMessageTruncation: CallbackTextTruncationSchema.optional(),
-    lastSeenBranch: z.string().optional(),
-    gateResult: z.enum(['pass', 'fail']).optional(),
-    lastAssistantMessageText: z.string().optional(),
-    lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
   })
   .refine(
     payload =>

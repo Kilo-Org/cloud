@@ -102,6 +102,40 @@ describe('security analysis callback rollback ingress', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('forwards canonical failure, assistant activity, and truncation fields to the Worker', async () => {
+    mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
+    const payload = {
+      sessionId: 'session-123',
+      cloudAgentSessionId: 'agent-123',
+      executionId: 'exec-123',
+      messageId: 'message-123',
+      status: 'failed',
+      errorMessage: 'Assistant failed',
+      failure: {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        message: 'Assistant request failed',
+      },
+      failureStage: 'agent_activity',
+      lastAssistantMessageText: 'Partial assistant response',
+      recentActivity: 'read_file: ok',
+      errorMessageTruncation: { originalUtf8ByteLength: 100, retainedUtf8ByteLength: 40 },
+      lastAssistantMessageTextTruncation: {
+        originalUtf8ByteLength: 500,
+        retainedUtf8ByteLength: 120,
+      },
+      futureProducerField: 'preserve-me',
+    };
+
+    const response = await POST(await callbackRequest({ payload }), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(202);
+    const forwardedBody = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body));
+    expect(forwardedBody).toEqual(payload);
+  });
+
   it('returns success only after durable Worker callback admission succeeds', async () => {
     mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
 

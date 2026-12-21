@@ -37,14 +37,15 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import { ExecutionCallbackPayloadSchema as CloudAgentExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
 
 const MAX_CALLBACK_TEXT_LENGTH = 12_000;
-const ExecutionCallbackPayloadSchema = z.object({
+// Bot callbacks historically accept legacy non-terminal status strings and omit sessionId.
+const ExecutionCallbackPayloadSchema = z.looseObject({
+  ...CloudAgentExecutionCallbackPayloadSchema.shape,
+  sessionId: z.string().optional(),
   cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().optional(),
   status: z.string().min(1),
-  errorMessage: z.string().optional(),
-  kiloSessionId: z.string().optional(),
   lastAssistantMessageText: z.string().optional().catch(undefined),
   recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
 });

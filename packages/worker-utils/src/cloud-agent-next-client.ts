@@ -30,6 +30,17 @@ import {
 
 export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
 
+export {
+  CallbackTextTruncationSchema,
+  ExecutionCallbackPayloadSchema,
+  ExecutionCallbackStatusSchema,
+} from './cloud-agent-execution-callback.js';
+export type {
+  CallbackTextTruncation,
+  ExecutionCallbackPayload,
+  ExecutionCallbackStatus,
+} from './cloud-agent-execution-callback.js';
+
 const UnconfirmedSessionRegistrationResponseSchema = z.object({
   error: z.object({
     message: z.literal(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE),

@@ -1,9 +1,4 @@
-import {
-  AUDIT_BATCH_MAX_EVENTS,
-  AuditBatchTooLargeError,
-  type AuditBatch,
-  type AuditEvent,
-} from '@kilocode/sts-contracts';
+import { AUDIT_BATCH_MAX_EVENTS, AuditBatchTooLargeError } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 
 /**
@@ -31,7 +26,8 @@ export const AUDIT_SHARD_COUNT = 8;
 
 export type ShardWatermark = { txid: bigint; id: bigint; seq: bigint };
 
-export type OutboxRow = { txid: bigint; id: bigint; event: AuditEvent };
+/** One relay row; `event` is its prevalidated event JSON text. */
+export type OutboxRow = { txid: bigint; id: bigint; event: string };
 
 /**
  * `empty`: nothing eligible past the watermark. `waitingBehindHorizon` names whether a committed
@@ -62,8 +58,16 @@ export type AuditOutbox = {
   ): Promise<OutboxRead | false>;
 };
 
+/** One batch of prevalidated event JSON text to send as one queue message. */
+export type RelayBatch = {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  rawEventJsons: readonly string[];
+};
+
 /** Sends one batch as one queue message; throws `AuditBatchTooLargeError` for a batch to split. */
-export type SendBatch = (batch: AuditBatch) => Promise<void>;
+export type SendBatch = (batch: RelayBatch) => Promise<void>;
 
 /** The shard's watermark moved under this run: another runner relays the shard. */
 export class WatermarkMovedError extends Error {
@@ -130,11 +134,10 @@ async function sendRows(
   const toSeq = fromSeq + count - 1n;
   try {
     await run.send({
-      schemaVersion: 1,
       stream: run.stream,
       fromSeq: toSeqNumber(fromSeq),
       toSeq: toSeqNumber(toSeq),
-      events: rows.map(row => row.event),
+      rawEventJsons: rows.map(row => row.event),
     });
   } catch (error) {
     if (!(error instanceof AuditBatchTooLargeError)) throw error;

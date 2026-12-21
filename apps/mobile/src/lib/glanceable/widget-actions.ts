@@ -10,6 +10,7 @@ import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
@@ -173,11 +174,14 @@ async function readStoredValueReported(key: string): Promise<string | null> {
 }
 
 async function readStoredScope(): Promise<WidgetScope> {
-  const [organizationId, userId] = await Promise.all([
+  const [storedOrganization, userId] = await Promise.all([
     readStoredValueReported(ORGANIZATION_STORAGE_KEY),
     readStoredValueReported(ACTIVE_USER_ID_KEY),
   ]);
-  return { organizationId: organizationId ?? null, userId: userId ?? null };
+  return {
+    organizationId: organizationIdFromStoredSelection(storedOrganization),
+    userId: userId ?? null,
+  };
 }
 
 /**

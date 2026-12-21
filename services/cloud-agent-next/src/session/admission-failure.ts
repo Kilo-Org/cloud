@@ -1,14 +1,13 @@
 import {
   toAdmissionFailureCode,
-  type CloudAgentAdmissionFailureCode,
+  type CloudAgentSessionFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { SessionMessageAdmissionResult } from '../execution/types.js';
 
-export type InitialAdmissionFailure = {
-  stage: 'initial_admission';
-  code: 'initial_admission_rejected' | 'initial_queue_full' | 'invalid_initial_intent';
-  admissionCode: CloudAgentAdmissionFailureCode;
-};
+export type InitialAdmissionFailure = Extract<
+  CloudAgentSessionFailure,
+  { stage: 'initial_admission' }
+>;
 
 /**
  * Maps a durable admission result to the bounded session-establishment failure

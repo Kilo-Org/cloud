@@ -107,7 +107,7 @@ const CloudAgentQueueSessionIdentitySchema = z
     }
   });
 
-const CloudAgentFailedRunDiagnosticSchema = z
+export const CloudAgentFailedRunDiagnosticSchema = z
   .object({
     errorMessageRedacted: z.string().min(1).max(MAX_DIAGNOSTIC_MESSAGE_LENGTH),
     errorExpiresAt: IsoTimestampSchema,

@@ -3,14 +3,15 @@ import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  CloudAgentFailedRunDiagnosticSchema,
   DIAGNOSTIC_RETENTION_MS,
   type CloudAgentQueueReport,
   type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
 import {
+  CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
-  CloudAgentAdmissionFailureCodeSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_ID_RE } from '../shared/protocol.js';
 
@@ -20,24 +21,6 @@ const DIAGNOSTIC_RETENTION_DAYS = DIAGNOSTIC_RETENTION_MS / (24 * 60 * 60 * 1000
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
 const cloudAgentSessionIdSchema = z.string().regex(SESSION_ID_RE);
-const diagnosticSchema = z.object({
-  errorMessageRedacted: z.string().min(1).max(4096),
-  errorExpiresAt: isoTimestampSchema,
-});
-
-const sessionFailureSchema = z.discriminatedUnion('stage', [
-  z.object({
-    stage: z.literal('sandbox_identity'),
-    code: z.literal('sandbox_id_derivation_failed'),
-  }),
-  z.object({ stage: z.literal('registration'), code: z.literal('do_registration_rejected') }),
-  z.object({
-    stage: z.literal('initial_admission'),
-    code: z.enum(['initial_admission_rejected', 'initial_queue_full', 'invalid_initial_intent']),
-    admissionCode: CloudAgentAdmissionFailureCodeSchema,
-  }),
-  z.object({ stage: z.literal('transport'), code: z.literal('do_rpc_outcome_unknown') }),
-]);
 
 const createSessionReportSchema = z.object({
   cloudAgentSessionId: cloudAgentSessionIdSchema,
@@ -53,8 +36,8 @@ const recordSessionFailureSchema = z
   .object({
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     occurredAt: isoTimestampSchema,
-    failure: sessionFailureSchema,
-    diagnostic: diagnosticSchema.optional(),
+    failure: CloudAgentSessionFailureSchema,
+    diagnostic: CloudAgentFailedRunDiagnosticSchema.optional(),
   })
   .superRefine((input, ctx) => {
     if (!input.diagnostic) return;
@@ -320,7 +303,7 @@ function executeRows(result: unknown): Record<string, unknown>[] {
 
 function validDiagnostic(run: CloudAgentRunStateReport['run'], now: string) {
   if (run.status !== 'failed' || run.terminalAt === undefined) return undefined;
-  const diagnostic = diagnosticSchema.safeParse(run.diagnostic);
+  const diagnostic = CloudAgentFailedRunDiagnosticSchema.safeParse(run.diagnostic);
   if (!diagnostic.success) return undefined;
   const expiresAt = Date.parse(diagnostic.data.errorExpiresAt);
   const terminalAt = Date.parse(run.terminalAt);

@@ -298,6 +298,37 @@ describe('cloudSessionMessagesPageSchema', () => {
     expect(queuedMessages).toEqual([queued]);
   });
 
+  it('drops malformed optional scalars on a queued terminal failure instead of failing the page', () => {
+    const queued = {
+      messageId: 'msg-queued',
+      content: 'Fix the build',
+      timestamp: 100,
+      terminalFailure: {
+        messageId: 'msg-queued',
+        executionId: 42,
+        completionSource: null,
+        attempts: 'three',
+        reason: 'workspace_setup_failed',
+        timestamp: 120,
+      },
+    };
+
+    const parsed = cloudSessionMessagesPageSchema.parse({ ...page, queuedMessages: [queued] });
+
+    expect(parsed?.queuedMessages).toEqual([
+      {
+        messageId: 'msg-queued',
+        content: 'Fix the build',
+        timestamp: 100,
+        terminalFailure: {
+          messageId: 'msg-queued',
+          reason: 'workspace_setup_failed',
+          timestamp: 120,
+        },
+      },
+    ]);
+  });
+
   it('states the v1 page version explicitly instead of keeping the wire source', () => {
     const parsed = cloudSessionMessagesPageSchema.parse({
       ...page,

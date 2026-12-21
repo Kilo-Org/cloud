@@ -243,13 +243,16 @@ export const preparationAttemptPageSchema = z.object({
  */
 export const cloudMessageFailedPayloadSchema = z.object({
   messageId: z.string(),
-  executionId: z.string().optional(),
+  // Historically live payloads passed `completionSource` through unchecked and
+  // snapshots stripped unknown keys, so a malformed scalar drops itself instead
+  // of failing the whole event or snapshot page.
+  executionId: z.string().optional().catch(undefined),
   status: z.string().optional(),
   delivery: z.enum(['queued', 'sent']).optional(),
   accepted: z.boolean().optional(),
-  completionSource: z.string().optional(),
+  completionSource: z.string().optional().catch(undefined),
   reason: z.string().optional(),
-  attempts: z.number().optional(),
+  attempts: z.number().optional().catch(undefined),
   error: z.string().optional(),
   failure: z.unknown().optional(),
   billingFailure: customerBillingFailureSchema.optional().catch(undefined),

@@ -8,6 +8,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
+import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
+
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
@@ -680,6 +682,21 @@ describe('normalizeJa4', () => {
     expect(normalizeJa4('has space')).toBeUndefined();
     expect(normalizeJa4('has-dash')).toBeUndefined();
     expect(normalizeJa4('a'.repeat(129))).toBeUndefined();
+  });
+
+  it('agrees with the canonical UTS sign-up JA4 digest contract', () => {
+    for (const value of [
+      't13d1516h2_8daaf6152771_b1ff8ab',
+      '  T13D1516H2_8DAAF6  ',
+      'a'.repeat(128),
+      'a'.repeat(129),
+      'has space',
+      'has-dash',
+    ]) {
+      const normalized = value.trim().toLowerCase();
+      const expected = UTS_SIGNUP_JA4_DIGEST_RE.test(normalized) ? normalized : undefined;
+      expect(normalizeJa4(value)).toBe(expected);
+    }
   });
 });
 

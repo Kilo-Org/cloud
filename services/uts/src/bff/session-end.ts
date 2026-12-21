@@ -1,5 +1,5 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -12,7 +12,12 @@ import {
 } from '../db/schema';
 import { type FeedMode, revokeFirstPartyGrants } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
-import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import {
+  feedEntriesOfTransaction,
+  feedEntrySelection,
+  liveFeedEntries,
+  liveFeedEntryPredicate,
+} from '../revocation/store';
 
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
@@ -330,13 +335,7 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
   );
   return tx
     .with(targets)
-    .select({
-      kind: revocations.kind,
-      id: revocations.subjectId,
-      revoked_before: sql`floor(extract(epoch FROM ${revocations.revokedBefore}) * 1000)::float8`,
-      revoked_at: sql`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
-      expires_at: sql`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
-    })
+    .select(feedEntrySelection())
     .from(targets)
     .innerJoin(
       revocations,
@@ -345,7 +344,7 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
         eq(revocations.subjectId, targets.targetSubjectId)
       )
     )
-    .where(gt(revocations.feedExpiresAt, sql`now()`))
+    .where(liveFeedEntryPredicate('revocations'))
     .orderBy(revocations.id);
 }
 

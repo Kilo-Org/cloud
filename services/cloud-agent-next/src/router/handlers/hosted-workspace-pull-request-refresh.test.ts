@@ -4,8 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env, TRPCContext } from '../../types.js';
 import type * as workspacePullRequestModule from '../../session/workspace-pull-request.js';
 import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
+import {
+  hostedWorkspacePullRequestRefreshResultSchema,
+  hostedWorkspacePullRequestRefreshStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 import { router } from '../auth.js';
-import { refreshHostedWorkspacePullRequest } from './hosted-workspace-pull-request-refresh.js';
+import {
+  refreshHostedWorkspacePullRequest,
+  refreshHostedWorkspacePullRequestOutput,
+} from './hosted-workspace-pull-request-refresh.js';
 import {
   workspacePullRequestKey,
   type WorkspacePullRequestTarget,
@@ -190,6 +197,39 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
     expect(result.refresh).toEqual({
       status: 'rate_limited',
+      retryAt: '2026-10-22T00:00:00.000Z',
+    });
+    expect(result.pullRequest).toMatchObject({ number: 142 });
+  });
+
+  it('uses the shared refresh contract for the output status and backend result', async () => {
+    expect(refreshHostedWorkspacePullRequestOutput.shape.refresh.shape.status).toBe(
+      hostedWorkspacePullRequestRefreshStatusSchema
+    );
+    const parseResult = vi.spyOn(hostedWorkspacePullRequestRefreshResultSchema, 'safeParse');
+    fetchMock.mockResolvedValueOnce(backendResponse({ status: 'no_pr', retryAt: null }));
+    try {
+      const test = fixture();
+
+      const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(result.refresh).toEqual({ status: 'no_pr', retryAt: null });
+      expect(parseResult).toHaveBeenCalledWith({ status: 'no_pr', retryAt: null });
+    } finally {
+      parseResult.mockRestore();
+    }
+  });
+
+  it('preserves a throttled refresh status and its retry time', async () => {
+    fetchMock.mockResolvedValueOnce(
+      backendResponse({ status: 'throttled', retryAt: '2026-10-22T00:00:00.000Z' })
+    );
+    const test = fixture({ summary: pullRequest() });
+
+    const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result.refresh).toEqual({
+      status: 'throttled',
       retryAt: '2026-10-22T00:00:00.000Z',
     });
     expect(result.pullRequest).toMatchObject({ number: 142 });

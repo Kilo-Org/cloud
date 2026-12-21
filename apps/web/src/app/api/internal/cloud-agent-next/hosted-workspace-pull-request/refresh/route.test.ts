@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { hostedWorkspacePullRequestRefreshRequestSchema } from '@kilocode/session-ingest-contracts';
 import type * as routeModule from './route';
 
 const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -103,6 +104,18 @@ describe('POST internal hosted workspace PR refresh', () => {
 
     expect(response.status).toBe(404);
     expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it('validates request bodies with the shared refresh contract', async () => {
+    const parseRequest = jest.spyOn(hostedWorkspacePullRequestRefreshRequestSchema, 'safeParse');
+    try {
+      const response = await POST(request(validBody()));
+
+      expect(response.status).toBe(200);
+      expect(parseRequest).toHaveBeenCalledWith(validBody());
+    } finally {
+      parseRequest.mockRestore();
+    }
   });
 
   it('reuses the existing refresh procedure for the workspace root session', async () => {

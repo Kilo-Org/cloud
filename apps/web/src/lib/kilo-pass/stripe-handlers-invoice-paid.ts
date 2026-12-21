@@ -36,7 +36,7 @@ import {
   getKiloPassSubscriptionMetadata,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
-import { invoiceLooksLikeKiloPassByPriceId } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
+import { classifyKiloPassInvoice } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
 import {
   getInvoiceIssueMonth,
   getSubscriptionLineItemPeriodStart,
@@ -505,9 +505,9 @@ export async function handleKiloPassInvoicePaid(params: {
     invoice.parent?.subscription_details?.metadata
   );
 
-  // Prefer known Kilo Pass price IDs while preserving eligible metadata-backed
-  // invoice handling when Stripe did not surface the matching price line.
-  if (!invoiceLooksLikeKiloPassByPriceId(invoice) && !metadataFromInvoice) return;
+  // Only personal Kilo Pass invoices belong to this handler; organization invoices are routed
+  // separately by classifyKiloPassInvoice.
+  if (classifyKiloPassInvoice(invoice) !== 'personal') return;
 
   let settledProductMinor = productOnlyKiloPassAnalyticsAmount(invoice);
   let didMutateBalance = false;

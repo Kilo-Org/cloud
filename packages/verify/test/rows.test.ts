@@ -219,6 +219,22 @@ describe('row 1: allowed algorithm and a kid', () => {
       token: async () => `${btoa('"x"')}.${btoa('{}')}.AA`,
       expected: invalid('malformed_token'),
     },
+    {
+      name: 'RFC 9068 application/at+jwt is accepted',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), {
+          alg: 'EdDSA',
+          typ: 'application/at+jwt',
+          kid: h.sts.kid,
+        }),
+      expected: OK,
+    },
+    {
+      name: 'RFC 9068 case-insensitive AT+JWT is accepted',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), { alg: 'EdDSA', typ: 'AT+JWT', kid: h.sts.kid }),
+      expected: OK,
+    },
   ]);
 });
 

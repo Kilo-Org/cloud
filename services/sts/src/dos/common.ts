@@ -61,3 +61,34 @@ export const GithubAppTokenCallerSchema = z
   });
 
 export type GithubAppTokenCaller = z.infer<typeof GithubAppTokenCallerSchema>;
+
+const OIDC_JTI_KEY_PREFIX = 'oidc-jti:';
+const OIDC_JTI_PRUNE_LIMIT = 64;
+
+/**
+ * Consumes a single-use OIDC `jti` in Durable Object KV until `expiresAtMs`. Returns `false` if
+ * the same `jti` is still live (replay), and lazily prunes expired entries so KV stays bounded.
+ */
+export function consumeOidcJti(
+  storage: DurableObjectStorage,
+  jti: string,
+  expiresAtMs: number,
+  nowMs: number
+): boolean {
+  const key = `${OIDC_JTI_KEY_PREFIX}${jti}`;
+  const existing = storage.kv.get<unknown>(key);
+  if (typeof existing === 'number' && existing > nowMs) return false;
+  let pruned = 0;
+  for (const [entryKey, entryExp] of storage.kv.list<unknown>({
+    prefix: OIDC_JTI_KEY_PREFIX,
+    limit: OIDC_JTI_PRUNE_LIMIT,
+  })) {
+    if (entryKey !== key && (typeof entryExp !== 'number' || entryExp <= nowMs)) {
+      storage.kv.delete(entryKey);
+      pruned += 1;
+      if (pruned >= OIDC_JTI_PRUNE_LIMIT) break;
+    }
+  }
+  storage.kv.put(key, expiresAtMs);
+  return true;
+}

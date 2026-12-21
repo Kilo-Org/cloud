@@ -152,11 +152,13 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   return instance;
 }
 
+/** RFC 6750 section 2.1: `Bearer` (case-insensitive, RFC 9110 §11.1), 1*SP, and a b64token. */
+const BEARER_HEADER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
 function bearerToken(request: Request): string {
   const authorization = request.headers.get('authorization');
   if (authorization === null) return '';
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-  return match?.[1]?.trim() ?? '';
+  return BEARER_HEADER.exec(authorization)?.[1] ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
@@ -680,6 +682,7 @@ type VerifiedHttpCaller = {
   identity: IdentityProvider;
   run: GithubRun | null;
   attestationExp: number;
+  attestationJti?: string;
   claims: Record<string, string>;
 };
 
@@ -757,6 +760,7 @@ async function oidcRoute<Body, Result>(
     identity: outcome.provider,
     run: outcome.run,
     attestationExp: outcome.attestationExp,
+    ...(outcome.attestationJti === undefined ? {} : { attestationJti: outcome.attestationJti }),
     claims: { provider: outcome.provider },
   };
 

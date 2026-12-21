@@ -16,6 +16,8 @@ export type CiCaller = {
   workload: string;
   identity: string;
   run: GithubRun | null;
+  attestationExp?: number;
+  attestationJti?: string;
   claims: Record<string, string>;
 };
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
+import { consumeOidcJti } from '../../src/dos/common';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
   bundleResponse,
@@ -449,6 +450,25 @@ describe('HTTP denials', () => {
     expect(logged).not.toContain(token);
   });
 
+  it.each([
+    ['tab separator', 'Bearer\tabc.def.ghi'],
+    ['trailing spaces', 'Bearer abc.def.ghi '],
+    ['embedded whitespace', 'Bearer abc def'],
+    ['non-b64token character', 'Bearer abc!def'],
+  ])('rejects malformed RFC 6750 Bearer header (%s) as missing', async (_label, header) => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
+      method: 'POST',
+      headers: { authorization: header },
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(warnings).toHaveBeenCalledWith(
+      'sts: github app token request refused: no bearer token',
+      { stage: 'authorization', outcome: 'missing', issuer: config.issuer }
+    );
+  });
+
   it('logs an empty bearer on a CI route with its stage, outcome and issuer', async () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {
@@ -492,6 +512,22 @@ describe('issuer configuration', () => {
   it('caches an unchanged env', () => {
     const primary = readConfig(env);
     expect(readConfig(env)).toBe(primary);
+  });
+});
+
+describe('OIDC jti single-use replay guard', () => {
+  it('accepts a fresh jti once, rejects replay before expiry, and prunes expired tombstones', async () => {
+    const results = await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+      const t0 = 1_700_000_000_000;
+      const first = consumeOidcJti(state.storage, 'jti-1', t0 + 60_000, t0);
+      const replay = consumeOidcJti(state.storage, 'jti-1', t0 + 60_000, t0 + 1_000);
+      const afterExpiry = consumeOidcJti(state.storage, 'jti-1', t0 + 120_000, t0 + 61_000);
+      consumeOidcJti(state.storage, 'jti-old', t0 + 1_000, t0);
+      consumeOidcJti(state.storage, 'jti-new', t0 + 200_000, t0 + 61_000);
+      const oldPruned = state.storage.kv.get('oidc-jti:jti-old') === undefined;
+      return { first, replay, afterExpiry, oldPruned };
+    });
+    expect(results).toEqual({ first: true, replay: false, afterExpiry: true, oldPruned: true });
   });
 });
 

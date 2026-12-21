@@ -20,6 +20,14 @@ export const ACCESS_TOKEN_ALGORITHMS = [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as 
 /** JWS `typ` of every access token (RFC 9068 section 2.1). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt';
 
+/** RFC 9068 section 4: `at+jwt` or `application/at+jwt`, compared case-insensitively. */
+export function isAccessTokenType(typ: unknown): typ is string {
+  return (
+    typeof typ === 'string' &&
+    typ.toLowerCase().replace(/^application\//, '') === ACCESS_TOKEN_TYPE
+  );
+}
+
 /**
  * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
  * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
@@ -137,7 +145,7 @@ export function scopeAudience(scope: string): string {
 /** Header of a signed access token. Other header parameters are tolerated. */
 export const AccessTokenHeaderSchema = z.looseObject({
   alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
-  typ: z.literal(ACCESS_TOKEN_TYPE),
+  typ: z.string().refine(isAccessTokenType, { message: 'Expected at+jwt or application/at+jwt' }),
   kid: z.string().min(1),
 });
 

@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { RoutingCandidateListSchema } from '@kilocode/usage-contracts';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
@@ -105,6 +106,8 @@ const AiProviderMetadataRecordSchema = z.object({
   byok_kilo_credits_fallback_source: optionalString,
   steps: lenientArray(RoutingStepSchema),
   byok_candidates: lenientArray(ByokCandidateSchema),
+  // Only the ranking is public here. Upstream IDs have their own payer-dependent visibility.
+  kilo: z.object({ routing_candidates: RoutingCandidateListSchema }).optional().catch(undefined),
   result: RoutingResultSchema.nullable().catch(null),
   enkrypt: EnkryptGuardrailReportSchema.nullable().catch(null),
   enkrypt_output: EnkryptOutputGuardrailReportSchema.nullable().catch(null),

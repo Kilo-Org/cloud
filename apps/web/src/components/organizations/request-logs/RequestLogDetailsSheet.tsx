@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { apiKindLabel } from '@/lib/api-kind-labels';
+import { AutoRoutingSection } from './AutoRoutingSection';
 import { RouteFailoverSection } from './RouteFailoverSection';
 import { DetailGrid, DetailSection, yesNo, type DetailItem } from './detail-primitives';
 import { EnkryptOutputReportSection, EnkryptReportSection } from './EnkryptReportSection';
@@ -95,7 +96,28 @@ export function copyableItem(label: string, value: string | null | undefined): D
   return value ? { label, value, mono: true, copyValue: value } : { label, value: ABSENT };
 }
 
-export function RoutingSections({ metadata }: { metadata: RequestLogDetails['metadata'] }) {
+export function RoutingSections({
+  metadata,
+  request,
+}: {
+  metadata: RequestLogDetails['metadata'];
+  request?: Pick<RequestLogDetails['request'], 'auto_routing' | 'model'>;
+}) {
+  return (
+    <>
+      <AutoRoutingSection
+        decision={request?.auto_routing}
+        servedModel={request?.model}
+        candidates={
+          metadata.status === 'available' ? metadata.routing.kilo?.routing_candidates : undefined
+        }
+      />
+      <ProviderSections metadata={metadata} />
+    </>
+  );
+}
+
+function ProviderSections({ metadata }: { metadata: RequestLogDetails['metadata'] }) {
   if (metadata.status !== 'available') {
     return (
       <DetailSection title="Provider selection">
@@ -195,7 +217,12 @@ export function RequestLogDetailsSheet({
                   </AlertDescription>
                 </Alert>
               )}
-              {detailsQuery.data && <RoutingSections metadata={detailsQuery.data.metadata} />}
+              {detailsQuery.data && (
+                <RoutingSections
+                  metadata={detailsQuery.data.metadata}
+                  request={detailsQuery.data.request}
+                />
+              )}
             </>
           ),
         }

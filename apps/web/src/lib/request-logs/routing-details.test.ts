@@ -330,6 +330,62 @@ describe('parseRoutingDetails', () => {
     ]);
   });
 
+  const candidate = {
+    model: 'example/first',
+    variant: null,
+    accuracy: 0,
+    avgCostUsd: 0,
+    estimatedRequestCostUsd: null,
+  };
+
+  test('reads Auto routing candidates in order and strips unknown fields', () => {
+    const second = {
+      model: 'example/second',
+      variant: 'high',
+      accuracy: 0.95,
+      avgCostUsd: 0.01,
+      estimatedRequestCostUsd: 0,
+    };
+    const parsed = parseRoutingDetails(
+      JSON.stringify({
+        schema_version: 1,
+        byok_candidates: [{ route: 'byok', provider_id: 'bedrock', outcome: 'selected' }],
+        kilo: {
+          upstream_id: 'private-upstream-id',
+          vercel_request_id: 'private-request-id',
+          routing_candidates: [{ ...candidate, providerRequestId: 'private-id' }, second],
+        },
+      })
+    );
+
+    expect(parsed?.kilo).toEqual({ routing_candidates: [candidate, second] });
+    expect(parsed?.byok_candidates).toEqual([
+      { route: 'byok', provider_id: 'bedrock', outcome: 'selected' },
+    ]);
+  });
+
+  test.each([
+    { name: 'not an array', value: candidate },
+    { name: 'oversized', value: Array.from({ length: 11 }, () => candidate) },
+    { name: 'partly malformed', value: [candidate, { ...candidate, accuracy: 2 }] },
+  ])('ignores a $name Auto candidate list without losing other details', ({ value }) => {
+    const parsed = parseRoutingDetails(
+      JSON.stringify({
+        kilo: { routing_candidates: value },
+        result: expectedResult,
+      })
+    );
+
+    expect(parsed?.kilo).toBeUndefined();
+    expect(parsed?.result).toEqual(expectedResult);
+  });
+
+  test('preserves an explicit empty Auto ranking', () => {
+    expect(parseRoutingDetails('{"kilo":{"routing_candidates":[]}}')?.kilo).toEqual({
+      routing_candidates: [],
+    });
+  });
+
   test('drops an unreadable optional field but keeps the step', () => {
     const body = JSON.stringify({
       steps: [{ step: 'kilo', outcome: 7, gateway: 'vercel' }],

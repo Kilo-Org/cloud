@@ -7,7 +7,10 @@ import type {
   RequestLogRouteFailoverAttempt,
   RequestLogRoutingDetails,
 } from '@/lib/request-logs/routing-details';
-import type { RoutingSections as RoutingSectionsComponent } from './RequestLogDetailsSheet';
+import type {
+  RequestLogDetails,
+  RoutingSections as RoutingSectionsComponent,
+} from './RequestLogDetailsSheet';
 
 let RoutingSections: typeof RoutingSectionsComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
@@ -46,9 +49,14 @@ function routing(attempts: RequestLogRouteFailoverAttempt[]): RequestLogRoutingD
   };
 }
 
-function render(details: RequestLogRoutingDetails) {
+type Decision = NonNullable<RequestLogDetails['request']['auto_routing']>;
+
+function render(details: RequestLogRoutingDetails, decision?: Decision, model = 'example/second') {
   const html = renderToStaticMarkup(
-    createElement(RoutingSections, { metadata: { status: 'available', routing: details } })
+    createElement(RoutingSections, {
+      metadata: { status: 'available', routing: details },
+      request: { auto_routing: decision ?? null, model },
+    })
   );
   return parseHTML(`<html><body>${html}</body></html>`).document;
 }
@@ -58,6 +66,132 @@ function candidateRows(document: Document) {
     row => row.textContent
   );
 }
+
+describe('RoutingSections Auto routing', () => {
+  const decision: Decision = {
+    task_type: 'debugging',
+    subtask_type: 'bug_fixing',
+    context_complexity: null,
+    reasoning_complexity: null,
+    risk_level: null,
+    execution_mode: null,
+    requires_tools: null,
+    routing_outcome: 'auto',
+    classification_source: 'fresh',
+    model_switched: null,
+    switch_reason: null,
+    picked_model: 'example/second',
+    picked_variant: 'high',
+    routing_table_version: null,
+    fresh_pick_mode: 'best_accuracy',
+    routing_mode_setting: 'cheapest',
+    routing_mode_source: 'org',
+    routing_mode_override: 'low_confidence',
+    fresh_pick_model: 'example/second',
+    fresh_pick_variant: 'high',
+    routing_candidate_count: 12,
+  };
+  const candidates: NonNullable<RequestLogRoutingDetails['kilo']>['routing_candidates'] = [
+    {
+      model: 'example/first',
+      variant: null,
+      accuracy: 0,
+      avgCostUsd: 0,
+      estimatedRequestCostUsd: null,
+    },
+    {
+      model: 'example/second',
+      variant: 'high',
+      accuracy: 0.95,
+      avgCostUsd: 0.00025,
+      estimatedRequestCostUsd: 0,
+    },
+  ];
+
+  it.each(['user', 'organization'])(
+    'shows recorded Auto candidates separately from BYOK for a %s request',
+    ownerType => {
+      const document = render(
+        {
+          ...routing([]),
+          owner_type: ownerType,
+          kilo: { routing_candidates: candidates },
+        },
+        decision
+      );
+      const rows = [
+        ...document.querySelectorAll('[aria-label="Auto routing candidates"] tbody tr'),
+      ];
+      expect(
+        rows.map(row => [...row.querySelectorAll('td')].map(cell => cell.textContent))
+      ).toEqual([
+        ['example/first', '0%', '—'],
+        ['example/second · highRouter pick', '95%', '$0.00'],
+      ]);
+      expect(document.body.textContent).toContain('Debugging → Bug fixing');
+      expect(document.body.textContent).toContain('Best accuracy');
+      expect(document.body.textContent).toContain('confidence in the task classification was low');
+      expect(document.body.textContent).not.toContain('Average benchmark cost');
+      expect(document.body.textContent).toContain('Showing 2 of 12 candidates.');
+      expect(candidateRows(document)).toEqual([
+        expect.stringContaining('OpenAI API key'),
+        expect.stringContaining('OpenRouter'),
+      ]);
+    }
+  );
+
+  it('shows no Auto section when the candidate list is empty or absent', () => {
+    for (const kilo of [undefined, { routing_candidates: [] }]) {
+      const document = render({ ...routing([]), kilo });
+      expect(document.body.textContent).not.toContain('Auto routing');
+    }
+  });
+
+  it('does not show a truncation notice if all candidates are shown', () => {
+    const document = render(
+      { ...routing([]), kilo: { routing_candidates: candidates } },
+      { ...decision, routing_candidate_count: candidates.length }
+    );
+    expect(document.body.textContent).not.toContain('Showing');
+  });
+
+  it('marks the retained variant separately from the fresh pick and identifies a gateway fallback', () => {
+    const low = { ...candidates[1], variant: 'low' };
+    const document = render(
+      { ...routing([]), kilo: { routing_candidates: [low, candidates[1]] } },
+      { ...decision, model_switched: false, picked_variant: 'low', routing_outcome: 'fallback' },
+      'example/fallback'
+    );
+    const rows = document.querySelectorAll('tbody tr');
+    expect(rows[0].textContent).toContain('Router pick');
+    expect(rows[1].textContent).toContain('Fresh pick');
+    expect(document.body.textContent).toContain('Kept the session model.');
+    expect(document.body.textContent).toContain('The gateway used a fallback: example/fallback');
+  });
+
+  it('does not mark the first candidate when the selected model is outside the snapshot', () => {
+    const document = render(
+      { ...routing([]), kilo: { routing_candidates: [candidates[0]] } },
+      decision
+    );
+    expect(document.querySelector('table')?.textContent).not.toContain('Router pick');
+    expect(document.body.textContent).toContain('Router pick: example/second · high');
+  });
+
+  it('keeps the recorded switch explanation when the provider archive is unavailable', () => {
+    const html = renderToStaticMarkup(
+      createElement(RoutingSections, {
+        metadata: { status: 'not-found' },
+        request: {
+          model: 'example/second',
+          auto_routing: { ...decision, model_switched: true, switch_reason: 'capability' },
+        },
+      })
+    );
+    expect(html).toContain('the session model could not handle this input');
+    expect(html).not.toContain('<table');
+  });
+});
 
 const openAiFailed: RequestLogRouteFailoverAttempt = {
   provider_type: 'vercel',

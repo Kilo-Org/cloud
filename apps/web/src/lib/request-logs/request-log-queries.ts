@@ -330,6 +330,7 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
         routing_mode_override: microdollar_usage_metadata.routing_mode_override,
         fresh_pick_model: freshPickModel.routing_model,
         fresh_pick_variant: freshPickVariant.routing_variant,
+        routing_candidate_count: microdollar_usage_metadata.routing_candidate_count,
       },
     })
     .from(microdollar_usage)

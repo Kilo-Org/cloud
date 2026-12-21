@@ -1900,6 +1900,7 @@ describe('organizations.requestLogs trpc router', () => {
           routing_mode_override: 'low_confidence',
           fresh_pick_model: 'fresh/model',
           fresh_pick_variant: 'low',
+          routing_candidate_count: 1,
         });
         expect(result.metadata).toEqual({ status: 'not-configured' });
       }

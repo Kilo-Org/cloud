@@ -19,6 +19,11 @@ export function formatMicrodollarsAsUsd(microdollars: number): string {
   return usdFormatter.format(fromMicrodollars(microdollars));
 }
 
+export function formatCandidateCostUsd(usd: number): string {
+  if (usd > 0 && usd < 0.0000005) return '<$0.000001';
+  return usdFormatter.format(usd);
+}
+
 export function formatRequestTime(isoTimestamp: string): string {
   return timeFormatter.format(new Date(isoTimestamp));
 }

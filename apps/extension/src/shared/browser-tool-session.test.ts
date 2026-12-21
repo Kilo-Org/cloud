@@ -1,14 +1,23 @@
-/* eslint-disable max-lines, max-classes-per-file -- the page-global fakes below need several instanceof-identity classes in this one test file */
+/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
+// eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
+import { JSDOM } from 'jsdom';
 import {
   FIREFOX_PLATFORM_LIMIT,
   FIREFOX_UNSUPPORTED_BROWSER_TOOLS,
   MAX_BROWSER_TOOL_CONSOLE_MESSAGES,
+  MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH,
   MAX_BROWSER_TOOL_NETWORK_REQUESTS,
+  MAX_BROWSER_TOOL_REFS,
   createBrowserToolSession,
   getFirefoxUnsupportedToolError,
 } from './browser-tool-session';
+import type { BrowserToolPageLoadEvent } from './browser-tool-session';
+import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
+import { STALE_REF_ERROR } from './browser-agent-checks';
+import { frameExecutionContext } from './browser-agent-probes';
+import { TAB_TAKEN_ERROR } from './browser-caller';
 import type {
   BrowserScriptingApi,
   BrowserScriptingInjectionResult,
@@ -28,30 +37,76 @@ const ENABLED_DOMAINS = [
   'Accessibility.enable',
 ];
 
+/**
+ * A base64 png whose IHDR reports this size: the capture checks the frame's own
+ * pixels against the layout viewport, so a test frame has to carry a real header.
+ */
+const pngOfSize = (width: number, height: number): string => {
+  const header = new Uint8Array(24);
+
+  // The PNG signature, then a 4-byte chunk length, the IHDR type, and the two 4-byte dimensions.
+  header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  new DataView(header.buffer).setUint32(16, width);
+  new DataView(header.buffer).setUint32(20, height);
+
+  return btoa(String.fromCodePoint(...header));
+};
+
 const createDebuggerApi = ({
   documentNodeId = 11,
   gate,
+  layoutViewport,
   responseBodies,
+  screencast,
+  selectorMatches = [42],
+  visibilityState = 'visible',
 }: {
   documentNodeId?: number;
   /** When set, `sendCommand` waits on `gate.wait` before resolving the gated method. */
   gate?: { readonly command: string; readonly wait: Promise<void> };
+  /** What `Page.getLayoutMetrics` reports, in device pixels. */
+  layoutViewport?: { readonly clientHeight: number; readonly clientWidth: number };
   responseBodies?: Record<string, { base64Encoded?: boolean; body: string }>;
+  /** The frame `Page.startScreencast` pushes back, on a macrotask like the real event. */
+  screencast?: {
+    readonly data: string;
+    readonly deviceHeight: number;
+    readonly deviceWidth: number;
+  };
+  selectorMatches?: readonly number[];
+  visibilityState?: string;
 } = {}): {
   api: ChromeDebuggerApi;
   attachCalls: number[];
-  commands: { method: string; params: Record<string, unknown> | undefined }[];
+  commands: {
+    method: string;
+    params: Record<string, unknown> | undefined;
+    sessionId?: string;
+  }[];
   detachCalls: number[];
   emitDetach: (tabId: number, reason?: string) => void;
-  emitEvent: (tabId: number, method: string, params?: Record<string, unknown>) => void;
+  emitEvent: (
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+    sessionId?: string
+  ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
+  setFrameTree: (payload: Record<string, unknown>) => void;
+  setVisibilityState: (nextVisibilityState: string) => void;
 } => {
   const attachCalls: number[] = [];
   const detachCalls: number[] = [];
-  const commands: { method: string; params: Record<string, unknown> | undefined }[] = [];
+  const commands: {
+    method: string;
+    params: Record<string, unknown> | undefined;
+    sessionId?: string;
+  }[] = [];
   const detachListeners: ChromeDebuggerDetachListener[] = [];
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let currentDocumentNodeId = documentNodeId;
+  let frameTree: Record<string, unknown> | undefined = undefined;
+  let currentVisibilityState = visibilityState;
 
   const api: ChromeDebuggerApi = {
     attach: (target: ChromeDebuggerTarget) => {
@@ -85,8 +140,12 @@ const createDebuggerApi = ({
         }
       },
     },
-    sendCommand: async (_target, method, params) => {
-      commands.push({ method, params });
+    sendCommand: async (target, method, params) => {
+      commands.push({
+        method,
+        params,
+        ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+      });
 
       if (gate !== undefined && method === gate.command) {
         await gate.wait;
@@ -96,14 +155,44 @@ const createDebuggerApi = ({
         return { root: { nodeId: currentDocumentNodeId } };
       }
 
-      if (method === 'DOM.querySelector') {
-        return { nodeId: 42 };
+      if (method === 'DOM.querySelectorAll') {
+        return { nodeIds: selectorMatches };
+      }
+
+      if (method === 'Page.getFrameTree' && frameTree !== undefined) {
+        return frameTree;
+      }
+
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 42 };
+      }
+
+      if (method === 'Page.getLayoutMetrics') {
+        return layoutViewport === undefined ? {} : { layoutViewport };
+      }
+
+      if (method === 'Page.startScreencast' && screencast !== undefined) {
+        const frame = screencast;
+
+        setTimeout(() => {
+          for (const listener of eventListeners) {
+            listener({}, 'Page.screencastFrame', {
+              data: frame.data,
+              metadata: { deviceHeight: frame.deviceHeight, deviceWidth: frame.deviceWidth },
+              sessionId: 3,
+            });
+          }
+        }, 0);
       }
 
       if (method === 'Network.getResponseBody') {
         const requestId = params?.['requestId'];
 
         return (typeof requestId === 'string' ? responseBodies?.[requestId] : undefined) ?? {};
+      }
+
+      if (method === 'Runtime.evaluate' && params?.['expression'] === 'document.visibilityState') {
+        return { result: { value: currentVisibilityState } };
       }
 
       return {};
@@ -120,13 +209,19 @@ const createDebuggerApi = ({
         listener({ tabId }, reason);
       }
     },
-    emitEvent: (tabId, method, params) => {
+    emitEvent: (tabId, method, params, sessionId) => {
       for (const listener of eventListeners) {
-        listener({ tabId }, method, params);
+        listener({ tabId, ...(sessionId === undefined ? {} : { sessionId }) }, method, params);
       }
     },
     setDocumentNodeId: nextDocumentNodeId => {
       currentDocumentNodeId = nextDocumentNodeId;
+    },
+    setFrameTree: payload => {
+      frameTree = payload;
+    },
+    setVisibilityState: nextVisibilityState => {
+      currentVisibilityState = nextVisibilityState;
     },
   };
 };
@@ -166,16 +261,29 @@ const createSession = ({
   tabId = 7,
   url = 'https://example.com/',
   gate,
+  layoutViewport,
   responseBodies,
+  screencast,
+  selectorMatches,
 }: {
   tabId?: number;
   url?: string;
   gate?: { readonly command: string; readonly wait: Promise<void> };
+  layoutViewport?: { readonly clientHeight: number; readonly clientWidth: number };
   responseBodies?: Record<string, { base64Encoded?: boolean; body: string }>;
+  screencast?: {
+    readonly data: string;
+    readonly deviceHeight: number;
+    readonly deviceWidth: number;
+  };
+  selectorMatches?: readonly number[];
 } = {}) => {
   const debuggerApi = createDebuggerApi({
     ...(gate === undefined ? {} : { gate }),
+    ...(layoutViewport === undefined ? {} : { layoutViewport }),
     ...(responseBodies === undefined ? {} : { responseBodies }),
+    ...(screencast === undefined ? {} : { screencast }),
+    ...(selectorMatches === undefined ? {} : { selectorMatches }),
   });
   const tabsApi = createTabsApi({ url });
 
@@ -236,7 +344,7 @@ const createScriptingApi = (
       readonly args: string[];
       readonly func: (...args: string[]) => InjectionResult;
       readonly target: { readonly tabId: number; readonly documentIds?: string[] };
-      readonly world: 'MAIN';
+      readonly world: 'ISOLATED' | 'MAIN';
     }): Promise<BrowserScriptingInjectionResult[]> => {
       const code = details.args[0] ?? '';
 
@@ -252,6 +360,21 @@ const createScriptingApi = (
 
   return { api, codes };
 };
+
+/** An injection the browser never answers, for the timeout path. */
+const neverResolves = (): Promise<never[]> =>
+  // eslint-disable-next-line promise/avoid-new -- the fixture is a promise that never settles
+  new Promise<never[]>(() => {});
+
+/** A scripting fake that answers a selector with its match count. */
+const selectorCountScript =
+  (counts: Record<string, number>) =>
+  (details: { readonly args: string[] }): Promise<{ readonly result?: unknown }[]> => {
+    const code = details.args[0] ?? '';
+    const selector = Object.keys(counts).find(key => code.includes(JSON.stringify(key)));
+
+    return Promise.resolve([{ result: selector === undefined ? 0 : counts[selector] }]);
+  };
 
 const createScriptingSession = (options: { readonly result?: (code: string) => unknown } = {}) => {
   const scriptingApi = createScriptingApi(options.result);
@@ -406,6 +529,119 @@ const createExecutingScriptingSession = () => {
   };
 };
 
+type TabUpdatedListener = (
+  tabId: number,
+  changeInfo: { readonly status?: string; readonly url?: string }
+) => void;
+
+const SHOP_ORIGIN = 'https://shop.example.com';
+const PAY_ORIGIN = 'https://pay.example.com';
+
+/**
+ * One tab behind two real documents: the shop page (frame 0) and the pay
+ * frame it embeds (frame 4). MAIN-world code runs in the document its target
+ * frame names; the ISOLATED probe answers the frame tree.
+ */
+const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
+  const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', {
+    url: `${SHOP_ORIGIN}/`,
+  });
+  const pay = new JSDOM('<body><button>Buy</button><input></body>', { url: payUrl });
+  const documents = new Map([
+    [0, shop],
+    [4, pay],
+  ]);
+  const frameAnswers = [
+    { frameId: 0, origin: SHOP_ORIGIN, owners: [4], parentFrameId: null },
+    { frameId: 4, origin: PAY_ORIGIN, owners: [], parentFrameId: 0 },
+  ];
+  const isolatedKinds: string[] = [];
+  const mainWorldFrames: (number | undefined)[] = [];
+  const pressedIn = new Set<string>();
+
+  for (const [name, dom] of [
+    ['shop', shop],
+    ['pay', pay],
+  ] as const) {
+    dom.window.document.addEventListener('keydown', () => {
+      pressedIn.add(name);
+    });
+  }
+  const updatedListeners: TabUpdatedListener[] = [];
+  const scriptingApi: BrowserScriptingApi = {
+    executeScript: async details => {
+      if (details.world === 'ISOLATED') {
+        isolatedKinds.push(details.args[0] ?? '');
+
+        return details.args[0] === 'frame'
+          ? frameAnswers.map(({ frameId, ...answer }) => ({
+              frameId,
+              result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
+            }))
+          : [];
+      }
+
+      const frameId = details.target.frameIds?.[0];
+      const dom = documents.get(frameId ?? 0);
+      const results: unknown[] = [];
+
+      mainWorldFrames.push(frameId);
+
+      if (dom !== undefined) {
+        Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
+          configurable: true,
+          value: vi.fn(),
+        });
+        await withPageGlobals(
+          {
+            Event: dom.window.Event,
+            HTMLInputElement: dom.window.HTMLInputElement,
+            HTMLSelectElement: dom.window.HTMLSelectElement,
+            HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+            KeyboardEvent: dom.window.KeyboardEvent,
+            MouseEvent: dom.window.MouseEvent,
+            document: dom.window.document,
+            location: dom.window.location,
+            window: dom.window,
+          },
+          async () => {
+            results.push(await executeWrappedPageCode(details.args[0] ?? ''));
+          }
+        );
+      }
+
+      return [{ documentId: `doc-${String(frameId ?? 0)}`, result: results[0] }];
+    },
+  };
+  const tabsApi: BrowserTabsApi = {
+    ...createTabsApi().api,
+    onUpdated: {
+      addListener: listener => {
+        updatedListeners.push(listener);
+      },
+      removeListener: () => {},
+    },
+  };
+
+  return {
+    emitUpdated: (
+      tabId: number,
+      changeInfo: { readonly status?: string; readonly url?: string }
+    ) => {
+      for (const listener of updatedListeners) {
+        listener(tabId, changeInfo);
+      }
+    },
+    isolatedKinds,
+    mainWorldFrames,
+    pay,
+    // Where a dispatched key landed, by document name: the tab's own document versus the frame's.
+    pressedIn: () => [...pressedIn].toSorted(),
+    session: createBrowserToolSession({ scriptingApi, tabId: 7, tabsApi }),
+    shop,
+  };
+};
+
 const createFakePageGlobals = (): {
   globals: Record<string, unknown>;
   checkbox: FakeCheckboxElement;
@@ -451,7 +687,7 @@ const createFakePageGlobals = (): {
 };
 
 describe('browser tool session', () => {
-  it('attaches once, lazily, and enables every CDP domain before the first send', async () => {
+  it('attaches once, lazily, and enables every CDP domain plus focus emulation before the first send', async () => {
     const { debuggerApi, session } = createSession();
 
     expect(session.isAttached()).toBe(false);
@@ -464,9 +700,324 @@ describe('browser tool session', () => {
     expect(debuggerApi.attachCalls).toStrictEqual([7]);
     expect(debuggerApi.commands).toStrictEqual([
       ...ENABLED_DOMAINS.map(method => ({ method, params: undefined })),
+      { method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true } },
       { method: 'Runtime.evaluate', params: { expression: '1 + 1' } },
       { method: 'Runtime.evaluate', params: { expression: '2 + 2' } },
     ]);
+  });
+
+  it('forwards top-level Page load events to watchers, caller views, and detached on detach', () => {
+    const { debuggerApi, session } = createSession();
+    const events: BrowserToolPageLoadEvent[] = [];
+    const callerEvents: BrowserToolPageLoadEvent[] = [];
+    const stop = session.watchPageLoad(event => events.push(event));
+    const stopCaller = session
+      .bindCaller('panel:conversation-1')
+      .watchPageLoad(event => callerEvents.push(event));
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', securityOrigin: 'https://example.com/' },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameStartedLoading', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'child' });
+    debuggerApi.emitEvent(7, 'Page.navigatedWithinDocument', {
+      frameId: 'main',
+      url: 'https://example.com/#a',
+    });
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 1 });
+    debuggerApi.emitEvent(7, 'Page.frameStartedLoading', { frameId: 'main' }, 'oopif-session');
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 2 }, 'oopif-session');
+
+    expect(events).toStrictEqual([
+      { frameId: 'main', kind: 'frame-started-loading', mainFrameId: 'main' },
+      { frameId: 'child', kind: 'frame-stopped-loading', mainFrameId: 'main' },
+      { frameId: 'main', kind: 'navigated-within-document', mainFrameId: 'main' },
+      { kind: 'load', mainFrameId: 'main' },
+    ]);
+    expect(callerEvents).toStrictEqual(events);
+
+    debuggerApi.emitDetach(7, 'canceled_by_user');
+    expect(events.at(-1)).toStrictEqual({ kind: 'detached' });
+
+    stop();
+    stopCaller();
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 3 });
+    expect(events).toHaveLength(5);
+  });
+
+  it('learns the main frame id from Page.getFrameTree for load events', async () => {
+    const { debuggerApi, session } = createSession();
+    const events: BrowserToolPageLoadEvent[] = [];
+    const stop = session.watchPageLoad(event => events.push(event));
+
+    debuggerApi.setFrameTree({
+      frameTree: { frame: { id: 'tree-main', securityOrigin: 'https://example.com/' } },
+    });
+    await session.send('Page.getFrameTree');
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'tree-main' });
+
+    expect(events).toStrictEqual([
+      { frameId: 'tree-main', kind: 'frame-stopped-loading', mainFrameId: 'tree-main' },
+    ]);
+    stop();
+  });
+
+  it('takes back the debugger attachment a stopped service worker left on the tab', async () => {
+    const { debuggerApi, session } = createSession();
+    // Chrome keeps the extension's debugger on the tab when it stops the worker, and refuses the new worker's attach.
+    const refused = new Error('Another debugger is already attached to the tab with id: 7.');
+    const attach = vi.fn(debuggerApi.api.attach).mockRejectedValueOnce(refused);
+
+    Object.assign(debuggerApi.api, { attach });
+
+    await session.send('Runtime.evaluate', { expression: '1 + 1' });
+
+    expect(session.isAttached()).toBe(true);
+    expect(debuggerApi.detachCalls).toStrictEqual([7]);
+    expect(debuggerApi.attachCalls).toStrictEqual([7]);
+  });
+
+  it('keeps one ref registry per caller so snapshots do not invalidate each other', async () => {
+    const { session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+
+    first.registerRefs([{ backendNodeId: 11, ref: 'e11' }]);
+    second.registerRefs([{ backendNodeId: 99, ref: 'e99' }]);
+
+    await expect(first.resolveTarget('e11')).resolves.toStrictEqual({
+      backendNodeId: 11,
+      kind: 'ref',
+      ref: 'e11',
+    });
+    await expect(second.resolveTarget('e99')).resolves.toStrictEqual({
+      backendNodeId: 99,
+      kind: 'ref',
+      ref: 'e99',
+    });
+    await expect(first.resolveTarget('e99')).resolves.toBeUndefined();
+
+    // A full snapshot from the second caller replaces only its own registry.
+    second.registerRefs([{ backendNodeId: 77, ref: 'e77' }]);
+
+    await expect(first.resolveTarget('e11')).resolves.toStrictEqual({
+      backendNodeId: 11,
+      kind: 'ref',
+      ref: 'e11',
+    });
+    await expect(second.resolveTarget('e99')).resolves.toBeUndefined();
+  });
+
+  it("drops a disposed caller's registry and keeps the other caller's refs", async () => {
+    const { session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+
+    first.registerRefs([{ backendNodeId: 11, ref: 'e11' }]);
+    second.registerRefs([{ backendNodeId: 77, ref: 'e77' }]);
+
+    session.disposeCaller('panel:panel-1:conversation-1');
+
+    await expect(first.resolveTarget('e11')).resolves.toBeUndefined();
+    await expect(second.resolveTarget('e77')).resolves.toStrictEqual({
+      backendNodeId: 77,
+      kind: 'ref',
+      ref: 'e77',
+    });
+  });
+
+  it('stops a cancelled caller view from sending its remaining commands', async () => {
+    const { debuggerApi, session } = createSession();
+    let cancelled = false;
+    const view = session.bindCaller('panel:panel-1:conversation-1', {
+      cancelled: () => cancelled,
+    });
+
+    await view.send('Runtime.evaluate', { expression: '1' });
+    const sentBeforeTakeOver = debuggerApi.commands.length;
+
+    cancelled = true;
+
+    // The guard ends the call at its next command, so nothing reaches the page.
+    expect(() => view.send('Runtime.evaluate', { expression: '2' })).toThrow(TAB_TAKEN_ERROR);
+    expect(() => view.callTool('browser_evaluate', { function: '() => 1' })).toThrow(
+      TAB_TAKEN_ERROR
+    );
+    expect(debuggerApi.commands).toHaveLength(sentBeforeTakeOver);
+  });
+
+  it('shares the isolated-world cache across caller views and invalidates it on frame events', async () => {
+    const { debuggerApi, session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+    const creates = () =>
+      debuggerApi.commands.filter(entry => entry.method === 'Page.createIsolatedWorld').length;
+
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(second, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(1);
+
+    await expect(frameExecutionContext(first, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', parentId: 'main', url: 'https://example.com/child' },
+    });
+    await expect(frameExecutionContext(second, 'child')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+
+    debuggerApi.emitEvent(7, 'Runtime.executionContextDestroyed', { executionContextId: 42 });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated');
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(6);
+
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'main' });
+    await expect(frameExecutionContext(first, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(7);
+
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    await expect(frameExecutionContext(first, 'nested', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(9);
+  });
+
+  it('enables page, runtime and DOM events on auto-attached iframe child sessions', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'oopif', type: 'iframe', url: 'https://example.com/frame' },
+    });
+    await flushPendingWork();
+
+    expect(
+      debuggerApi.commands
+        .filter(command => command.sessionId === 'child-session')
+        .map(command => command.method)
+    ).toStrictEqual(['Runtime.enable', 'Page.enable', 'DOM.enable']);
+  });
+
+  it('drops a detached child session’s execution-context frame ids', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.executionContextCreated',
+      { context: { auxData: { frameId: 'oopif' }, id: 77 } },
+      'child-session'
+    );
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'while attached' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'after detach' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+
+    expect(session.consoleMessages()).toStrictEqual([
+      { frameId: 'oopif', level: 'log', text: 'while attached' },
+      { level: 'log', text: 'after detach' },
+    ]);
+  });
+
+  it('scopes probe-world invalidation to the session that reported the event', async () => {
+    const { debuggerApi, session } = createSession();
+    const caller = session.bindCaller('panel:panel-1:conversation-1');
+    const creates = () =>
+      debuggerApi.commands.filter(entry => entry.method === 'Page.createIsolatedWorld').length;
+
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+
+    // A child session's destroyed context must not evict the root entry with the same numeric id.
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.executionContextDestroyed',
+      { executionContextId: 42 },
+      'child-session'
+    );
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(2);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+
+    // A child session's navigation invalidates only that session's worlds.
+    debuggerApi.emitEvent(
+      7,
+      'Page.frameNavigated',
+      { frame: { id: 'oopif', url: 'https://example.com/next' } },
+      'child-session'
+    );
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(3);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+
+    // A root session's destroyed context must not evict a child entry with the same numeric id.
+    debuggerApi.emitEvent(7, 'Runtime.executionContextDestroyed', { executionContextId: 42 });
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(4);
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+
+    // A child document update invalidates its session's worlds but leaves the tab's own document and refs intact.
+    session.registerRefs([{ backendNodeId: 1, ref: 'e1' }]);
+    debuggerApi.emitEvent(7, 'DOM.documentUpdated', {}, 'child-session');
+    await expect(session.resolveTarget('e1')).resolves.toStrictEqual({
+      backendNodeId: 1,
+      kind: 'ref',
+      ref: 'e1',
+    });
+    await expect(frameExecutionContext(caller, 'main')).resolves.toBe(42);
+    expect(creates()).toBe(5);
+    await expect(frameExecutionContext(caller, 'oopif', 'child-session')).resolves.toBe(42);
+    expect(creates()).toBe(6);
+  });
+
+  it('keeps refs across turns and drops every registry on navigation', async () => {
+    const { debuggerApi, session } = createSession();
+    const first = session.bindCaller('panel:panel-1:conversation-1');
+    const second = session.bindCaller('panel:panel-1:conversation-2');
+
+    first.registerRefs([{ backendNodeId: 11, ref: 'e11' }]);
+    second.registerRefs([{ backendNodeId: 77, ref: 'e77' }]);
+
+    // Nothing a turn does clears a registry: only navigation or disposal does.
+    await expect(first.resolveTarget('e11')).resolves.toStrictEqual({
+      backendNodeId: 11,
+      kind: 'ref',
+      ref: 'e11',
+    });
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+
+    await expect(first.resolveTarget('e11')).resolves.toBeUndefined();
+    await expect(second.resolveTarget('e77')).resolves.toBeUndefined();
   });
 
   it('buffers console messages from Runtime and Log events and drops the oldest past the bound', async () => {
@@ -753,6 +1304,116 @@ describe('browser tool session', () => {
     expect(session.takeDialog()).toBeUndefined();
   });
 
+  it('forgets a frame origin when its frame detaches, keeping the frames that remain', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    // The fake answers this one read: the origins a dialog is judged by come from the frame tree.
+    debuggerApi.setFrameTree({
+      frameTree: {
+        childFrames: [
+          { frame: { id: 'gone', securityOrigin: 'https://gone.example.com', url: 'about:blank' } },
+          { frame: { id: 'kept', securityOrigin: 'https://kept.example.com', url: 'about:blank' } },
+        ],
+        frame: {
+          id: 'main',
+          securityOrigin: 'https://main.example.com',
+          url: 'https://main.example.com/',
+        },
+      },
+    });
+    await session.send('Page.getFrameTree');
+
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'gone', reason: 'remove' });
+
+    // A dialog in the detached frame names no origin any more, while the remaining frame still does.
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      frameId: 'gone',
+      message: 'Gone',
+      type: 'alert',
+    });
+    expect(session.takeDialog()?.origin).toBeUndefined();
+
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      frameId: 'kept',
+      message: 'Kept',
+      type: 'alert',
+    });
+    expect(session.takeDialog()?.origin).toBe('https://kept.example.com');
+  });
+
+  it('bounds the page-written dialog message like every other page text', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', {
+      defaultPrompt: 'x'.repeat(10_000),
+      message: 'y'.repeat(10_000),
+      type: 'prompt',
+    });
+    const dialog = session.takeDialog();
+
+    expect(dialog?.message).toBe(`${'y'.repeat(MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`);
+    expect(dialog?.defaultValue).toBe(`${'x'.repeat(MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`);
+  });
+
+  it('refuses page commands while a dialog is open, sends its answer, and takes commands again once it closes', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', { message: 'Hi', type: 'alert' });
+    const sentBefore = debuggerApi.commands.length;
+
+    await expect(session.send('Runtime.evaluate', { expression: '1' })).rejects.toThrow(
+      BROWSER_TOOL_DIALOG_OPEN_ERROR
+    );
+    await expect(
+      session.send('Input.dispatchMouseEvent', { type: 'mousePressed' })
+    ).rejects.toThrow(BROWSER_TOOL_DIALOG_OPEN_ERROR);
+    // A refused command never reaches the page, so it cannot wait behind the dialog.
+    expect(debuggerApi.commands).toHaveLength(sentBefore);
+
+    await session.send('Page.handleJavaScriptDialog', { accept: true });
+    expect(debuggerApi.commands.at(-1)).toStrictEqual({
+      method: 'Page.handleJavaScriptDialog',
+      params: { accept: true },
+    });
+
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogClosed', { result: true });
+    await expect(session.send('Runtime.evaluate', { expression: '2' })).resolves.toStrictEqual({});
+  });
+
+  it('stops waiting for a page read in flight when the page opens a dialog', async () => {
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Page.getFrameTree', wait: Promise.withResolvers<void>().promise },
+    });
+
+    await session.attach();
+    const read = session.send('Page.getFrameTree');
+
+    await vi.waitFor(() => {
+      expect(debuggerApi.commands.at(-1)?.method).toBe('Page.getFrameTree');
+    });
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', { message: 'Hi', type: 'alert' });
+
+    await expect(read).rejects.toThrow(BROWSER_TOOL_DIALOG_OPEN_ERROR);
+  });
+
+  it('refuses a page-code eval at once while a dialog is open, instead of waiting it out', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.javascriptDialogOpening', { message: 'Hi', type: 'alert' });
+    const sentBefore = debuggerApi.commands.length;
+
+    // The workflow eval path runs page code through the session; on an open dialog it would sit out its 5 s timeout.
+    await expect(session.evaluateInTab('return 1')).resolves.toStrictEqual({
+      error: BROWSER_TOOL_DIALOG_OPEN_ERROR,
+      ok: false,
+    });
+    expect(debuggerApi.commands).toHaveLength(sentBefore);
+  });
+
   it('resolves a snapshot ref to its backend node id and a selector through the DOM domain', async () => {
     const { debuggerApi, session } = createSession();
 
@@ -775,8 +1436,90 @@ describe('browser tool session', () => {
       selector: '#submit',
     });
     expect(
-      debuggerApi.commands.filter(command => command.method === 'DOM.querySelector')
-    ).toStrictEqual([{ method: 'DOM.querySelector', params: { nodeId: 11, selector: '#submit' } }]);
+      debuggerApi.commands.filter(command => command.method === 'DOM.querySelectorAll')
+    ).toStrictEqual([
+      { method: 'DOM.querySelectorAll', params: { nodeId: 11, selector: '#submit' } },
+    ]);
+  });
+
+  it('refuses a selector that matches zero or several elements', async () => {
+    const none = createSession({ selectorMatches: [] });
+    const many = createSession({ selectorMatches: [42, 43] });
+    const one = createSession({ selectorMatches: [42] });
+
+    await expect(none.session.resolveTarget('#ambiguous')).resolves.toBeUndefined();
+    await expect(many.session.resolveTarget('#ambiguous')).resolves.toStrictEqual({
+      kind: 'ambiguous',
+      matches: 2,
+      selector: '#ambiguous',
+    });
+    await expect(one.session.resolveTarget('#unique')).resolves.toStrictEqual({
+      kind: 'selector',
+      nodeId: 42,
+      selector: '#unique',
+    });
+  });
+
+  it('applies the unique-match rule on the scripting backend too', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: selectorCountScript({ '#many': 3, '#none': 0, '#one': 1 }),
+    };
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi,
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(session.resolveTarget('#many')).resolves.toStrictEqual({
+      kind: 'ambiguous',
+      matches: 3,
+      selector: '#many',
+    });
+    await expect(session.resolveTarget('#none')).resolves.toBeUndefined();
+    await expect(session.resolveTarget('#one')).resolves.toStrictEqual({
+      kind: 'selector',
+      nodeId: 0,
+      selector: '#one',
+    });
+  });
+
+  it('surfaces a scripting injection error instead of reporting no match', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => Promise.resolve([{ error: 'permission denied' }]),
+    };
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({ scriptingApi, tabId: 7, tabsApi: tabsApi.api });
+
+    await expect(session.resolveTarget('#broken')).rejects.toThrow(/permission denied/);
+  });
+
+  it('times out a scripting selector count instead of reporting no match', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const scriptingApi: BrowserScriptingApi = { executeScript: neverResolves };
+      const tabsApi = createTabsApi();
+      const session = createBrowserToolSession({ scriptingApi, tabId: 7, tabsApi: tabsApi.api });
+      // Observe the rejection before the timer fires, so it is never unhandled.
+      const failures: unknown[] = [];
+      const pending = session.resolveTarget('#slow');
+      const settled = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch (error) {
+          failures.push(error);
+        }
+      })();
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      await settled;
+
+      expect(failures[0]).toBeInstanceOf(Error);
+      expect(String(failures[0])).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('replaces the ref registry so an older snapshot ref cannot resolve', async () => {
@@ -945,7 +1688,7 @@ describe('browser tool session', () => {
     });
     expect(
       debuggerApi.commands
-        .filter(command => command.method === 'DOM.querySelector')
+        .filter(command => command.method === 'DOM.querySelectorAll')
         .map(command => command.params)
     ).toStrictEqual([
       { nodeId: 11, selector: '#first' },
@@ -990,7 +1733,7 @@ describe('browser tool session', () => {
     ]);
     expect(
       debuggerApi.commands
-        .filter(command => command.method === 'DOM.querySelector')
+        .filter(command => command.method === 'DOM.querySelectorAll')
         .map(command => command.params)
     ).toStrictEqual([
       { nodeId: 11, selector: '#frame' },
@@ -1001,7 +1744,7 @@ describe('browser tool session', () => {
 });
 
 const scriptingSnapshotPayload = {
-  lines: ['- button "Go" e1'],
+  lines: ['- button "Go" [ref=e1]'],
   nextRef: 1,
   refs: [{ ref: 'e1', selector: 'button.go' }],
 };
@@ -1011,6 +1754,41 @@ const scriptingSnapshotPayload = {
 const scriptingResultForCode = (code: string): unknown =>
   code.includes('__buildAria') ? scriptingSnapshotPayload : 'ok';
 
+const isScriptingSnapshotEnvelope = (candidate: unknown): boolean => {
+  if (typeof candidate !== 'object' || candidate === null || !('value' in candidate)) {
+    return false;
+  }
+
+  const { value } = candidate;
+
+  if (typeof value !== 'object' || value === null || !('result' in value)) {
+    return false;
+  }
+
+  const { result: innerResult } = value;
+
+  return (
+    typeof innerResult === 'object' &&
+    innerResult !== null &&
+    'lines' in innerResult &&
+    Array.isArray(innerResult.lines) &&
+    innerResult.lines[0] === '- button "Go" [ref=e1]'
+  );
+};
+
+/** A snapshot whose page registered more refs than the cap while its returned text names only e1 and e2. */
+const oversizedSnapshotPayload = {
+  lines: ['- button "One" [ref=e1]', '- button "Two" [ref=e2]'],
+  nextRef: MAX_BROWSER_TOOL_REFS + 1,
+  refs: Array.from({ length: MAX_BROWSER_TOOL_REFS + 1 }, (_slot, index) => ({
+    ref: `e${String(index + 1)}`,
+    selector: `#node-${String(index + 1)}`,
+  })),
+};
+
+const oversizedSnapshotResultForCode = (code: string): unknown =>
+  code.includes('__buildAria') ? oversizedSnapshotPayload : 'ok';
+
 describe('browser tool session scripting backend', () => {
   it('selects the scripting backend when chrome.debugger is unavailable', () => {
     const { session } = createScriptingSession();
@@ -1018,6 +1796,412 @@ describe('browser tool session scripting backend', () => {
 
     expect(session.backend).toBe('scripting');
     expect(debuggerBackedSession.backend).toBe('debugger');
+  });
+
+  it('navigates through the tabs API and answers only once the page has loaded', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://example.com/' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Next', url: 'https://example.com/next' };
+
+        return { id: tabId };
+      },
+    };
+    const emit = (status: string) => {
+      for (const listener of listeners) {
+        listener(7, { status });
+      }
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    let settled = false;
+    const navigated = (async () => {
+      const result = await session.callTool('browser_navigate', { url: '/next' });
+
+      settled = true;
+
+      return result;
+    })();
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'https://example.com/next' }]);
+    });
+    emit('loading');
+    await flushPendingWork();
+    expect(settled).toBe(false);
+
+    emit('complete');
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Next', url: 'https://example.com/next' },
+    });
+    expect(listeners).toHaveLength(0);
+  });
+
+  it.each([
+    'https:allowed.example/path',
+    'https:/allowed.example/path',
+    String.raw`https:\allowed.example/path`,
+  ])('parses %s without a base before falling back to the current tab URL', async url => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://current.example/page' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Allowed', url: 'https://allowed.example/path' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = session.callTool('browser_navigate', { url });
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'https://allowed.example/path' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Allowed', url: 'https://allowed.example/path' },
+    });
+  });
+
+  it('answers a same-document navigation once its url changes, without a load', async () => {
+    type Updated = (
+      tabId: number,
+      changeInfo: { readonly status?: string; readonly url?: string }
+    ) => void;
+    const listeners: Updated[] = [];
+    let shown = { status: 'complete', title: 'Tab', url: 'https://example.com/page' };
+    const emitUrl = (status: string, url: string) => {
+      shown = { status, title: 'Tab', url };
+      for (const listener of listeners) {
+        listener(7, { url });
+      }
+    };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: tabId => ({ id: tabId }),
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    let settled = false;
+    const navigated = (async () => {
+      const result = await session.callTool('browser_navigate', { url: '#next' });
+
+      settled = true;
+
+      return result;
+    })();
+
+    await vi.waitFor(() => {
+      expect(listeners).toHaveLength(1);
+    });
+    // A cross-document navigation can report its url while the tab is still loading: that is not the end.
+    emitUrl('loading', 'https://example.com/other');
+    await flushPendingWork();
+    expect(settled).toBe(false);
+
+    emitUrl('complete', 'https://example.com/page#next');
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Tab', url: 'https://example.com/page#next' },
+    });
+  });
+
+  it('ends a back navigation that went nowhere instead of waiting for a load', async () => {
+    vi.useFakeTimers();
+
+    try {
+      type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+      const listeners: Updated[] = [];
+      const shown = { status: 'complete', title: 'Tab', url: 'https://example.com/page' };
+      const tabsApi: BrowserTabsApi = {
+        get: tabId => ({ id: tabId, ...shown }),
+        onUpdated: {
+          addListener: listener => {
+            listeners.push(listener);
+          },
+          removeListener: () => {
+            listeners.length = 0;
+          },
+        },
+        query: () => [],
+        update: tabId => ({ id: tabId }),
+      };
+      const session = createBrowserToolSession({
+        scriptingApi: createScriptingApi().api,
+        tabId: 7,
+        tabsApi,
+      });
+      let settled = false;
+      const navigated = (async () => {
+        const result = await session.callTool('browser_navigate_back', {});
+
+        settled = true;
+
+        return result;
+      })();
+
+      // A no-op: history.back() with no entry reports nothing at all.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(settled).toBe(true);
+
+      // Let the full timeout fire too, so a slow answer cannot outlive the test.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(navigated).resolves.toStrictEqual({
+        error: 'The page has no history entry to go back to.',
+        ok: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the quiet grace when only the title of the page changes', async () => {
+    vi.useFakeTimers();
+
+    try {
+      type Updated = (tabId: number, changeInfo: Record<string, unknown>) => void;
+      const listeners: Updated[] = [];
+      const shown = { status: 'complete', title: 'Tab', url: 'https://example.com/page' };
+      const tabsApi: BrowserTabsApi = {
+        get: tabId => ({ id: tabId, ...shown }),
+        onUpdated: {
+          addListener: listener => {
+            listeners.push(listener);
+          },
+          removeListener: () => {
+            listeners.length = 0;
+          },
+        },
+        query: () => [],
+        update: tabId => ({ id: tabId }),
+      };
+      const session = createBrowserToolSession({
+        scriptingApi: createScriptingApi().api,
+        tabId: 7,
+        tabsApi,
+      });
+      let settled = false;
+      const navigated = (async () => {
+        const result = await session.callTool('browser_navigate_back', {});
+
+        settled = true;
+
+        return result;
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The browser also reports title and favicon changes; neither is a navigation this action started.
+      for (const listener of listeners) {
+        listener(7, { favIconUrl: 'https://example.com/favicon.ico' });
+        listener(7, { title: 'Renamed' });
+      }
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(settled).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(navigated).resolves.toStrictEqual({
+        error: 'The page has no history entry to go back to.',
+        ok: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for the load of a navigation the browser already reported', async () => {
+    vi.useFakeTimers();
+
+    try {
+      type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+      const listeners: Updated[] = [];
+      let shown = { status: 'complete', title: 'Tab', url: 'https://example.com/page' };
+      const tabsApi: BrowserTabsApi = {
+        get: tabId => ({ id: tabId, ...shown }),
+        onUpdated: {
+          addListener: listener => {
+            listeners.push(listener);
+          },
+          removeListener: () => {
+            listeners.length = 0;
+          },
+        },
+        query: () => [],
+        update: tabId => ({ id: tabId }),
+      };
+      const session = createBrowserToolSession({
+        scriptingApi: createScriptingApi().api,
+        tabId: 7,
+        tabsApi,
+      });
+      let settled = false;
+      const navigated = (async () => {
+        const result = await session.callTool('browser_navigate_back', {});
+
+        settled = true;
+
+        return result;
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.length).toBeGreaterThan(0);
+
+      const emit = (status: string) => {
+        for (const listener of listeners) {
+          listener(7, { status });
+        }
+      };
+
+      // The browser reported a load: a slow commit must not be read as nothing happening.
+      emit('loading');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(settled).toBe(false);
+
+      shown = { status: 'complete', title: 'Back', url: 'https://example.com/previous' };
+      emit('complete');
+
+      await expect(navigated).resolves.toStrictEqual({
+        ok: true,
+        value: { title: 'Back', url: 'https://example.com/previous' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not end a cross-document navigation on its first url-only update', async () => {
+    type Updated = (
+      tabId: number,
+      changeInfo: { readonly status?: string; readonly url?: string }
+    ) => void;
+    const listeners: Updated[] = [];
+    let shown = { status: 'complete', title: 'Tab', url: 'https://example.com/page' };
+    const emit = (changeInfo: { readonly status?: string; readonly url?: string }) => {
+      for (const listener of listeners) {
+        listener(7, changeInfo);
+      }
+    };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: tabId => ({ id: tabId }),
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    let settled = false;
+    const navigated = (async () => {
+      const result = await session.callTool('browser_navigate_back', {});
+
+      settled = true;
+
+      return result;
+    })();
+
+    await vi.waitFor(() => {
+      expect(listeners).toHaveLength(1);
+    });
+    // The new document's url arrives before any loading status: the tab still reports the old document as complete.
+    shown = { status: 'complete', title: 'Tab', url: 'https://example.com/previous' };
+    emit({ url: 'https://example.com/previous' });
+    await flushPendingWork();
+    expect(settled).toBe(false);
+
+    emit({ status: 'loading' });
+    emit({ status: 'complete' });
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Tab', url: 'https://example.com/previous' },
+    });
+  });
+
+  it('refuses a data: navigation without touching the tab', async () => {
+    const updates: unknown[] = [];
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+      update: (tabId, properties) => {
+        updates.push(properties);
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+
+    await expect(
+      session.callTool('browser_navigate', { url: 'data:text/html,<p>hi</p>' })
+    ).resolves.toStrictEqual({
+      error: 'Refusing to navigate to a data: URL.',
+      ok: false,
+    });
+    expect(updates).toStrictEqual([]);
   });
 
   it('sends the page the canonical WebMCP signature it rebuilds', async () => {
@@ -1054,6 +2238,218 @@ describe('browser tool session scripting backend', () => {
     );
   });
 
+  it('refuses a WebMCP call whose tool names another origin than the tab’s own', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValueOnce([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi({ url: 'https://bank.example.com/account' });
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    // The page chooses the descriptor's origin, so the tab's own origin is what decides whether the call runs.
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({
+      error:
+        'WebMCP tool "do_thing" reports origin https://example.com but runs in the tab\'s own document (https://bank.example.com), so the call was refused.',
+      ok: false,
+    });
+  });
+
+  it('withholds a WebMCP tool an agent caller cannot read, and one that names no origin', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValueOnce([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Readable',
+            inputSchema: { type: 'object' },
+            name: 'readable',
+            origin: 'https://example.com',
+            title: 'Readable',
+          },
+          {
+            description: 'Hidden',
+            inputSchema: { type: 'object' },
+            name: 'hidden',
+            origin: 'https://bank.example.com',
+            title: 'Hidden',
+          },
+          {
+            description: 'Originless',
+            inputSchema: { type: 'object' },
+            name: 'originless',
+            origin: '',
+            title: 'Originless',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    // A withheld tool is not reported: no count, and no origin echoed for the ones kept out.
+    await expect(
+      session.callTool('kilo_browser_webmcp_list', {}, { readableOrigins: ['https://example.com'] })
+    ).resolves.toStrictEqual({ ok: true, value: '- readable: Readable — Readable' });
+  });
+
+  it('prints every WebMCP tool when the caller has no read scope', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValueOnce([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Readable',
+            inputSchema: { type: 'object' },
+            name: 'readable',
+            origin: 'https://example.com',
+            title: 'Readable',
+          },
+          {
+            description: 'Hidden',
+            inputSchema: { type: 'object' },
+            name: 'hidden',
+            origin: 'https://bank.example.com',
+            title: 'Hidden',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- readable: Readable — Readable\n- hidden: Hidden — Hidden',
+    });
+  });
+
+  it('rediscovers WebMCP tools after a navigation instead of serving the previous document’s', async () => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const discoveryResult = (documentId: string) => ({
+      documentId,
+      result: [
+        {
+          description: 'Do it',
+          inputSchema: { type: 'object' },
+          name: 'do_thing',
+          origin: 'https://example.com',
+          title: 'Do',
+        },
+      ],
+    });
+    const executeScript = vi
+      .fn<BrowserScriptingApi['executeScript']>()
+      .mockResolvedValueOnce([discoveryResult('doc-1')])
+      .mockResolvedValueOnce([discoveryResult('doc-2')]);
+    const tabsApi: BrowserTabsApi = {
+      ...createTabsApi().api,
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {},
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi,
+    });
+
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- do_thing: Do — Do it',
+    });
+
+    // The cache belongs to one document: the second list discovers again rather than answering from the old one.
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+    }
+
+    await expect(session.callTool('kilo_browser_webmcp_list', {})).resolves.toStrictEqual({
+      ok: true,
+      value: '- do_thing: Do — Do it',
+    });
+    expect(executeScript).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a WebMCP call that carries an argument it does not take', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>();
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    // The vendored contract still advertises `frame`; the handler reads it nowhere, so a call carrying one is refused by name instead of dropping it.
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { frame: 'main', name: 'do_thing' })
+    ).resolves.toStrictEqual({
+      error: 'browser_webmcp_call does not take "frame"; it takes a tool name and its params.',
+      ok: false,
+    });
+    expect(executeScript).not.toHaveBeenCalled();
+  });
+
+  it('refuses a WebMCP call whose tool names no origin', async () => {
+    const executeScript = vi.fn<BrowserScriptingApi['executeScript']>().mockResolvedValueOnce([
+      {
+        documentId: 'doc-1',
+        result: [
+          {
+            description: 'Do it',
+            inputSchema: { type: 'object' },
+            name: 'do_thing',
+            origin: '',
+            title: 'Do',
+          },
+        ],
+      },
+    ]);
+    const tabsApi = createTabsApi();
+    const session = createBrowserToolSession({
+      scriptingApi: { executeScript },
+      tabId: 7,
+      tabsApi: tabsApi.api,
+    });
+
+    await expect(
+      session.callTool('kilo_browser_webmcp_call', { name: 'do_thing' })
+    ).resolves.toStrictEqual({
+      error:
+        'WebMCP tool "do_thing" does not name the origin it belongs to, so the call was refused.',
+      ok: false,
+    });
+    // Only the discovery script ran: the refusal came before anything executed the tool.
+    expect(executeScript.mock.calls.map(call => call[0].args)).toStrictEqual([[]]);
+  });
+
   it('runs a supported tool through the scripting API and surfaces its value', async () => {
     const { scriptApi, session } = createScriptingSession({
       result: () => 'Clicked #submit with the left button.',
@@ -1069,6 +2465,31 @@ describe('browser tool session scripting backend', () => {
     expect(scriptApi.codes[0]).toContain('#submit');
   });
 
+  it('does not JSON.stringify scripting snapshot results', async () => {
+    const { session } = createScriptingSession({
+      result: scriptingResultForCode,
+    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+    let result: Awaited<ReturnType<typeof session.callTool>> | null = null;
+    let stringifiedSnapshot = false;
+
+    try {
+      result = await session.callTool('kilo_browser_snapshot');
+      stringifiedSnapshot = stringifySpy.mock.calls.some(call =>
+        isScriptingSnapshotEnvelope(call[0])
+      );
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: '- button "Go" [ref=e1]',
+    });
+    expect(stringifiedSnapshot).toBe(false);
+  });
+
   it('registers scripting snapshot refs so a later tool call can target them', async () => {
     const { scriptApi, session } = createScriptingSession({
       result: scriptingResultForCode,
@@ -1076,7 +2497,7 @@ describe('browser tool session scripting backend', () => {
 
     await expect(session.callTool('kilo_browser_snapshot')).resolves.toStrictEqual({
       ok: true,
-      value: '- button "Go" e1',
+      value: '- button "Go" [ref=e1]',
     });
 
     await session.callTool('kilo_browser_click', { target: 'e1' });
@@ -1097,6 +2518,331 @@ describe('browser tool session scripting backend', () => {
 
     expect(input.value).toBe('Ada');
     expect(input.events.map(event => event.type)).toStrictEqual(['input', 'change']);
+  });
+
+  it('renders the snapshot contract format: refs, label names and printed-ancestor depth', async () => {
+    const dom = new JSDOM(
+      '<body><h1>Parity</h1><p>idle</p>' +
+        '<label>Name <input id="name"></label>' +
+        '<label><input type="checkbox" checked> Agree</label>' +
+        '<label>Color <select><option>Red</option><option>Blue</option></select></label>' +
+        '<div><span id="caption">Send it</span><button aria-labelledby="caption">x</button></div>' +
+        '<section><iframe title="Pay"></iframe></section>' +
+        '</body>'
+    );
+    const { session } = createExecutingScriptingSession();
+
+    await withPageGlobals(
+      { document: dom.window.document, location: dom.window.location, window: dom.window },
+      async () => {
+        await expect(session.callTool('browser_snapshot', {})).resolves.toStrictEqual({
+          ok: true,
+          value: [
+            '- heading "Parity"[level=1]',
+            '- paragraph "idle"',
+            '- textbox "Name" [ref=e1]',
+            '- checkbox "Agree" [ref=e2][checked]',
+            '- combobox "Color" [ref=e3]',
+            '  - option "Red" [ref=e4]',
+            '  - option "Blue" [ref=e5]',
+            '- text: Send it',
+            '- button "Send it" [ref=e6]',
+            '- iframe [ref=e7]',
+          ].join('\n'),
+        });
+      }
+    );
+  });
+
+  it('keeps the snapshot refs after a find, which only adds its own', async () => {
+    const dom = new JSDOM('<body><button id="go">Go</button><p>idle</p></body>');
+    const { session } = createExecutingScriptingSession();
+
+    await withPageGlobals(
+      { document: dom.window.document, location: dom.window.location, window: dom.window },
+      async () => {
+        await expect(session.callTool('browser_snapshot', {})).resolves.toStrictEqual({
+          ok: true,
+          value: '- button "Go" [ref=e1]\n- paragraph "idle"',
+        });
+        await expect(session.callTool('browser_find', { text: 'go' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'Found 1 matching line(s):\n\n- button "Go" [ref=e2]\n- paragraph "idle"',
+        });
+        await expect(session.resolveTarget('e1')).resolves.toMatchObject({ kind: 'selector' });
+        await expect(session.resolveTarget('e2')).resolves.toMatchObject({ kind: 'selector' });
+      }
+    );
+  });
+
+  it('splices a granted frame without a ref on its line, which would only reach the owner element', async () => {
+    const { isolatedKinds, session } = createFramedScriptingSession();
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe',
+        '  - button "Buy" [ref=e3]',
+        '  - textbox [ref=e4]',
+      ].join('\n'),
+    });
+    await expect(session.resolveTarget('e2')).resolves.toBeUndefined();
+    expect(isolatedKinds).toStrictEqual(['frame']);
+  });
+
+  it('withholds a granted frame that navigated to another granted origin after the frame tree was probed', async () => {
+    const { session } = createFramedScriptingSession(`${SHOP_ORIGIN}/`);
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+  });
+
+  it('does not advance the snapshot ref count for a frame that navigated to an ungranted origin', async () => {
+    const { session } = createFramedScriptingSession('https://evil.example.com/');
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e3]',
+        '- iframe [ref=e4] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+  });
+
+  it('resolves the hosted frame from the frames read after the snapshot, not the call’s earlier inventory', async () => {
+    // The inventory was read before the snapshot ran; this fake says it saw no iframe at all.
+    const { isolatedKinds, session } = createFramedScriptingSession();
+    const readFrames = vi.fn(() =>
+      Promise.resolve({
+        childSessions: new Map<string, string>(),
+        complete: true,
+        frames: [
+          { id: '0', origin: SHOP_ORIGIN, url: `${SHOP_ORIGIN}/` },
+          { id: '4', origin: PAY_ORIGIN, parentId: '0', url: `${PAY_ORIGIN}/` },
+        ],
+        owners: new Map<string, readonly (string | undefined)[]>([
+          ['0', []],
+          ['4', []],
+        ]),
+      })
+    );
+
+    await expect(
+      session.callTool(
+        'browser_snapshot',
+        {},
+        { readFrames, readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] }
+      )
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe',
+        '  - button "Buy" [ref=e3]',
+        '  - textbox [ref=e4]',
+      ].join('\n'),
+    });
+    // Frame owners come from a read taken after the snapshot, so they align with the lines it printed.
+    expect(isolatedKinds).toStrictEqual(['frame']);
+  });
+
+  it('makes every scripting ref stale once the tab starts loading another document', async () => {
+    const { emitUpdated, session } = createFramedScriptingSession();
+
+    await session.callTool('browser_snapshot', {});
+    emitUpdated(7, { url: `${SHOP_ORIGIN}/#section` });
+    emitUpdated(8, { status: 'loading' });
+    await expect(session.resolveTarget('e1')).resolves.toMatchObject({ kind: 'selector' });
+
+    emitUpdated(7, { status: 'loading' });
+
+    await expect(session.resolveTarget('e1')).resolves.toBeUndefined();
+    await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toStrictEqual({
+      error: STALE_REF_ERROR,
+      ok: false,
+    });
+  });
+
+  it('runs a ref from a granted frame in that frame, never in the top document', async () => {
+    const { mainWorldFrames, pay, session, shop } = createFramedScriptingSession();
+    const clicked: string[] = [];
+
+    shop.window.document.querySelector('button')?.addEventListener('click', () => {
+      clicked.push('shop');
+    });
+    pay.window.document.querySelector('button')?.addEventListener('click', () => {
+      clicked.push('pay');
+    });
+
+    await session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] });
+    // Both documents name their button `html > body > button`; only the frame id tells them apart.
+    await expect(session.resolveTarget('e3')).resolves.toStrictEqual({
+      frameId: 4,
+      kind: 'selector',
+      nodeId: 0,
+      selector: 'html > body > button',
+    });
+    await expect(session.resolveTarget('e1')).resolves.toStrictEqual({
+      kind: 'selector',
+      nodeId: 0,
+      selector: 'html > body > button',
+    });
+    // The input exists only in the frame, so its match is counted in the frame's document.
+    await expect(session.resolveTarget('e4')).resolves.toStrictEqual({
+      frameId: 4,
+      kind: 'selector',
+      nodeId: 0,
+      selector: 'html > body > input',
+    });
+
+    mainWorldFrames.length = 0;
+
+    await expect(session.callTool('browser_click', { target: 'e3' })).resolves.toStrictEqual({
+      ok: true,
+      value: 'Clicked ref=e3 with the left button.',
+    });
+    expect(clicked).toStrictEqual(['pay']);
+    expect(mainWorldFrames).toStrictEqual([4]);
+
+    await expect(
+      session.callTool('browser_fill_form', {
+        fields: [
+          { name: 'Top', target: 'e1', type: 'textbox', value: 'a' },
+          { name: 'Card', target: 'e4', type: 'textbox', value: 'b' },
+        ],
+      })
+    ).resolves.toStrictEqual({
+      error:
+        'browser_fill_form fields live in different frames: fill each frame with its own call.',
+      ok: false,
+    });
+
+    await expect(session.callTool('browser_snapshot', { target: 'e3' })).resolves.toStrictEqual({
+      ok: true,
+      value: '- button "Buy" [ref=e5]',
+    });
+    await expect(session.resolveTarget('e5')).resolves.toStrictEqual({
+      frameId: 4,
+      kind: 'selector',
+      nodeId: 0,
+      selector: 'html > body > button',
+    });
+  });
+
+  it('presses a key in the frame a typed ref focused, across the separate calls the runtime makes', async () => {
+    const { mainWorldFrames, pressedIn, session } = createFramedScriptingSession();
+
+    // The runtime binds a fresh view per tool message; only the caller key is the same.
+    const typeCall = session.bindCaller('cli-session');
+    const pressCall = session.bindCaller('cli-session');
+
+    await typeCall.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] });
+    const typed = await typeCall.callTool(
+      'browser_type',
+      { target: 'e4', text: 'igor@example.com' },
+      { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] }
+    );
+
+    expect(typed).toMatchObject({ ok: true });
+    mainWorldFrames.length = 0;
+
+    await expect(pressCall.callTool('browser_press_key', { key: 'Enter' })).resolves.toStrictEqual({
+      ok: true,
+      value: 'Pressed Enter.',
+    });
+    // Enter must reach the field's own document: the top document's <iframe> element would swallow it.
+    expect(pressedIn()).toStrictEqual(['pay']);
+    expect(mainWorldFrames).toStrictEqual([4]);
+  });
+
+  it('keeps the previous focus when a type call fails', async () => {
+    const { mainWorldFrames, pressedIn, session } = createFramedScriptingSession();
+
+    const typeCall = session.bindCaller('cli-session');
+    const pressCall = session.bindCaller('cli-session');
+
+    const failed = await typeCall.callTool(
+      'browser_type',
+      { target: 'e404', text: 'x' },
+      { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] }
+    );
+
+    expect(failed.ok).toBe(false);
+    mainWorldFrames.length = 0;
+
+    await pressCall.callTool('browser_press_key', { key: 'Enter' });
+
+    expect(pressedIn()).toStrictEqual(['shop']);
+    expect(mainWorldFrames).toStrictEqual([undefined]);
+  });
+
+  it('caps a caller’s merged refs, dropping the oldest earlier refs first', async () => {
+    const { session } = createScriptingSession();
+
+    session.registerRefs(
+      Array.from({ length: MAX_BROWSER_TOOL_REFS }, (_slot, index) => ({
+        ref: `e${String(index + 1)}`,
+        selector: `#node-${String(index + 1)}`,
+      })),
+      { merge: true }
+    );
+    session.registerRefs([{ ref: 'e9999', selector: '#late' }], { merge: true });
+
+    await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toStrictEqual({
+      error: STALE_REF_ERROR,
+      ok: false,
+    });
+    await expect(session.callTool('browser_click', { target: 'e2' })).resolves.toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('never evicts the refs of the registration it is making', async () => {
+    const { session } = createScriptingSession();
+
+    session.registerRefs(
+      Array.from({ length: MAX_BROWSER_TOOL_REFS + 1 }, (_slot, index) => ({
+        ref: `e${String(index + 1)}`,
+        selector: `#node-${String(index + 1)}`,
+      })),
+      { merge: true }
+    );
+
+    await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('registers only the refs a snapshot’s returned text names', async () => {
+    const { session } = createScriptingSession({ result: oversizedSnapshotResultForCode });
+
+    await expect(session.callTool('browser_snapshot', {})).resolves.toMatchObject({ ok: true });
+    await expect(session.callTool('browser_click', { target: 'e1' })).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(session.resolveTarget('e3')).resolves.toBeUndefined();
   });
 
   it('types slowly character by character with key events through the injected code', async () => {
@@ -1203,11 +2949,14 @@ describe('browser tool session scripting backend', () => {
     }
   );
 
-  it('names the upstream tool in the Firefox error and keeps it off the debugger backend', () => {
+  it('names the tool the way the caller called it and keeps it off the debugger backend', () => {
     const { session } = createScriptingSession();
 
     expect(getFirefoxUnsupportedToolError('browser_console_messages')).toBe(
-      `kilo_browser_console_messages is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`
+      `browser_console_messages is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`
+    );
+    expect(getFirefoxUnsupportedToolError('kilo_browser_drag')).toBe(
+      `kilo_browser_drag is not available in Firefox: ${FIREFOX_PLATFORM_LIMIT}.`
     );
     expect(session.getToolUnavailableError('kilo_browser_console_messages')).toContain(
       FIREFOX_PLATFORM_LIMIT
@@ -1218,5 +2967,224 @@ describe('browser tool session scripting backend', () => {
     expect(
       debuggerBackedSession.getToolUnavailableError('kilo_browser_console_messages')
     ).toBeUndefined();
+  });
+});
+
+describe('background tab viewport capture', () => {
+  const LAYOUT = { clientHeight: 557, clientWidth: 1000 };
+
+  it('returns the frame the screencast pushes, acked and then stopped', async () => {
+    const frame = pngOfSize(LAYOUT.clientWidth, LAYOUT.clientHeight);
+    const { debuggerApi, session } = createSession({
+      layoutViewport: LAYOUT,
+      // The metadata is in device-independent pixels; the frame's own header is what the size gate reads.
+      screencast: {
+        data: frame,
+        deviceHeight: LAYOUT.clientHeight,
+        deviceWidth: LAYOUT.clientWidth,
+      },
+    });
+
+    await expect(session.captureViewportImage('png')).resolves.toBe(frame);
+
+    const methods = debuggerApi.commands.map(command => command.method);
+
+    expect(methods).toContain('Page.startScreencast');
+    expect(methods).toContain('Page.screencastFrameAck');
+    expect(methods).toContain('Page.stopScreencast');
+    // The page is told it is looked at before the frame is asked for, which is what makes an inactive tab paint.
+    expect(methods.indexOf('Emulation.setFocusEmulationEnabled')).toBeLessThan(
+      methods.indexOf('Page.startScreencast')
+    );
+    expect(debuggerApi.commands).toContainEqual({
+      method: 'Page.startScreencast',
+      params: { everyNthFrame: 1, format: 'png' },
+    });
+  });
+
+  it('falls back when no frame arrives inside the bound, and drops a late one', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const { debuggerApi, session } = createSession({ layoutViewport: LAYOUT });
+      const capture = session.captureViewportImage('png');
+
+      await vi.advanceTimersByTimeAsync(400);
+
+      await expect(capture).resolves.toBeUndefined();
+      // The screencast is stopped even when nothing came back.
+      expect(debuggerApi.commands.map(command => command.method)).toContain('Page.stopScreencast');
+
+      debuggerApi.emitEvent(7, 'Page.screencastFrame', {
+        data: 'TEFURQ==',
+        metadata: { deviceHeight: LAYOUT.clientHeight, deviceWidth: LAYOUT.clientWidth },
+        sessionId: 4,
+      });
+
+      // The late frame answers nothing: the next capture is a fresh request, not this image.
+      const next = session.captureViewportImage('png');
+
+      await vi.advanceTimersByTimeAsync(400);
+
+      await expect(next).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a frame that is not the size a plain capture of this viewport is', async () => {
+    const { session } = createSession({
+      layoutViewport: LAYOUT,
+      // A frame at another scale would put the mask boxes off the pixels they must cover.
+      screencast: { data: pngOfSize(2000, 1114), deviceHeight: 1114, deviceWidth: 2000 },
+    });
+
+    await expect(session.captureViewportImage('png')).resolves.toBeUndefined();
+  });
+
+  it('accepts the frame a plain capture of a DPR-2 viewport is, whatever the metadata reports', async () => {
+    // A DPR-2 renderer reports a layout viewport in device pixels and captures at that size, while the
+    // Screencast metadata stays in device-independent pixels, i.e. half of it. The image is the viewport,
+    // So a gate on the metadata would throw away the frame that matches the mask geometry exactly.
+    const layout = { clientHeight: 1114, clientWidth: 2000 };
+    const frame = pngOfSize(2000, 1114);
+    const { session } = createSession({
+      layoutViewport: layout,
+      screencast: { data: frame, deviceHeight: 557, deviceWidth: 1000 },
+    });
+
+    await expect(session.captureViewportImage('png')).resolves.toBe(frame);
+  });
+
+  it('refuses a frame whose header it cannot read, rather than scale the mask onto a guess', async () => {
+    const { session } = createSession({
+      layoutViewport: LAYOUT,
+      screencast: { data: 'TlVSU0VSQ0FTVA==', deviceHeight: 557, deviceWidth: 1000 },
+    });
+
+    // Not a png or a jpeg: the plain capture is the only image whose pixels are known.
+    await expect(session.captureViewportImage('png')).resolves.toBeUndefined();
+  });
+
+  it('takes no frame on a platform without the debugger', async () => {
+    const { session } = createScriptingSession();
+
+    await expect(session.captureViewportImage('png')).resolves.toBeUndefined();
+  });
+
+  it('gives each capture its own screencast, so an older one cannot stop a newer one\u2019s frame', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const { debuggerApi, session } = createSession({ layoutViewport: LAYOUT });
+      const older = session.captureViewportImage('png');
+
+      // The older capture is still waiting for its frame when the newer one starts on the same tab.
+      await vi.advanceTimersByTimeAsync(240);
+
+      const newer = session.captureViewportImage('png');
+
+      // The older capture's bound expires while the newer one waits: only its own attempt may be given up.
+      await vi.advanceTimersByTimeAsync(20);
+
+      const frame = pngOfSize(LAYOUT.clientWidth, LAYOUT.clientHeight);
+
+      debuggerApi.emitEvent(7, 'Page.screencastFrame', {
+        data: frame,
+        metadata: { deviceHeight: LAYOUT.clientHeight, deviceWidth: LAYOUT.clientWidth },
+        sessionId: 5,
+      });
+
+      await expect(newer).resolves.toBe(frame);
+      await expect(older).resolves.toBeUndefined();
+
+      const methods = debuggerApi.commands.map(command => command.method);
+
+      // The screencast is stopped once — by the capture that owns it — not by the capture it replaced.
+      expect(methods.filter(method => method === 'Page.stopScreencast')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends nothing after the tab is taken over mid-capture', async () => {
+    const { promise: gateWait, resolve: openGate } = Promise.withResolvers<void>();
+    const { debuggerApi, session } = createSession({
+      gate: { command: 'Page.getLayoutMetrics', wait: gateWait },
+      layoutViewport: LAYOUT,
+    });
+    const taken = { cancelled: false };
+    const capture = session.captureViewportImage(
+      'png',
+      {},
+      {
+        cancelled: () => taken.cancelled,
+      }
+    );
+
+    await vi.waitFor(() => {
+      expect(debuggerApi.commands.map(command => command.method)).toContain(
+        'Page.getLayoutMetrics'
+      );
+    });
+
+    // The panel took the tab while the measurement was in flight.
+    taken.cancelled = true;
+    openGate();
+
+    await expect(capture).resolves.toBeUndefined();
+
+    const methods = debuggerApi.commands.map(command => command.method);
+
+    expect(methods).not.toContain('Page.startScreencast');
+    expect(methods).not.toContain('Page.screencastFrameAck');
+    expect(methods).not.toContain('Page.stopScreencast');
+  });
+
+  it('acks no frame and stops only its own screencast once the tab is taken over', async () => {
+    const { debuggerApi, session } = createSession({ layoutViewport: LAYOUT });
+    const taken = { cancelled: false };
+    const capture = session.captureViewportImage(
+      'png',
+      {},
+      {
+        cancelled: () => taken.cancelled,
+      }
+    );
+
+    await vi.waitFor(() => {
+      expect(debuggerApi.commands.map(command => command.method)).toContain('Page.startScreencast');
+    });
+
+    taken.cancelled = true;
+    debuggerApi.emitEvent(7, 'Page.screencastFrame', {
+      data: 'VEFLRU4=',
+      metadata: { deviceHeight: LAYOUT.clientHeight, deviceWidth: LAYOUT.clientWidth },
+      sessionId: 6,
+    });
+
+    await expect(capture).resolves.toBeUndefined();
+
+    const methods = debuggerApi.commands.map(command => command.method);
+
+    // The frame belongs to nobody now: the ack is not sent, and the best-effort stop winds its own screencast down.
+    expect(methods).not.toContain('Page.screencastFrameAck');
+    expect(methods.filter(method => method === 'Page.stopScreencast')).toHaveLength(1);
+  });
+
+  it('takes no screencast frame for a webp request, which the protocol has no format for', async () => {
+    const { debuggerApi, session } = createSession({
+      layoutViewport: LAYOUT,
+      screencast: {
+        data: 'V0VCUA==',
+        deviceHeight: LAYOUT.clientHeight,
+        deviceWidth: LAYOUT.clientWidth,
+      },
+    });
+
+    await expect(session.captureViewportImage('webp')).resolves.toBeUndefined();
+    expect(debuggerApi.commands.map(command => command.method)).not.toContain(
+      'Page.startScreencast'
+    );
   });
 });

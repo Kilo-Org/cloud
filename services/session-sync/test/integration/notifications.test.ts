@@ -1,9 +1,12 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { getSessionNotificationsDOStub } from '../../src/dos/SessionNotificationsDO';
+import {
+  getSessionNotificationsDOStub,
+  SessionNotificationsDO,
+} from '../../src/dos/SessionNotificationsDO';
 import { session, sessionStatus } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { mintTicket } from '../../src/live/ticket';
@@ -69,6 +72,28 @@ async function connect(principal: Principal) {
     expect(controls.filter(frame => frame.type === 'pong')).toHaveLength(previous + 1);
   };
   return { ws, events, controls, next, barrier, ticket, closed: closed.promise };
+}
+
+// This pool has no eviction API. Re-run the real constructor with the actual
+// storage and accepted sockets, then invoke the reconstructed event handlers.
+async function reconstruct(
+  stub: DurableObjectStub<SessionNotificationsDO>,
+  callback: (instance: SessionNotificationsDO, state: DurableObjectState) => Promise<void>
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    let restored: SessionNotificationsDO;
+    try {
+      restored = new SessionNotificationsDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Constructor initialization was not captured');
+      await initialization.value;
+    } finally {
+      initialize.mockRestore();
+    }
+    await callback(restored, state);
+  });
 }
 
 async function fixture() {
@@ -380,11 +405,108 @@ describe('session notifications', () => {
         });
       }
     });
-    await runDurableObjectAlarm(stub);
+    await reconstruct(stub, async (restored, state) => {
+      // The runtime clears an alarm before invoking its handler.
+      await state.storage.deleteAlarm();
+      await restored.alarm();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
     expect((await f.stream.closed).code).toBe(4001);
-    await runInDurableObject(stub, async (_instance, state) =>
-      expect(await state.storage.getAlarm()).toBeNull()
-    );
+  });
+
+  it('deduplicates reconstructed alarm schedules and rearms live connections after an alarm', async () => {
+    const principal = personal(`alarms-${crypto.randomUUID()}`);
+    const streams = await Promise.all([connect(principal), connect(principal), connect(principal)]);
+    const stub = getSessionNotificationsDOStub(testEnv, principal.userID);
+    const base = Math.floor(Date.now() / 1000);
+    const exps = [base + 300, base + 600, base + 900];
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.getWebSockets().forEach((ws, index) => {
+        const attachment = z
+          .object({ ticket: z.object({ exp: z.number(), iat: z.number() }).passthrough() })
+          .passthrough()
+          .parse(ws.deserializeAttachment());
+        const exp = exps[index]!;
+        ws.serializeAttachment({
+          ...attachment,
+          ticket: { ...attachment.ticket, exp, iat: exp - 120 },
+        });
+      });
+      await state.storage.setAlarm(exps[0]! * 1000);
+    });
+    await reconstruct(stub, async (restored, state) => {
+      const sockets = state
+        .getWebSockets()
+        .map(ws => {
+          const attachment = z
+            .object({ ticket: z.object({ exp: z.number() }).passthrough() })
+            .passthrough()
+            .parse(ws.deserializeAttachment());
+          return { ws, exp: attachment.ticket.exp };
+        })
+        .sort((a, b) => a.exp - b.exp);
+      const [earliest, middle, latest] = sockets;
+      if (!earliest || !middle || !latest)
+        throw new Error('Missing reconstructed notification sockets');
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm');
+      try {
+        // Non-ping operation: close the latest socket; the earliest deadline is unchanged.
+        await restored.webSocketMessage(latest.ws, 'x'.repeat(8193));
+        expect(setAlarm).not.toHaveBeenCalled();
+        expect(deleteAlarm).not.toHaveBeenCalled();
+        // Removing the earliest socket changes the deadline and must write a new alarm.
+        await restored.webSocketClose(earliest.ws);
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenLastCalledWith(middle.exp * 1000);
+        // The runtime clears the alarm before invoking its handler; a live socket re-arms it.
+        await state.storage.deleteAlarm();
+        deleteAlarm.mockClear();
+        await restored.alarm();
+        expect(setAlarm).toHaveBeenCalledTimes(2);
+        expect(setAlarm).toHaveBeenLastCalledWith(middle.exp * 1000);
+        expect(await state.storage.getAlarm()).toBe(middle.exp * 1000);
+        // Closing the final live socket removes the alarm.
+        await restored.webSocketClose(middle.ws);
+        expect(deleteAlarm).toHaveBeenCalledTimes(1);
+        expect(await state.storage.getAlarm()).toBeNull();
+      } finally {
+        setAlarm.mockRestore();
+        deleteAlarm.mockRestore();
+      }
+    });
+    expect(streams).toHaveLength(3);
+  });
+
+  it('serves pings from cached attachments without alarm storage writes after reconstruction', async () => {
+    const principal = personal(`cached-${crypto.randomUUID()}`);
+    const stream = await connect(principal);
+    const stub = getSessionNotificationsDOStub(testEnv, principal.userID);
+    await reconstruct(stub, async (restored, state) => {
+      const [ws] = state.getWebSockets();
+      if (!ws) throw new Error('Missing reconstructed notification socket');
+      const deserialize = vi.spyOn(ws, 'deserializeAttachment');
+      const serialize = vi.spyOn(ws, 'serializeAttachment');
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm');
+      const schedule = vi.spyOn(restored as unknown as { schedule(): Promise<void> }, 'schedule');
+      try {
+        await restored.webSocketMessage(ws, JSON.stringify({ type: 'ping' }));
+        await restored.webSocketMessage(ws, JSON.stringify({ type: 'ping' }));
+        expect(deserialize).not.toHaveBeenCalled();
+        expect(serialize).toHaveBeenCalledTimes(2);
+        expect(schedule).not.toHaveBeenCalled();
+        expect(setAlarm).not.toHaveBeenCalled();
+        expect(deleteAlarm).not.toHaveBeenCalled();
+      } finally {
+        deserialize.mockRestore();
+        serialize.mockRestore();
+        schedule.mockRestore();
+        setAlarm.mockRestore();
+        deleteAlarm.mockRestore();
+      }
+    });
+    expect(await stream.next('pong')).toMatchObject({ type: 'pong', body: {} });
   });
 
   it('rejects reauthorization into another tenant and refuses client publishing', async () => {
@@ -446,7 +568,17 @@ describe('session notifications', () => {
           ws.serializeAttachment({ ...attachment, rateAt: Date.now(), rateCount: 120 });
       }
     });
-    limited.ws.send(JSON.stringify({ type: 'ping' }));
+    await reconstruct(stub, async (restored, state) => {
+      const ws = state.getWebSockets().find(socket => {
+        const attachment = z
+          .object({ closed: z.boolean() })
+          .passthrough()
+          .parse(socket.deserializeAttachment());
+        return !attachment.closed;
+      });
+      if (!ws) throw new Error('Missing reconstructed limited notification socket');
+      await restored.webSocketMessage(ws, JSON.stringify({ type: 'ping' }));
+    });
     expect((await limited.closed).code).toBe(1008);
   });
 });

@@ -1,14 +1,13 @@
 import 'server-only';
 
 import { addMonths } from 'date-fns';
-import { and, asc, count, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { IMPACT_ACTION_TRACKER_IDS, buildSalePayload, hashEmailForImpact } from '@/lib/impact';
 import { resolveWinningAttributionTouch } from '@/lib/impact/referral-attribution';
 import {
-  dispatchImpactConversionReportById,
   getRewardBearingReferralConfigurationState,
   logRewardBearingReferralConfigurationFailure,
   queueImpactAdvocateRewardRedemption,
@@ -368,10 +367,10 @@ export async function markPersonalKiloPassReferralPaymentAdverse(params: {
       };
     }
 
-    const canceledRewards = await tx
+    const updatedRewards = await tx
       .update(impact_referral_rewards)
       .set({
-        status: ImpactReferralRewardStatus.Canceled,
+        status: sql`CASE WHEN ${impact_referral_rewards.status} = ${ImpactReferralRewardStatus.Applied} THEN ${ImpactReferralRewardStatus.ReviewRequired} ELSE ${ImpactReferralRewardStatus.Canceled} END`,
         review_reason: reviewReason,
         reversed_at: occurredAt,
       })
@@ -380,32 +379,30 @@ export async function markPersonalKiloPassReferralPaymentAdverse(params: {
           eq(impact_referral_rewards.product, ImpactReferralProduct.KiloPass),
           eq(impact_referral_rewards.reward_kind, ImpactReferralRewardKind.KiloPassBonus),
           eq(impact_referral_rewards.conversion_id, conversion.id),
-          inArray(impact_referral_rewards.status, [
-            ImpactReferralRewardStatus.Pending,
-            ImpactReferralRewardStatus.Earned,
-          ]),
-          sql`${impact_referral_rewards.applied_at} IS NULL`,
-          sql`${impact_referral_rewards.consumed_kilo_pass_issuance_id} IS NULL`
+          or(
+            and(
+              inArray(impact_referral_rewards.status, [
+                ImpactReferralRewardStatus.Pending,
+                ImpactReferralRewardStatus.Earned,
+              ]),
+              sql`${impact_referral_rewards.applied_at} IS NULL`,
+              sql`${impact_referral_rewards.consumed_kilo_pass_issuance_id} IS NULL`
+            ),
+            eq(impact_referral_rewards.status, ImpactReferralRewardStatus.Applied)
+          )
         )
       )
-      .returning({ id: impact_referral_rewards.id });
+      .returning({
+        id: impact_referral_rewards.id,
+        status: impact_referral_rewards.status,
+      });
 
-    const reviewRequiredRewards = await tx
-      .update(impact_referral_rewards)
-      .set({
-        status: ImpactReferralRewardStatus.ReviewRequired,
-        review_reason: reviewReason,
-        reversed_at: occurredAt,
-      })
-      .where(
-        and(
-          eq(impact_referral_rewards.product, ImpactReferralProduct.KiloPass),
-          eq(impact_referral_rewards.reward_kind, ImpactReferralRewardKind.KiloPassBonus),
-          eq(impact_referral_rewards.conversion_id, conversion.id),
-          eq(impact_referral_rewards.status, ImpactReferralRewardStatus.Applied)
-        )
-      )
-      .returning({ id: impact_referral_rewards.id });
+    const canceledRewards = updatedRewards.filter(
+      reward => reward.status === ImpactReferralRewardStatus.Canceled
+    );
+    const reviewRequiredRewards = updatedRewards.filter(
+      reward => reward.status === ImpactReferralRewardStatus.ReviewRequired
+    );
 
     return {
       summary: {
@@ -461,7 +458,6 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     welcomePromoEligibilityReason: params.welcomePromoEligibilityReason ?? null,
   });
 
-  let impactReportId: string | null = null;
   const disposition = await db.transaction(async tx => {
     // Serialize concurrent deliveries of the same payment. Stripe retries
     // webhooks concurrently, and without this lock two deliveries can both miss
@@ -479,20 +475,6 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     });
 
     if (existingConversion) {
-      const existingReport = await tx.query.impact_conversion_reports.findFirst({
-        where: eq(impact_conversion_reports.conversion_id, existingConversion.id),
-        columns: { id: true, state: true },
-      });
-      const reportIsRetryable =
-        existingReport?.state === ImpactConversionReportState.Queued ||
-        existingReport?.state === ImpactConversionReportState.Retrying;
-      impactReportId =
-        existingConversion.qualified &&
-        existingConversion.winning_touch_type === ImpactReferralWinningTouchType.Referral &&
-        reportIsRetryable
-          ? (existingReport?.id ?? null)
-          : null;
-
       return {
         shouldEnqueueAffiliateSale: shouldPreserveAffiliateSale(
           existingConversion.winning_touch_type
@@ -502,6 +484,31 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         disqualificationReason: existingConversion.disqualification_reason,
       } satisfies KiloPassPaidConversionDisposition;
     }
+
+    const insertConversion = async (values: {
+      referrerUserId: string | null;
+      sourceTouchId: string | null;
+      winningTouchType: ImpactReferralWinningTouchType;
+      qualified: boolean;
+      disqualificationReason: string | null;
+    }): Promise<string | null> => {
+      const [conversion] = await tx
+        .insert(impact_referral_conversions)
+        .values({
+          product: ImpactReferralProduct.KiloPass,
+          referee_user_id: params.userId,
+          referrer_user_id: values.referrerUserId,
+          source_touch_id: values.sourceTouchId,
+          winning_touch_type: values.winningTouchType,
+          source_payment_id: params.sourcePaymentId,
+          payment_provider: paymentProvider,
+          qualified: values.qualified,
+          disqualification_reason: values.disqualificationReason,
+          converted_at: params.convertedAt.toISOString(),
+        })
+        .returning({ id: impact_referral_conversions.id });
+      return conversion?.id ?? null;
+    };
 
     const [user] = await tx
       .select({
@@ -557,51 +564,35 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       touches.length === 0 &&
       (await hasHistoricalImpactAffiliateAttribution({ userId: params.userId, database: tx }))
     ) {
-      const [conversion] = await tx
-        .insert(impact_referral_conversions)
-        .values({
-          product: ImpactReferralProduct.KiloPass,
-          referee_user_id: params.userId,
-          referrer_user_id: null,
-          source_touch_id: null,
-          winning_touch_type: ImpactReferralWinningTouchType.Affiliate,
-          source_payment_id: params.sourcePaymentId,
-          payment_provider: paymentProvider,
-          qualified: false,
-          disqualification_reason: referralDisqualificationReason('affiliate_won'),
-          converted_at: params.convertedAt.toISOString(),
-        })
-        .returning({ id: impact_referral_conversions.id });
+      const conversionId = await insertConversion({
+        referrerUserId: null,
+        sourceTouchId: null,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        qualified: false,
+        disqualificationReason: referralDisqualificationReason('affiliate_won'),
+      });
 
       return {
         shouldEnqueueAffiliateSale: true,
         winningTouchType: ImpactReferralWinningTouchType.Affiliate,
-        conversionId: conversion?.id ?? null,
+        conversionId,
         disqualificationReason: referralDisqualificationReason('affiliate_won'),
       } satisfies KiloPassPaidConversionDisposition;
     }
 
     if (resolution.winner === 'none') {
-      const [conversion] = await tx
-        .insert(impact_referral_conversions)
-        .values({
-          product: ImpactReferralProduct.KiloPass,
-          referee_user_id: params.userId,
-          referrer_user_id: null,
-          source_touch_id: null,
-          winning_touch_type: ImpactReferralWinningTouchType.None,
-          source_payment_id: params.sourcePaymentId,
-          payment_provider: paymentProvider,
-          qualified: false,
-          disqualification_reason: referralDisqualificationReason('no_valid_attribution'),
-          converted_at: params.convertedAt.toISOString(),
-        })
-        .returning({ id: impact_referral_conversions.id });
+      const conversionId = await insertConversion({
+        referrerUserId: null,
+        sourceTouchId: null,
+        winningTouchType: ImpactReferralWinningTouchType.None,
+        qualified: false,
+        disqualificationReason: referralDisqualificationReason('no_valid_attribution'),
+      });
 
       return {
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.None,
-        conversionId: conversion?.id ?? null,
+        conversionId,
         disqualificationReason: referralDisqualificationReason('no_valid_attribution'),
       } satisfies KiloPassPaidConversionDisposition;
     }
@@ -613,26 +604,18 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         convertedAt: params.convertedAt,
       });
 
-      const [conversion] = await tx
-        .insert(impact_referral_conversions)
-        .values({
-          product: ImpactReferralProduct.KiloPass,
-          referee_user_id: params.userId,
-          referrer_user_id: null,
-          source_touch_id: resolution.affiliateTouch.id,
-          winning_touch_type: ImpactReferralWinningTouchType.Affiliate,
-          source_payment_id: params.sourcePaymentId,
-          payment_provider: paymentProvider,
-          qualified: false,
-          disqualification_reason: referralDisqualificationReason('affiliate_won'),
-          converted_at: params.convertedAt.toISOString(),
-        })
-        .returning({ id: impact_referral_conversions.id });
+      const conversionId = await insertConversion({
+        referrerUserId: null,
+        sourceTouchId: resolution.affiliateTouch.id,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        qualified: false,
+        disqualificationReason: referralDisqualificationReason('affiliate_won'),
+      });
 
       return {
         shouldEnqueueAffiliateSale: true,
         winningTouchType: ImpactReferralWinningTouchType.Affiliate,
-        conversionId: conversion?.id ?? null,
+        conversionId,
         disqualificationReason: referralDisqualificationReason('affiliate_won'),
       } satisfies KiloPassPaidConversionDisposition;
     }
@@ -654,16 +637,6 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     const hasPreviouslyClaimedPaymentFingerprint =
       params.welcomePromoEligibilityReason ===
       KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed;
-    const hasPriorSubscriptionHistory = await hasPriorKiloPassSubscriptionHistory({
-      userId: params.userId,
-      currentSubscriptionId: params.kiloPassSubscriptionId,
-      currentStripeInvoiceId: params.sourcePaymentId,
-      database: tx,
-    });
-    const deletedUser = await hasDeletedUserEmailTombstone({
-      normalizedEmail: user.normalizedEmail,
-      database: tx,
-    });
     const userExistedBeforeReferral =
       new Date(user.createdAt).getTime() <
         new Date(resolution.referralTouch.touched_at).getTime() &&
@@ -673,45 +646,52 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       });
     const isSelfReferral = referrerUserId !== null && referrerUserId === params.userId;
 
-    const disqualificationReason = isYearly
-      ? referralDisqualificationReason('non_monthly_kilo_pass_subscription')
-      : isFreeOrComped
-        ? referralDisqualificationReason('fully_comped_payment')
-        : hasPreviouslyClaimedPaymentFingerprint
-          ? referralDisqualificationReason('payment_fingerprint_previously_claimed')
-          : hasPriorSubscriptionHistory
-            ? referralDisqualificationReason('prior_kilo_pass_subscription')
-            : deletedUser
-              ? referralDisqualificationReason('deleted_user_tombstone')
-              : userExistedBeforeReferral
-                ? referralDisqualificationReason('existing_user_before_touch')
-                : !referrerUserId
-                  ? referralDisqualificationReason('referrer_unresolved')
-                  : isSelfReferral
-                    ? referralDisqualificationReason('self_referral')
-                    : null;
+    let disqualificationReason: string | null = null;
+    if (isYearly) {
+      disqualificationReason = referralDisqualificationReason('non_monthly_kilo_pass_subscription');
+    } else if (isFreeOrComped) {
+      disqualificationReason = referralDisqualificationReason('fully_comped_payment');
+    } else if (hasPreviouslyClaimedPaymentFingerprint) {
+      disqualificationReason = referralDisqualificationReason(
+        'payment_fingerprint_previously_claimed'
+      );
+    } else if (
+      await hasPriorKiloPassSubscriptionHistory({
+        userId: params.userId,
+        currentSubscriptionId: params.kiloPassSubscriptionId,
+        currentStripeInvoiceId: params.sourcePaymentId,
+        database: tx,
+      })
+    ) {
+      disqualificationReason = referralDisqualificationReason('prior_kilo_pass_subscription');
+    } else if (
+      await hasDeletedUserEmailTombstone({
+        normalizedEmail: user.normalizedEmail,
+        database: tx,
+      })
+    ) {
+      disqualificationReason = referralDisqualificationReason('deleted_user_tombstone');
+    } else if (userExistedBeforeReferral) {
+      disqualificationReason = referralDisqualificationReason('existing_user_before_touch');
+    } else if (!referrerUserId) {
+      disqualificationReason = referralDisqualificationReason('referrer_unresolved');
+    } else if (isSelfReferral) {
+      disqualificationReason = referralDisqualificationReason('self_referral');
+    }
 
     if (disqualificationReason) {
-      const [conversion] = await tx
-        .insert(impact_referral_conversions)
-        .values({
-          product: ImpactReferralProduct.KiloPass,
-          referee_user_id: params.userId,
-          referrer_user_id: referrerUserId,
-          source_touch_id: resolution.referralTouch.id,
-          winning_touch_type: ImpactReferralWinningTouchType.Referral,
-          source_payment_id: params.sourcePaymentId,
-          payment_provider: paymentProvider,
-          qualified: false,
-          disqualification_reason: disqualificationReason,
-          converted_at: params.convertedAt.toISOString(),
-        })
-        .returning({ id: impact_referral_conversions.id });
+      const conversionId = await insertConversion({
+        referrerUserId,
+        sourceTouchId: resolution.referralTouch.id,
+        winningTouchType: ImpactReferralWinningTouchType.Referral,
+        qualified: false,
+        disqualificationReason,
+      });
 
       return {
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.Referral,
-        conversionId: conversion?.id ?? null,
+        conversionId,
         disqualificationReason,
       } satisfies KiloPassPaidConversionDisposition;
     }
@@ -727,23 +707,15 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         userId: params.userId,
       });
 
-      const [conversion] = await tx
-        .insert(impact_referral_conversions)
-        .values({
-          product: ImpactReferralProduct.KiloPass,
-          referee_user_id: params.userId,
-          referrer_user_id: referrerUserId,
-          source_touch_id: resolution.referralTouch.id,
-          winning_touch_type: ImpactReferralWinningTouchType.Referral,
-          source_payment_id: params.sourcePaymentId,
-          payment_provider: paymentProvider,
-          qualified: false,
-          disqualification_reason: missingConfigReason,
-          converted_at: params.convertedAt.toISOString(),
-        })
-        .returning({ id: impact_referral_conversions.id });
+      const conversionId = await insertConversion({
+        referrerUserId,
+        sourceTouchId: resolution.referralTouch.id,
+        winningTouchType: ImpactReferralWinningTouchType.Referral,
+        qualified: false,
+        disqualificationReason: missingConfigReason,
+      });
 
-      if (!conversion) {
+      if (!conversionId) {
         throw new Error(
           `Failed to create Kilo Pass referral conversion for ${params.sourcePaymentId}`
         );
@@ -752,7 +724,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       await tx.insert(impact_referral_reward_decisions).values([
         {
           product: ImpactReferralProduct.KiloPass,
-          conversion_id: conversion.id,
+          conversion_id: conversionId,
           beneficiary_user_id: params.userId,
           beneficiary_role: ImpactReferralBeneficiaryRole.Referee,
           outcome: ImpactReferralDecisionOutcome.Disqualified,
@@ -765,7 +737,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         },
         {
           product: ImpactReferralProduct.KiloPass,
-          conversion_id: conversion.id,
+          conversion_id: conversionId,
           beneficiary_user_id: referrerUserId,
           beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
           outcome: ImpactReferralDecisionOutcome.Disqualified,
@@ -794,7 +766,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       await tx
         .insert(impact_conversion_reports)
         .values({
-          conversion_id: conversion.id,
+          conversion_id: conversionId,
           dedupe_key: referralSaleDedupeKey,
           action_tracker_id: IMPACT_ACTION_TRACKER_IDS.sale,
           order_id: params.orderId,
@@ -809,7 +781,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       return {
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.Referral,
-        conversionId: conversion.id,
+        conversionId,
         disqualificationReason: missingConfigReason,
       } satisfies KiloPassPaidConversionDisposition;
     }
@@ -824,23 +796,15 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     const earnedAt = params.convertedAt.toISOString();
     const expiresAt = addMonths(params.convertedAt, 12).toISOString();
 
-    const [conversion] = await tx
-      .insert(impact_referral_conversions)
-      .values({
-        product: ImpactReferralProduct.KiloPass,
-        referee_user_id: params.userId,
-        referrer_user_id: referrerUserId,
-        source_touch_id: resolution.referralTouch.id,
-        winning_touch_type: ImpactReferralWinningTouchType.Referral,
-        source_payment_id: params.sourcePaymentId,
-        payment_provider: paymentProvider,
-        qualified: true,
-        disqualification_reason: null,
-        converted_at: earnedAt,
-      })
-      .returning({ id: impact_referral_conversions.id });
+    const conversionId = await insertConversion({
+      referrerUserId,
+      sourceTouchId: resolution.referralTouch.id,
+      winningTouchType: ImpactReferralWinningTouchType.Referral,
+      qualified: true,
+      disqualificationReason: null,
+    });
 
-    if (!conversion) {
+    if (!conversionId) {
       throw new Error(
         `Failed to create Kilo Pass referral conversion for ${params.sourcePaymentId}`
       );
@@ -851,7 +815,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       .values([
         {
           product: ImpactReferralProduct.KiloPass,
-          conversion_id: conversion.id,
+          conversion_id: conversionId,
           beneficiary_user_id: params.userId,
           beneficiary_role: ImpactReferralBeneficiaryRole.Referee,
           outcome: ImpactReferralDecisionOutcome.Granted,
@@ -864,7 +828,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
         },
         {
           product: ImpactReferralProduct.KiloPass,
-          conversion_id: conversion.id,
+          conversion_id: conversionId,
           beneficiary_user_id: referrerUserId,
           beneficiary_role: ImpactReferralBeneficiaryRole.Referrer,
           outcome: referrerAtCap
@@ -890,7 +854,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       .filter(decision => decision.outcome === ImpactReferralDecisionOutcome.Granted)
       .map(decision => ({
         product: ImpactReferralProduct.KiloPass,
-        conversion_id: conversion.id,
+        conversion_id: conversionId,
         decision_id: decision.id,
         beneficiary_user_id: decision.beneficiary_user_id,
         beneficiary_role: decision.beneficiary_role,
@@ -931,31 +895,22 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       trackingId: null,
     });
 
-    const [report] = await tx
+    await tx
       .insert(impact_conversion_reports)
       .values({
-        conversion_id: conversion.id,
+        conversion_id: conversionId,
         dedupe_key: referralSaleDedupeKey,
         action_tracker_id: IMPACT_ACTION_TRACKER_IDS.sale,
         order_id: params.orderId,
         state: ImpactConversionReportState.Queued,
         request_payload: payload satisfies Record<string, unknown>,
       })
-      .onConflictDoNothing({ target: [impact_conversion_reports.dedupe_key] })
-      .returning({ id: impact_conversion_reports.id });
-
-    const existingReport =
-      report ??
-      (await tx.query.impact_conversion_reports.findFirst({
-        where: eq(impact_conversion_reports.dedupe_key, referralSaleDedupeKey),
-        columns: { id: true },
-      }));
-    impactReportId = existingReport?.id ?? null;
+      .onConflictDoNothing({ target: [impact_conversion_reports.dedupe_key] });
 
     return {
       shouldEnqueueAffiliateSale: false,
       winningTouchType: ImpactReferralWinningTouchType.Referral,
-      conversionId: conversion.id,
+      conversionId,
       disqualificationReason: null,
     } satisfies KiloPassPaidConversionDisposition;
   });
@@ -967,12 +922,7 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
     winningTouchType: disposition.winningTouchType,
     conversionId: disposition.conversionId,
     disqualificationReason: disposition.disqualificationReason,
-    impactReportId,
   });
-
-  if (impactReportId) {
-    await dispatchImpactConversionReportById(impactReportId);
-  }
 
   return disposition;
 }

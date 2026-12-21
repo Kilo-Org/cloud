@@ -1,11 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import {
-  cli_sessions_v2,
-  cloud_agent_worktrees,
-  github_branch_pull_requests,
-} from '@kilocode/db/schema';
 import { getPrObservationSummary } from '@kilocode/worker-utils/pr-observations';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
@@ -64,9 +59,16 @@ export const workspacePullRequestSummarySchema = z
 
 export type WorkspacePullRequestSummary = z.infer<typeof workspacePullRequestSummarySchema>;
 
+/** A workspace in one tenant; the same worktree ID can name workspaces in two tenants. */
 export type WorkspacePullRequestTarget = {
   workspaceId: string;
+  organizationId: string | null;
 };
+
+/** The summaries map key: a workspace's PR belongs to its tenant, never to its ID alone. */
+export function workspacePullRequestKey(target: WorkspacePullRequestTarget): string {
+  return `${target.organizationId ?? 'personal'}/${target.workspaceId}`;
+}
 
 export type WorkspacePullRequestCacheRow = {
   pr_url: string | null;
@@ -184,88 +186,153 @@ export async function readWorkspacePullRequestSummaries(
   params: { userId: string; workspaces: readonly WorkspacePullRequestTarget[] }
 ): Promise<Map<string, WorkspacePullRequestSummary>> {
   const summaries = new Map<string, WorkspacePullRequestSummary>();
-  const workspaceIds = [...new Set(params.workspaces.map(workspace => workspace.workspaceId))];
-  if (workspaceIds.length === 0) return summaries;
+  if (params.workspaces.length === 0) return summaries;
 
   const db: WorkerDb = getPgDb(env);
-  const workspaceBranchMatch = sql`
-    ${github_branch_pull_requests.git_url} = ${cloud_agent_worktrees.git_url}
-    and ${github_branch_pull_requests.git_branch} = ${cloud_agent_worktrees.git_branch}
-  `;
-
-  const rows = await db
-    .selectDistinctOn([cloud_agent_worktrees.worktree_id], {
-      workspaceId: cloud_agent_worktrees.worktree_id,
-      pr_url: github_branch_pull_requests.pr_url,
-      pr_number: github_branch_pull_requests.pr_number,
-      pr_state: github_branch_pull_requests.pr_state,
-      pr_title: github_branch_pull_requests.pr_title,
-      pr_head_sha: github_branch_pull_requests.pr_head_sha,
-      pr_observations: github_branch_pull_requests.pr_observations,
-      pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
-      pr_review_decision: github_branch_pull_requests.pr_review_decision,
-      review_decision_pending: github_branch_pull_requests.review_decision_pending,
-    })
-    .from(cloud_agent_worktrees)
-    .innerJoin(
-      cli_sessions_v2,
-      and(
-        eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
-        eq(cli_sessions_v2.kilo_user_id, params.userId),
-        isNull(cli_sessions_v2.parent_session_id),
-        sql`${cli_sessions_v2.organization_id} is not distinct from ${cloud_agent_worktrees.organization_id}`
-      )
-    )
-    .innerJoin(
-      github_branch_pull_requests,
-      and(
-        isNotNull(github_branch_pull_requests.pr_number),
-        isNotNull(github_branch_pull_requests.pr_url),
-        isNotNull(github_branch_pull_requests.pr_last_synced_at),
-        or(
-          and(
-            isNotNull(cloud_agent_worktrees.organization_id),
-            eq(
-              github_branch_pull_requests.owned_by_organization_id,
-              cloud_agent_worktrees.organization_id
-            ),
-            isNull(github_branch_pull_requests.owned_by_user_id)
-          ),
-          and(
-            isNull(cloud_agent_worktrees.organization_id),
-            eq(github_branch_pull_requests.owned_by_user_id, cloud_agent_worktrees.kilo_user_id),
-            isNull(github_branch_pull_requests.owned_by_organization_id)
-          )
-        ),
-        or(
-          workspaceBranchMatch,
-          and(
-            isNotNull(cli_sessions_v2.pr_link_verified_at),
-            isNotNull(cli_sessions_v2.git_url),
-            isNotNull(cli_sessions_v2.pr_number),
-            eq(github_branch_pull_requests.git_url, cli_sessions_v2.git_url),
-            eq(github_branch_pull_requests.pr_number, cli_sessions_v2.pr_number)
+  const targets = new Map<string, WorkspacePullRequestTarget>();
+  for (const target of params.workspaces) {
+    targets.set(workspacePullRequestKey(target), target);
+  }
+  const requested = [...targets.values()];
+  const statement = sql`
+    WITH requested AS (
+      SELECT DISTINCT workspace_id, organization_id
+      FROM unnest(
+        ${sql.param(requested.map(target => target.workspaceId))}::text[],
+        ${sql.param(requested.map(target => target.organizationId))}::uuid[]
+      ) AS target(workspace_id, organization_id)
+    ),
+    eligible AS (
+      SELECT
+        w.worktree_id AS workspace_id,
+        w.organization_id,
+        w.kilo_user_id,
+        w.git_url,
+        w.git_branch,
+        jsonb_array_length(w.session_manifest) > 0 AS has_manifest
+      FROM requested
+      JOIN cloud_agent_worktrees AS w
+        ON w.worktree_id = requested.workspace_id
+       AND w.organization_id IS NOT DISTINCT FROM requested.organization_id
+      WHERE w.kilo_user_id = ${params.userId}
+        AND w.deletion_completed_at IS NULL
+        AND (
+          jsonb_array_length(w.session_manifest) > 0
+          OR EXISTS (
+            SELECT 1
+            FROM cli_sessions_v2 AS s
+            WHERE s.cloud_agent_worktree_id = w.worktree_id
+              AND s.kilo_user_id = ${params.userId}
+              AND s.organization_id IS NOT DISTINCT FROM w.organization_id
+              AND s.parent_session_id IS NULL
+              AND s.session_id IS NOT NULL
+              AND s.cloud_agent_session_id IS NOT NULL
           )
         )
-      )
     )
-    .where(
-      and(
-        inArray(cloud_agent_worktrees.worktree_id, workspaceIds),
-        eq(cloud_agent_worktrees.kilo_user_id, params.userId),
-        isNull(cloud_agent_worktrees.deletion_completed_at)
-      )
-    )
-    .orderBy(
-      asc(cloud_agent_worktrees.worktree_id),
-      sql`coalesce(${github_branch_pull_requests.pr_state} in ('open', 'draft'), false) desc`,
-      sql`coalesce((${workspaceBranchMatch}), false) desc`,
-      desc(github_branch_pull_requests.pr_number)
-    );
+    SELECT
+      eligible.workspace_id AS "workspaceId",
+      eligible.organization_id AS "organizationId",
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_url ELSE branch_pr.pr_url END AS pr_url,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_number ELSE branch_pr.pr_number END AS pr_number,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_state ELSE branch_pr.pr_state END AS pr_state,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_title ELSE branch_pr.pr_title END AS pr_title,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_head_sha ELSE branch_pr.pr_head_sha END AS pr_head_sha,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_observations ELSE branch_pr.pr_observations END AS pr_observations,
+      (CASE WHEN selection.choose_verified THEN verified_pr.pr_last_synced_at ELSE branch_pr.pr_last_synced_at END)::text AS pr_last_synced_at,
+      CASE WHEN selection.choose_verified THEN verified_pr.pr_review_decision ELSE branch_pr.pr_review_decision END AS pr_review_decision,
+      CASE WHEN selection.choose_verified THEN verified_pr.review_decision_pending ELSE branch_pr.review_decision_pending END AS review_decision_pending
+    FROM eligible
+    LEFT JOIN LATERAL (
+      SELECT
+        g.pr_url,
+        g.pr_number,
+        g.pr_state,
+        g.pr_title,
+        g.pr_head_sha,
+        g.pr_observations,
+        g.pr_last_synced_at,
+        g.pr_review_decision,
+        g.review_decision_pending
+      FROM github_branch_pull_requests AS g
+      WHERE g.git_url = eligible.git_url
+        AND g.git_branch = eligible.git_branch
+        AND g.pr_number IS NOT NULL
+        AND g.pr_url IS NOT NULL
+        AND g.pr_last_synced_at IS NOT NULL
+        AND g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id
+        AND g.owned_by_user_id IS NOT DISTINCT FROM (
+          CASE WHEN eligible.organization_id IS NULL THEN eligible.kilo_user_id ELSE NULL END
+        )
+      ORDER BY
+        coalesce(g.pr_state IN ('open', 'draft'), false) DESC,
+        g.pr_number DESC
+      LIMIT 1
+    ) AS branch_pr ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        g.pr_url,
+        g.pr_number,
+        g.pr_state,
+        g.pr_title,
+        g.pr_head_sha,
+        g.pr_observations,
+        g.pr_last_synced_at,
+        g.pr_review_decision,
+        g.review_decision_pending
+      FROM (
+        SELECT DISTINCT s.git_url, s.pr_number
+        FROM cli_sessions_v2 AS s
+        WHERE s.cloud_agent_worktree_id = eligible.workspace_id
+          AND s.kilo_user_id = ${params.userId}
+          AND s.organization_id IS NOT DISTINCT FROM eligible.organization_id
+          AND s.parent_session_id IS NULL
+          AND s.pr_link_verified_at IS NOT NULL
+          AND s.git_url IS NOT NULL
+          AND s.pr_number IS NOT NULL
+          AND NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+          AND (
+            eligible.has_manifest
+            OR (s.session_id IS NOT NULL AND s.cloud_agent_session_id IS NOT NULL)
+          )
+      ) AS verified
+      JOIN github_branch_pull_requests AS g
+        ON g.git_url = verified.git_url
+       AND g.pr_number = verified.pr_number
+      WHERE g.pr_number IS NOT NULL
+        AND g.pr_url IS NOT NULL
+        AND g.pr_last_synced_at IS NOT NULL
+        AND g.owned_by_organization_id IS NOT DISTINCT FROM eligible.organization_id
+        AND g.owned_by_user_id IS NOT DISTINCT FROM (
+          CASE WHEN eligible.organization_id IS NULL THEN eligible.kilo_user_id ELSE NULL END
+        )
+      ORDER BY
+        coalesce(g.pr_state IN ('open', 'draft'), false) DESC,
+        g.pr_number DESC
+      LIMIT 1
+    ) AS verified_pr ON true
+    LEFT JOIN LATERAL (
+      SELECT (
+        verified_pr.pr_number IS NOT NULL
+        AND (
+          branch_pr.pr_number IS NULL
+          OR (
+            coalesce(verified_pr.pr_state IN ('open', 'draft'), false)
+            AND NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+          )
+        )
+      ) AS choose_verified
+    ) AS selection ON true
+    WHERE branch_pr.pr_number IS NOT NULL
+       OR verified_pr.pr_number IS NOT NULL
+  `;
 
-  for (const row of rows) {
+  const result = await db.execute<
+    WorkspacePullRequestCacheRow & { workspaceId: string; organizationId: string | null }
+  >(statement);
+  for (const row of result.rows) {
     const summary = summarizeWorkspacePullRequest(row);
-    if (summary !== null) summaries.set(row.workspaceId, summary);
+    if (summary !== null) summaries.set(workspacePullRequestKey(row), summary);
   }
   return summaries;
 }

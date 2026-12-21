@@ -1,0 +1,208 @@
+import { captureException } from '@sentry/nextjs';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import { linkAccountToExistingUser } from '@/lib/user';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
+import { webAuthProviderId } from '@/lib/auth/uts-signin-identity';
+import { settleMirror } from '@/lib/auth/uts-signin-settle';
+import { planLinkImport } from '@/lib/auth/uts-signup-import';
+import {
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
+  UtsSignInLinkRequestSchema,
+  type UtsEnvironment,
+  type UtsSignInLinkResponse,
+} from '@kilocode/uts-contracts';
+import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { createUtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
+import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+
+const headers = { 'Cache-Control': 'no-store' };
+const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_OBSERVED_AT_FUTURE_SKEW_MS = 60_000;
+const MAX_OBSERVED_AT_PAST_SKEW_MS = 600_000;
+
+function json(body: UtsSignInLinkResponse, status = 200): Response {
+  return Response.json(body, { status, headers });
+}
+
+/**
+ * Validates a caller-supplied provider observation instant against the same `[now - 10m, now + 60s]`
+ * window as `sign-in/resolve` and fails closed (`null`) outside that window so neither a stale
+ * observation nor a future-skewed timestamp can outrank mailbox holds or newer observations.
+ */
+function boundedObservedAt(value: string): string | null {
+  const parsed = Date.parse(value);
+  const now = Date.now();
+  if (
+    !Number.isFinite(parsed) ||
+    parsed > now + MAX_OBSERVED_AT_FUTURE_SKEW_MS ||
+    parsed < now - MAX_OBSERVED_AT_PAST_SKEW_MS
+  ) {
+    return null;
+  }
+  return new Date(parsed).toISOString();
+}
+
+/**
+ * Attaches an OAuth sign-in method UTS authenticated (after Tier A `method_add` gate verification)
+ * to an existing Web-managed account, then settles the UTS account mirror so UTS holds the updated
+ * `sign_in_methods` copy before redirecting the user back to `/connected-accounts`.
+ */
+export async function POST(request: Request): Promise<Response> {
+  const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
+  if (!admission.ok) return admission.response;
+
+  const parsed = UtsSignInLinkRequestSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+  }
+  if (!webAccountCopyEnabled()) {
+    return new Response(null, { status: 404, headers });
+  }
+  try {
+    return await executeLink(parsed.data, admission.deployment.environment);
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'uts_sign_in_link', provider: parsed.data.provider },
+    });
+    return json({ outcome: 'retry' }, 503);
+  }
+}
+
+async function executeLink(
+  input: ReturnType<typeof UtsSignInLinkRequestSchema.parse>,
+  environment: UtsEnvironment
+): Promise<Response> {
+  const webProvider = webAuthProviderId(input.provider);
+
+  const user = await findUserById(input.accountId);
+  if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
+  if (isBlockedAccount(user)) return json({ outcome: 'refused', reason: 'account_blocked' });
+
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
+    user,
+    change: 'link',
+    provider: webProvider,
+  });
+  if (policyRefusal !== null) return json({ outcome: 'sso_required' });
+
+  if (
+    (await isEmailBlacklisted(user.google_user_email)) ||
+    (input.email !== null && (await isEmailBlacklisted(input.email)))
+  ) {
+    return json({ outcome: 'refused', reason: 'email_blacklisted' });
+  }
+
+  const observedAt = boundedObservedAt(input.observedAt);
+  if (observedAt === null) {
+    return json({ outcome: 'refused', reason: 'proof_unavailable' });
+  }
+
+  // Gate importability (proof parsing, Anaconda mailbox verification, continuity qualification,
+  // and identity-contract validity) before writing to Postgres so a link never wedges the account's
+  // UTS mirror snapshot into `unsupported_snapshot`.
+  const readContinuity = createUtsImportContinuityReader();
+  const plan = await planLinkImport(
+    {
+      provider: input.provider,
+      subject: input.subject,
+      email: input.email,
+      emailVerified: input.emailVerified,
+      clientId: input.clientId,
+      hostedDomain: input.hostedDomain,
+      observedAt,
+      environment,
+    },
+    { readContinuity }
+  );
+  if (!plan.importable) {
+    return plan.retry
+      ? json({ outcome: 'retry' })
+      : json({ outcome: 'refused', reason: plan.reason });
+  }
+
+  // Never store an unproven provider address or substitute the account's primary address into
+  // `user_auth_provider.email`: downstream readers treat certain rows' email as mailbox-verified.
+  const storedEmail = plan.verifiedEmail ?? '';
+  const fallbackName = storedEmail ? (storedEmail.split('@')[0] ?? '') : '';
+  let result;
+  try {
+    result = await linkAccountToExistingUser(
+      user.id,
+      {
+        provider: webProvider,
+        provider_account_id: plan.providerAccountId,
+        google_user_email: storedEmail,
+        google_user_name: input.name ?? fallbackName,
+        google_user_image_url: input.imageUrl ?? '',
+        hosted_domain: plan.hostedDomain,
+        display_name: input.name ?? null,
+      },
+      undefined,
+      {
+        utsImportProof: plan.proof,
+        auditRequest: { route: UTS_SIGN_IN_LINK_PATH, ip: input.clientIp ?? null },
+        noticeRequest: {
+          actor: 'owner',
+          occurredAt: new Date(),
+          ip: input.clientIp ?? null,
+          location: null,
+          device: null,
+        },
+        ssoAuthority,
+      }
+    );
+  } catch (error) {
+    if (error instanceof WebAuthorityHoldUnavailable) {
+      return json({ outcome: 'retry' });
+    }
+    throw error;
+  }
+
+  if (!result.success) {
+    switch (result.error) {
+      case PENDING_LINK_FAILURES.accountAlreadyLinked:
+        return json({ outcome: 'method_in_use' });
+      case PENDING_LINK_FAILURES.providerAlreadyLinked:
+        return json({ outcome: 'provider_already_linked' });
+      case 'SIGNUP-UNAVAILABLE':
+        return json({ outcome: 'retry' });
+      default:
+        return json({ outcome: 'refused', reason: result.error });
+    }
+  }
+
+  let settled;
+  try {
+    settled = await settleMirror({
+      subject: user.id,
+      sso: false,
+      expected: { provider: input.provider, subject: plan.bareSubject },
+      readContinuity,
+      ...(plan.continuityRegistrations === undefined
+        ? {}
+        : { continuityRegistrations: plan.continuityRegistrations }),
+    });
+  } catch {
+    return json({ outcome: 'retry' });
+  }
+
+  if (settled.outcome === 'ready') {
+    return json({ outcome: 'linked' });
+  }
+  if (settled.outcome === 'retry') {
+    return json({ outcome: 'retry' });
+  }
+  if (settled.outcome === 'refused') {
+    captureException(new Error(`UTS sign-in link mirror settlement refused: ${settled.reason}`), {
+      tags: { operation: 'uts_sign_in_link', provider: input.provider },
+      extra: { reason: settled.reason },
+    });
+    return json({ outcome: 'refused', reason: settled.reason });
+  }
+  return json({ outcome: 'retry' });
+}

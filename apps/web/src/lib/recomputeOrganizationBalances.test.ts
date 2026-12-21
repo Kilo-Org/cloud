@@ -3,7 +3,7 @@ import {
   organizations,
   microdollar_usage,
   exa_usage_log,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plan_rows,
   kilo_pass_org_audit_records,
@@ -425,7 +425,17 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       .where(inArray(creditTransactionsTable.organization_id, ids));
     await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
     await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-    await db.delete(enkrypt_usage).where(inArray(enkrypt_usage.organization_id, ids));
+    await db
+      .delete(enkrypt_usage_v2)
+      .where(
+        inArray(
+          enkrypt_usage_v2.organization_numeric_id,
+          db
+            .select({ id: organizations.organization_numeric_id })
+            .from(organizations)
+            .where(inArray(organizations.id, ids))
+        )
+      );
     await db.delete(organizations).where(inArray(organizations.id, ids));
   });
 
@@ -482,7 +492,9 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       organizationId,
       kiloUserId,
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: randomUUID(),
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'allowed',
       creditsCost,
       addedLatencyMs: null,
@@ -532,6 +544,18 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
     return row;
   }
 
+  async function organizationLedger(organizationId: string) {
+    return db
+      .select({
+        id: creditTransactionsTable.id,
+        amount: creditTransactionsTable.amount_microdollars,
+        category: creditTransactionsTable.credit_category,
+      })
+      .from(creditTransactionsTable)
+      .where(eq(creditTransactionsTable.organization_id, organizationId))
+      .orderBy(creditTransactionsTable.id);
+  }
+
   it('keeps the balance the live writers produced for an ordinary organization', async () => {
     const { owner, organization } = await ordinaryOrganization();
     await writeLlmExaAndEnkryptUsage(organization.id, owner.id);
@@ -560,10 +584,52 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
     const live = await balanceColumns(organization.id);
     expect(live.microdollars_used).toBe(llmCost + exaCost + enkryptCharge);
 
+    const ledgerBefore = await organizationLedger(organization.id);
+
+    for (let run = 0; run < 2; run++) {
+      const result = await recomputeOrganizationBalances({ organizationId: organization.id });
+
+      expect(result).toMatchObject({ success: true, accounting_error_mUsd: 0 });
+      expect(await balanceColumns(organization.id)).toEqual(live);
+      expect(await organizationLedger(organization.id)).toEqual(ledgerBefore);
+    }
+  });
+
+  it('still reconciles genuine credits alongside Kilo Pass consumption debits', async () => {
+    const { owner, organization } = await kiloPassOrganization();
+    await writeLlmExaAndEnkryptUsage(organization.id, owner.id);
+    const grant = 5_000_000;
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: owner.id,
+      organization_id: organization.id,
+      amount_microdollars: grant,
+      is_free: true,
+      description: 'genuine grant missing from cached total',
+    });
+    const live = await balanceColumns(organization.id);
+
     const result = await recomputeOrganizationBalances({ organizationId: organization.id });
 
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true, accounting_error_mUsd: -grant });
     expect(await balanceColumns(organization.id)).toEqual(live);
+  });
+
+  it('still counts a positive credit that carries a consumption category', async () => {
+    const { owner, organization } = await kiloPassOrganization();
+    await writeLlmExaAndEnkryptUsage(organization.id, owner.id);
+    const credit = 1_000_000;
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: owner.id,
+      organization_id: organization.id,
+      amount_microdollars: credit,
+      is_free: true,
+      description: 'positive row with a consumption prefix',
+      credit_category: `kpo:consumption:ai-gateway:${randomUUID()}`,
+    });
+
+    const result = await recomputeOrganizationBalances({ organizationId: organization.id });
+
+    expect(result).toMatchObject({ success: true, accounting_error_mUsd: -credit });
   });
 
   it('leaves an organization with only zero-charge Enkrypt usage unchanged', async () => {

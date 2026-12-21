@@ -60,7 +60,7 @@ describe('Worker wrapper socket admission', () => {
                       aud: 'cloud-agent-control-wrapper-launch',
                     },
                     secret,
-                    { algorithm: 'HS384', noTimestamp: true }
+                    { algorithm: 'HS512', noTimestamp: true }
                   )
                 : scenario === 'clock-claims'
                   ? jwt.sign(

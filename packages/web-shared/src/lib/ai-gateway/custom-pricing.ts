@@ -1,23 +1,44 @@
 import { captureMessage } from '@sentry/nextjs';
-import type { CustomPricingConfig, CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import {
-  formatPricePerToken,
-  getCustomPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
-type Pricing = CustomPricingTiers[number]['pricing'];
+/** Freeze the active UTC rates before the response and accounting streams diverge. */
+export function resolveRequestPricing(tiers: ModelPricing, requestStart: Date): ModelPricing {
+  if (!tiers.some(tier => tier.time_adjustments?.length)) return tiers;
+
+  const day = requestStart.getUTCDay();
+  const time = requestStart.toISOString().slice(11, 16);
+  function resolveTier({ start_context_length, time_adjustments, ...rates }: ModelPricing[number]) {
+    const adjustment = time_adjustments?.find(
+      ({ days, start, end }) => days.includes(day) && start <= time && time < end
+    );
+    const multiplier = adjustment?.multiplier;
+    if (multiplier === undefined) {
+      return { start_context_length, ...(adjustment?.pricing ?? rates) };
+    }
+    return {
+      start_context_length,
+      input: rates.input * multiplier,
+      output: rates.output * multiplier,
+      reasoning: rates.reasoning === undefined ? undefined : rates.reasoning * multiplier,
+      cache_read: rates.cache_read === undefined ? undefined : rates.cache_read * multiplier,
+      cache_write: rates.cache_write === undefined ? undefined : rates.cache_write * multiplier,
+    };
+  }
+
+  return [resolveTier(tiers[0]), ...tiers.slice(1).map(resolveTier)];
+}
 
 type Usage = {
   uncachedInputTokens: number;
   totalOutputTokens: number;
+  reasoningTokens: number;
   cacheWriteTokens: number;
   cacheHitTokens: number;
 };
 
-function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): number {
+function calculateCost_mUsd(usage: Usage, pricingTiers: ModelPricing): number {
   if (pricingTiers[0].start_context_length !== 0) {
     throw new Error('The first pricing tier must start at context length 0');
   }
@@ -36,81 +57,29 @@ function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): num
     previousTier = tier;
   }
 
-  const pricing = selectedTier.pricing;
+  const {
+    input,
+    output,
+    cache_read = input,
+    cache_write = input,
+    reasoning = output,
+  } = selectedTier;
+  // Reasoning is a subset of output, even if a provider reports an inconsistent breakdown.
+  const reasoningTokens =
+    reasoning !== output && Number.isSafeInteger(usage.reasoningTokens)
+      ? Math.max(0, Math.min(usage.reasoningTokens, usage.totalOutputTokens))
+      : 0;
   return (
-    usage.uncachedInputTokens * pricing.prompt_per_million +
-    usage.cacheWriteTokens * (pricing.input_cache_write_per_million ?? pricing.prompt_per_million) +
-    usage.cacheHitTokens * (pricing.input_cache_read_per_million ?? pricing.prompt_per_million) +
-    usage.totalOutputTokens * pricing.completion_per_million
+    usage.uncachedInputTokens * input +
+    usage.cacheWriteTokens * cache_write +
+    usage.cacheHitTokens * cache_read +
+    (usage.totalOutputTokens - reasoningTokens) * output +
+    reasoningTokens * reasoning
   );
 }
 
-function applyPricing(pricing: OpenRouterModel['pricing'], customPricing: Pricing) {
-  return {
-    ...pricing,
-    prompt: formatPricePerToken(customPricing.prompt_per_million),
-    completion: formatPricePerToken(customPricing.completion_per_million),
-    input_cache_read:
-      customPricing.input_cache_read_per_million === null
-        ? undefined
-        : formatPricePerToken(customPricing.input_cache_read_per_million),
-    input_cache_write:
-      customPricing.input_cache_write_per_million === null
-        ? undefined
-        : formatPricePerToken(customPricing.input_cache_write_per_million),
-  };
-}
-
-/** Model lists show the first tier, the price of a short request. */
-export function applyPricingTiers(
-  pricing: OpenRouterModel['pricing'],
-  pricingTiers: CustomPricingTiers
-): OpenRouterModel['pricing'] {
-  return applyPricing(pricing, pricingTiers[0].pricing);
-}
-
-export function applyCustomPricingToPricing(
-  config: CustomPricingConfig,
-  modelId: string,
-  pricing: OpenRouterModel['pricing']
-): OpenRouterModel['pricing'] {
-  const customPricing = getCustomPricing(config, modelId);
-  return customPricing && !customPricing.fallbackOnly
-    ? applyPricingTiers(pricing, customPricing.pricing)
-    : pricing;
-}
-
-export function applyCustomPricingToModel(
-  config: CustomPricingConfig,
-  model: OpenRouterModel
-): OpenRouterModel {
-  const customPricing = getCustomPricing(config, model.id);
-  if (!customPricing || customPricing.fallbackOnly) return model;
-
-  const discountSuffix =
-    customPricing.discountPercentage === undefined
-      ? ''
-      : ` (${customPricing.discountPercentage}% off)`;
-
-  return {
-    ...model,
-    name: model.name + discountSuffix,
-    pricing: applyPricingTiers(model.pricing, customPricing.pricing),
-  };
-}
-
-export function calculateCustomCost_mUsd(
-  config: CustomPricingConfig,
-  modelId: string,
-  usage: JustTheCostsUsageStats
-): number | undefined {
-  const customPricing = getCustomPricing(config, modelId);
-  if (!customPricing || (customPricing.fallbackOnly && usage.cost_mUsd > 0)) return undefined;
-  return calculateTieredCost_mUsd(customPricing.pricing, modelId, usage);
-}
-
 export function calculateTieredCost_mUsd(
-  pricingTiers: CustomPricingTiers,
+  pricingTiers: ModelPricing,
   modelId: string,
   usage: JustTheCostsUsageStats
 ): number {
@@ -133,6 +102,7 @@ export function calculateTieredCost_mUsd(
       {
         uncachedInputTokens: Math.max(0, uncachedInputTokens),
         totalOutputTokens: usage.outputTokens,
+        reasoningTokens: usage.reasoningTokens ?? 0,
         cacheHitTokens: usage.cacheHitTokens,
         cacheWriteTokens: usage.cacheWriteTokens,
       },

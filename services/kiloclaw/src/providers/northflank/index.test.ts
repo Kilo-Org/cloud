@@ -101,9 +101,12 @@ beforeEach(() => {
 });
 
 describe('northflankProviderAdapter', () => {
-  it('returns routing target with configured trusted edge header', async () => {
+  it('returns the ingress target without a Northflank management credential', async () => {
     const target = await northflankProviderAdapter.getRoutingTarget({
-      env: env as never,
+      env: {
+        NF_EDGE_HEADER_NAME: env.NF_EDGE_HEADER_NAME,
+        NF_EDGE_HEADER_VALUE: env.NF_EDGE_HEADER_VALUE,
+      } as never,
       state: {
         providerState: {
           provider: 'northflank',

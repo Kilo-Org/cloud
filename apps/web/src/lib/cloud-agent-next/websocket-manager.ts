@@ -5,13 +5,17 @@ import {
   type StreamError,
 } from './event-types';
 
+/** Terminal failure codes callers can report without any free-text or identifying data. */
+export const WEB_SOCKET_FAILURE_CODES = ['handshake_exhausted', 'ticket_refresh_failed'] as const;
+export type WebSocketFailureCode = (typeof WEB_SOCKET_FAILURE_CODES)[number];
+
 export type ConnectionState =
   | { status: 'disconnected' }
   | { status: 'connecting' }
   | { status: 'connected'; executionId?: string }
   | { status: 'reconnecting'; lastEventId: number; attempt: number }
   | { status: 'refreshing_ticket' }
-  | { status: 'error'; error: string; retryable: boolean };
+  | { status: 'error'; error: string; retryable: boolean; code?: WebSocketFailureCode };
 
 export type WebSocketManagerConfig = {
   url: string;
@@ -19,8 +23,8 @@ export type WebSocketManagerConfig = {
   onEvent: (event: CloudAgentEvent) => void;
   onStateChange: (state: ConnectionState) => void;
   onError?: (error: StreamError) => void;
-  /** Optional callback to refresh the ticket on 401. Returns new ticket or throws. */
-  onRefreshTicket?: () => Promise<string>;
+  /** Mints a fresh single-use stream ticket for every reconnect attempt. */
+  onRefreshTicket: () => Promise<string>;
 };
 
 type ParsedMessage =
@@ -46,8 +50,12 @@ function parseMessage(data: unknown): ParsedMessage | null {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 8;
+const MAX_TICKET_REFRESH_ATTEMPTS = 3;
+const TICKET_REFRESH_RETRY_MS = 500;
+const MAX_TICKET_REFRESH_RETRY_AFTER_MS = 60_000;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
+const STABLE_CONNECTION_MS = 10000;
 
 /**
  * Calculate reconnect delay with exponential backoff and jitter.
@@ -60,32 +68,6 @@ function calculateBackoffDelay(attempt: number): number {
   return Math.floor(exponentialDelay * jitter);
 }
 
-const AUTH_FAILURE_CLOSE_CODES = [1008, 4001] as const;
-const AUTH_FAILURE_KEYWORDS = ['unauthorized', '401', 'auth', 'ticket'] as const;
-
-/**
- * Detect if a WebSocket close event indicates an authentication failure.
- * Auth failures can be signaled via:
- * - Close code 1008 (Policy Violation) - often used for auth failures
- * - Close code 4001 (custom) - explicit auth failure code
- * - Close reason containing auth-related keywords
- */
-function isAuthFailureCode(code: number): boolean {
-  return AUTH_FAILURE_CLOSE_CODES.some(authFailureCode => authFailureCode === code);
-}
-
-function isAuthFailureClose(event: CloseEvent): boolean {
-  if (isAuthFailureCode(event.code)) {
-    return true;
-  }
-  const reason = event.reason?.toLowerCase() ?? '';
-  return AUTH_FAILURE_KEYWORDS.some(keyword => reason.includes(keyword));
-}
-
-function isAmbiguousAbnormalClose(event: CloseEvent): boolean {
-  return event.code === 1006 && event.reason === '';
-}
-
 export function createWebSocketManager(config: WebSocketManagerConfig): {
   connect: () => void;
   disconnect: () => void;
@@ -94,56 +76,80 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   let state: ConnectionState = { status: 'disconnected' };
   let ws: WebSocket | null = null;
   let lastEventId = 0;
+  let reconnectAttempt = 0;
+  let socketOpenedAt: number | null = null;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let cancelTicketRefreshRetry: (() => void) | null = null;
   let intentionalDisconnect = false;
-  let currentTicket = config.ticket;
-  let ticketRefreshAttempted = false;
+  let connectionEpoch = 0;
+  let currentTicket: string | undefined = config.ticket;
 
   function setState(newState: ConnectionState) {
     state = newState;
     config.onStateChange(state);
   }
 
-  function buildUrl(fromId?: number): string {
+  function buildUrl(ticket: string, fromId: number): string {
     const url = new URL(config.url);
-    url.searchParams.set('ticket', currentTicket);
-    if (fromId !== undefined && fromId > 0) {
+    url.searchParams.set('ticket', ticket);
+    if (fromId > 0) {
       url.searchParams.set('fromId', String(fromId));
     }
     return url.toString();
   }
 
   async function refreshTicketAndReconnect() {
-    console.log('[WebSocketManager] refreshTicketAndReconnect called', {
-      hasRefreshHandler: !!config.onRefreshTicket,
-    });
-
-    if (!config.onRefreshTicket) {
-      console.log('[WebSocketManager] No refresh handler configured');
-      setState({
-        status: 'error',
-        error: 'Authentication failed and no ticket refresh handler configured',
-        retryable: false,
-      });
-      return;
-    }
-
+    const epoch = connectionEpoch;
     setState({ status: 'refreshing_ticket' });
 
-    try {
-      console.log('[WebSocketManager] Calling onRefreshTicket...');
-      const newTicket = await config.onRefreshTicket();
-      console.log('[WebSocketManager] Got new ticket, reconnecting...');
-      currentTicket = newTicket;
-      ticketRefreshAttempted = true;
-      connectInternal(0);
-    } catch (err) {
-      console.error('[WebSocketManager] Failed to refresh ticket:', err);
-      setState({
-        status: 'error',
-        error: 'Failed to refresh authentication ticket',
-        retryable: false,
-      });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        console.log('[WebSocketManager] Calling onRefreshTicket...');
+        const newTicket = await config.onRefreshTicket();
+        if (epoch !== connectionEpoch) return;
+        console.log('[WebSocketManager] Got new ticket, reconnecting...');
+        currentTicket = newTicket;
+        connectInternal();
+        return;
+      } catch (err) {
+        if (epoch !== connectionEpoch) return;
+        const retryable =
+          typeof err === 'object' && err !== null && 'retryable' in err && err.retryable === true;
+        if (attempt < MAX_TICKET_REFRESH_ATTEMPTS && retryable) {
+          console.error('[WebSocketManager] Ticket refresh failed, retrying:', err);
+          const retryAfterMs =
+            typeof err === 'object' &&
+            err !== null &&
+            'retryAfterMs' in err &&
+            typeof err.retryAfterMs === 'number' &&
+            Number.isFinite(err.retryAfterMs) &&
+            err.retryAfterMs > 0
+              ? Math.min(err.retryAfterMs, MAX_TICKET_REFRESH_RETRY_AFTER_MS)
+              : 0;
+          const delayMs = Math.max(attempt * TICKET_REFRESH_RETRY_MS, retryAfterMs);
+          const { promise, resolve } = Promise.withResolvers<void>();
+          const timerId = setTimeout(() => {
+            cancelTicketRefreshRetry = null;
+            resolve();
+          }, delayMs);
+          cancelTicketRefreshRetry = () => {
+            clearTimeout(timerId);
+            cancelTicketRefreshRetry = null;
+            resolve();
+          };
+          await promise;
+          if (epoch !== connectionEpoch) return;
+          continue;
+        }
+        console.error('[WebSocketManager] Failed to refresh ticket:', err);
+        setState({
+          status: 'error',
+          error: 'Failed to refresh authentication ticket',
+          retryable: false,
+          code: 'ticket_refresh_failed',
+        });
+        return;
+      }
     }
   }
 
@@ -153,11 +159,13 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         status: 'error',
         error: 'Max reconnection attempts exceeded',
         retryable: false,
+        code: 'handshake_exhausted',
       });
       return;
     }
 
     const delay = calculateBackoffDelay(attempt);
+    reconnectAttempt = attempt + 1;
     setState({
       status: 'reconnecting',
       lastEventId,
@@ -166,11 +174,15 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
 
     reconnectTimeoutId = setTimeout(() => {
       reconnectTimeoutId = null;
-      connectInternal(attempt + 1);
+      connectInternal();
     }, delay);
   }
 
-  function connectInternal(_attempt = 0) {
+  function connectInternal() {
+    if (currentTicket === undefined) {
+      void refreshTicketAndReconnect();
+      return;
+    }
     // Close existing socket if any - store reference so onclose handler can ignore it
     const oldWs = ws;
     if (oldWs !== null) {
@@ -178,9 +190,11 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       oldWs.close();
     }
 
-    // Always include lastEventId if we have one - this enables replay after any reconnection
-    // (whether from network issues, ticket refresh, or other disconnects)
-    const urlWithReplay = lastEventId ? buildUrl(lastEventId) : buildUrl();
+    // Always include lastEventId if we have one - this enables replay after any reconnection.
+    // Stream tickets are single-use, so consume the ticket as soon as the upgrade URL is built.
+    const urlWithReplay = buildUrl(currentTicket, lastEventId);
+    currentTicket = undefined;
+    socketOpenedAt = null;
     setState({ status: 'connecting' });
 
     const newWs = new WebSocket(urlWithReplay);
@@ -198,14 +212,13 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       }
 
       const event = parsed.event;
+      socketOpenedAt ??= Date.now();
       // Only advance the cursor for persisted events (positive IDs).
       // Volatile events (e.g. preparing progress) use id 0; allowing them
       // to regress the cursor causes a full replay on the next reconnect.
       if (event.eventId > lastEventId) {
         lastEventId = event.eventId;
       }
-
-      ticketRefreshAttempted = false;
 
       if (state.status !== 'connected') {
         setState({
@@ -221,7 +234,6 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       // WebSocket errors during HTTP upgrade (like 401) may not give us useful close codes
       console.log('[WebSocketManager] WebSocket error', {
         type: errorEvent.type,
-        ticketRefreshAttempted,
         currentState: state.status,
       });
       // The actual handling happens in onclose which fires after onerror
@@ -240,7 +252,6 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         reason: event.reason,
         wasClean: event.wasClean,
         intentionalDisconnect,
-        ticketRefreshAttempted,
         currentState: state.status,
       });
 
@@ -249,61 +260,42 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         return;
       }
 
-      const isAuthFailure = isAuthFailureClose(event);
-      const isAmbiguousAbnormal = isAmbiguousAbnormalClose(event);
-      const shouldRefreshTicket = isAuthFailure || isAmbiguousAbnormal;
-
-      console.log('[WebSocketManager] Auth failure check', {
-        isAuthFailure,
-        isAmbiguousAbnormalClose: isAmbiguousAbnormal,
-        ticketRefreshAttempted,
-        hasRefreshHandler: !!config.onRefreshTicket,
-        willRefresh: shouldRefreshTicket && !ticketRefreshAttempted && !!config.onRefreshTicket,
-      });
-
-      if (shouldRefreshTicket && !ticketRefreshAttempted && config.onRefreshTicket) {
-        console.log('[WebSocketManager] Auth failure detected, attempting ticket refresh');
-        void refreshTicketAndReconnect();
-        return;
+      const wasStable =
+        socketOpenedAt !== null && Date.now() - socketOpenedAt >= STABLE_CONNECTION_MS;
+      socketOpenedAt = null;
+      if (wasStable) {
+        reconnectAttempt = 0;
       }
-
-      // If we already tried refreshing the ticket and still get an explicit auth close,
-      // don't keep retrying - the issue is likely not the ticket.
-      if (isAuthFailure && ticketRefreshAttempted) {
-        console.log(
-          '[WebSocketManager] Explicit auth failure after ticket refresh - stopping retries (likely origin/config issue)'
-        );
-        setState({
-          status: 'error',
-          error: 'Authentication failed after ticket refresh. Check server configuration.',
-          retryable: false,
-        });
-        return;
-      }
-
-      if (state.status === 'connecting' || state.status === 'connected') {
-        scheduleReconnect(0);
-      } else if (state.status === 'reconnecting') {
-        scheduleReconnect(state.attempt);
-      }
+      scheduleReconnect(reconnectAttempt);
     };
   }
 
   function connect() {
     console.log('[WebSocketManager] connect() called - resetting state');
+    connectionEpoch++;
     intentionalDisconnect = false;
     lastEventId = 0;
-    ticketRefreshAttempted = false;
-    connectInternal(0);
+    reconnectAttempt = 0;
+    socketOpenedAt = null;
+    if (reconnectTimeoutId !== null) {
+      clearTimeout(reconnectTimeoutId);
+      reconnectTimeoutId = null;
+    }
+    cancelTicketRefreshRetry?.();
+    connectInternal();
   }
 
   function disconnect() {
+    connectionEpoch++;
     intentionalDisconnect = true;
+    reconnectAttempt = 0;
+    socketOpenedAt = null;
 
     if (reconnectTimeoutId !== null) {
       clearTimeout(reconnectTimeoutId);
       reconnectTimeoutId = null;
     }
+    cancelTicketRefreshRetry?.();
 
     if (ws !== null) {
       ws.close();

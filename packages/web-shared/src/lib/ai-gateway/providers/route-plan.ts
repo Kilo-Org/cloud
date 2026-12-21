@@ -2,7 +2,6 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   GatewayUserByokProviderIdSchema,
-  getVercelProviderIdForUserByok,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
   type GatewayUserByokProviderId,
@@ -17,10 +16,14 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import {
+  directByokProviderForKey,
   findDirectByokCatalogModels,
+  getByokPrivateProviders,
   getDirectByokModel,
   getDirectByokModelChatApis,
-  getDirectByokPolicyProviderId,
+  getDirectByokPolicyTarget,
+  servesModelInCatalogMode,
+  type DirectByokPolicyTarget,
   type DirectByokCatalogModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type {
@@ -33,19 +36,57 @@ import {
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import {
+  getByokPrivateProviderIdOfModel,
+  type ByokPrivateProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 
 export type RequestedModel =
   /** A custom LLM owns its id, so no key or Kilo route applies. */
   | { kind: 'custom-llm'; customLlm: CustomLlm }
-  /** A provider model id such as `synthetic/...`, served only by that provider's key. */
+  /**
+   * A provider model id such as `synthetic/...`, served only by that provider's key, or an
+   * organization private provider's model id such as `private-a1b2c3d4e5/...`.
+   */
   | { kind: 'direct-byok-model'; provider: DirectByokProvider; model: DirectByokModel }
+  /**
+   * A private provider model id that names no listed model of an enabled private provider of the owner. Only its
+   * private provider may serve it, so no other route applies.
+   */
+  | {
+      kind: 'unavailable-private-model';
+      providerId: ByokPrivateProviderId;
+      reason: 'no-key' | 'disabled' | 'unknown-model';
+    }
   | { kind: 'catalog' };
 
-export async function classifyRequestedModel(requestedModel: string): Promise<RequestedModel> {
+async function classifyPrivateModel(
+  requestedModel: string,
+  providerId: ByokPrivateProviderId,
+  loadKeys: (() => Promise<readonly ByokKeyState[]>) | null
+): Promise<RequestedModel> {
+  const key = loadKeys && (await loadKeys()).find(candidate => candidate.providerId === providerId);
+  const provider = key && directByokProviderForKey(key);
+  if (!key || !provider) return { kind: 'unavailable-private-model', providerId, reason: 'no-key' };
+  if (!key.isEnabled) return { kind: 'unavailable-private-model', providerId, reason: 'disabled' };
+  const directByok = await getDirectByokModel(requestedModel, [provider]);
+  return directByok
+    ? { kind: 'direct-byok-model', ...directByok }
+    : { kind: 'unavailable-private-model', providerId, reason: 'unknown-model' };
+}
+
+/** `loadKeys` loads the owner's keys, as for `RoutePlanInputs`; only private provider model ids need them. */
+export async function classifyRequestedModel(
+  requestedModel: string,
+  loadKeys: (() => Promise<readonly ByokKeyState[]>) | null
+): Promise<RequestedModel> {
   const customLlm = await findCustomLlm(requestedModel);
   if (customLlm) return { kind: 'custom-llm', customLlm };
-  const { provider, model } = await getDirectByokModel(requestedModel);
-  if (provider && model) return { kind: 'direct-byok-model', provider, model };
+  const privateProviderId = getByokPrivateProviderIdOfModel(requestedModel);
+  if (privateProviderId) return classifyPrivateModel(requestedModel, privateProviderId, loadKeys);
+  const directByok = await getDirectByokModel(requestedModel);
+  if (directByok) return { kind: 'direct-byok-model', ...directByok };
   return { kind: 'catalog' };
 }
 
@@ -102,7 +143,7 @@ export type RoutePlanInputs = {
    * only when a key could serve the model.
    */
   loadKeys: (() => Promise<readonly ByokKeyState[]>) | null;
-  isDirectByokProviderAllowed: (policyProviderId: string) => Promise<boolean>;
+  isDirectByokProviderAllowed: (target: DirectByokPolicyTarget) => Promise<boolean>;
   getAllowedProviders: () => Promise<ReadonlySet<string> | undefined>;
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>;
   /** `getRequestIgnoredVercelProviderIds` of the request. */
@@ -123,7 +164,7 @@ async function getGatewayRoutedByokCandidateProviders(
   if (isAutoSmallFreeModel(requestedModel)) return [];
   return [
     ...(await getModelInferenceUserByokProviders(requestedModel)),
-    ...(includeGatewayKeys && isGatewayUserByokEligibleModel(requestedModel)
+    ...(includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel))
       ? GatewayUserByokProviderIdSchema.options
       : []),
   ];
@@ -153,15 +194,16 @@ export async function getAllowedGatewayRoutedByokProviders(
   return allowed;
 }
 
-/** The catalog-mode providers that serve the model and the organization policy admits. */
+/** The catalog models among `catalogModels` whose provider the organization policy admits. */
 async function getAllowedDirectByokCatalogModels(
-  inputs: RoutePlanInputs
+  inputs: RoutePlanInputs,
+  catalogModels: readonly DirectByokCatalogModel[]
 ): Promise<DirectByokCatalogModel[]> {
   const allowed: DirectByokCatalogModel[] = [];
   const excludedProviderIds: string[] = [];
-  for (const catalogModel of await findDirectByokCatalogModels(inputs.requestedModel)) {
+  for (const catalogModel of catalogModels) {
     if (
-      await inputs.isDirectByokProviderAllowed(getDirectByokPolicyProviderId(catalogModel.provider))
+      await inputs.isDirectByokProviderAllowed(getDirectByokPolicyTarget(catalogModel.provider))
     ) {
       allowed.push(catalogModel);
     } else {
@@ -177,8 +219,9 @@ function decideDirectByokKey(
   key: ByokKeyState,
   apiKind: GatewayChatApiKind
 ): DirectByokPlanStep['decision'] {
+  // A key outside catalog mode never serves catalog ids, so whether it is enabled is moot.
+  if (!servesModelInCatalogMode(key, provider, model)) return 'not-catalog-mode';
   if (!key.isEnabled) return 'disabled';
-  if (!key.serveCatalogModels) return 'not-catalog-mode';
   return getDirectByokModelChatApis(provider, model).includes(apiKind)
     ? 'serves'
     : 'unsupported-api-kind';
@@ -197,7 +240,7 @@ function createGatewayKeyDecider(
     if (!(await gatewayProviders).includes(providerId)) return 'model-unavailable';
     if (
       providerId === 'vercel-ai-gateway' &&
-      !(await canRouteToVercel(requestedModel, getRoutingProviderConfig))
+      !(await canRouteToVercel(requestedModel, await getRoutingProviderConfig()))
     ) {
       return 'provider-settings';
     }
@@ -213,40 +256,63 @@ function createGatewayKeyDecider(
 async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
   if (!inputs.loadKeys) return [];
   const { requestedModel, apiKind } = inputs;
-  const catalogModels = await getAllowedDirectByokCatalogModels(inputs);
+  const staticCatalogModels = await getAllowedDirectByokCatalogModels(
+    inputs,
+    await findDirectByokCatalogModels(requestedModel)
+  );
   const gatewayRoutedProviders = await getAllowedGatewayRoutedByokProviders(requestedModel, {
     includeGatewayKeys: true,
     getAllowedProviders: inputs.getAllowedProviders,
     onExcludedByPolicy: inputs.onExcludedByPolicy,
   });
-  if (catalogModels.length === 0 && gatewayRoutedProviders.length === 0) return [];
+  // The owner's private providers are only known from its keys, which a servable catalog id may need.
+  if (
+    staticCatalogModels.length === 0 &&
+    gatewayRoutedProviders.length === 0 &&
+    !(await isByokServableCatalogModelId(requestedModel))
+  ) {
+    return [];
+  }
 
   const keys = await inputs.loadKeys();
   const rank = createByokRouteRank(keys);
-  const steps = catalogModels.flatMap<KeyPlanStep>(catalogModel => {
+  const privateProviders = getByokPrivateProviders(keys);
+  const catalogModels = [
+    ...staticCatalogModels,
+    ...(privateProviders.length > 0
+      ? await getAllowedDirectByokCatalogModels(
+          inputs,
+          await findDirectByokCatalogModels(requestedModel, privateProviders)
+        )
+      : []),
+  ];
+  const steps: KeyPlanStep[] = [];
+  for (const catalogModel of catalogModels) {
     const key = keys.find(candidate => candidate.providerId === catalogModel.provider.id);
-    if (!key) return [];
-    return [
-      {
-        route: 'direct-byok',
-        ...catalogModel,
-        key,
-        routeOrder: rank(key.providerId),
-        decision: decideDirectByokKey(catalogModel, key, apiKind),
-      },
-    ];
-  });
+    if (!key) continue;
+    steps.push({
+      route: 'direct-byok',
+      ...catalogModel,
+      key,
+      routeOrder: rank(key.providerId),
+      decision: decideDirectByokKey(catalogModel, key, apiKind),
+    });
+  }
   const decideGatewayKey = createGatewayKeyDecider(requestedModel, inputs.getRoutingProviderConfig);
   for (const key of keys) {
     if (!gatewayRoutedProviders.includes(key.providerId)) continue;
     const routeOrder = rank(key.providerId);
     if (isGatewayUserByokProviderId(key.providerId)) {
+      // A gateway that does not offer the model never serves it, so whether the key is enabled is
+      // moot; otherwise a disabled key is reported as disabled.
+      const gatewayDecision = await decideGatewayKey(key.providerId);
       steps.push({
         route: 'gateway-byok',
         key,
         routeOrder,
         providerId: key.providerId,
-        decision: key.isEnabled ? await decideGatewayKey(key.providerId) : 'disabled',
+        decision:
+          key.isEnabled || gatewayDecision === 'model-unavailable' ? gatewayDecision : 'disabled',
       });
     } else {
       steps.push({
@@ -254,9 +320,7 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
         key,
         routeOrder,
         decision: key.isEnabled ? 'serves' : 'disabled',
-        ignoredByRequest:
-          key.isEnabled &&
-          inputs.requestIgnoredProviders.has(getVercelProviderIdForUserByok(key.providerId)),
+        ignoredByRequest: key.isEnabled && inputs.requestIgnoredProviders.has(key.providerId),
       });
     }
   }
@@ -275,8 +339,8 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
  *
  * - The keys come in the owner's route order, each with its decision.
  * - A "Sign in with ChatGPT" connection takes precedence over every key for an eligible OpenAI
- *   responses request, matching Claude linked billing. The request's `provider.ignore` does not
- *   move it.
+ *   Responses request. For other gateway APIs the same step checks whether using Kilo credits
+ *   requires fallback permission. The request's `provider.ignore` does not move it.
  * - A key the request ignores serves after every other key.
  * - BYOK requests are never billed to Kilo, so when no key serves a catalog id that a catalog-mode
  *   key serves over another API kind, the request fails with the unsupported-API error.

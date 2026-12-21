@@ -1,0 +1,292 @@
+import * as z from 'zod';
+
+import { AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
+import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts';
+import {
+  BreakdownOutputSchema,
+  DimensionSchema,
+  MAX_FILTER_VALUES,
+  MAX_SCOPE_ORGANIZATION_IDS,
+  MetricSchema,
+  refineUsageWindow,
+  SummaryOutputSchema,
+  TableOutputSchema,
+  TimeseriesOutputSchema,
+  UsageAnalyticsFiltersObjectSchema,
+  UsageAnalyticsFiltersSchema,
+} from '@/routers/usage-analytics-schemas';
+
+/**
+ * How task and subtask labels behave, published with every task dimension so
+ * API and MCP callers see it.
+ */
+export const TASK_LABELS_DESCRIPTION =
+  'Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.';
+
+/**
+ * What `taskLabelsAvailableSince` means. Output schemas are not published to
+ * MCP, so this text is also appended to the summaries of the three procedures.
+ */
+export const TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION =
+  'Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.';
+
+const TASK_LABELS_AVAILABLE_SINCE_FIELDS = {
+  taskLabelsAvailableSince: z.iso
+    .datetime()
+    .nullable()
+    .optional()
+    .describe(TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION),
+};
+
+/**
+ * How task and subtask filters behave, published with each filter field. The
+ * filters match the labels a read reports, including `unknown`.
+ */
+export const TASK_FILTER_DESCRIPTION =
+  'Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.';
+
+/** The label `unknown` usage is reported under, accepted as a filter value. */
+export const UNKNOWN_TASK_LABEL = 'unknown';
+
+function taskFilterValues<Label extends string>(labels: readonly Label[], meaning: string) {
+  return z
+    .array(z.enum([...labels, UNKNOWN_TASK_LABEL]))
+    .max(MAX_FILTER_VALUES)
+    .optional()
+    .describe(`${meaning} ${TASK_FILTER_DESCRIPTION}`);
+}
+
+/**
+ * The shared filters plus task and subtask filters. Values follow the
+ * append-only taxonomy of `@kilocode/usage-contracts`, so a new label changes
+ * the published enum, which the MCP catalog check catches.
+ */
+export const AutoRoutingFiltersSchema = UsageAnalyticsFiltersSchema.extend({
+  taskTypes: taskFilterValues(TASK_TYPE_LABELS, 'Only usage whose task label is one of these.'),
+  subtaskTypes: taskFilterValues(
+    SUBTASK_TYPE_LABELS,
+    'Only usage whose subtask label is one of these.'
+  ),
+  excludedTaskTypes: taskFilterValues(
+    TASK_TYPE_LABELS,
+    'Leave out usage whose task label is one of these.'
+  ),
+  excludedSubtaskTypes: taskFilterValues(
+    SUBTASK_TYPE_LABELS,
+    'Leave out usage whose subtask label is one of these.'
+  ),
+});
+export type AutoRoutingFilters = z.infer<typeof AutoRoutingFiltersSchema>;
+
+export const AutoRoutingTimeseriesOutputSchema = TimeseriesOutputSchema.extend(
+  TASK_LABELS_AVAILABLE_SINCE_FIELDS
+);
+export const AutoRoutingBreakdownOutputSchema = BreakdownOutputSchema.extend(
+  TASK_LABELS_AVAILABLE_SINCE_FIELDS
+);
+export const AutoRoutingTableOutputSchema = TableOutputSchema.extend(
+  TASK_LABELS_AVAILABLE_SINCE_FIELDS
+);
+
+export const AutoRoutingDimensionSchema = z.enum([
+  'taskType',
+  'subtaskType',
+  ...DimensionSchema.options,
+]);
+export type AutoRoutingDimension = z.infer<typeof AutoRoutingDimensionSchema>;
+
+export const AutoRoutingBreakdownDimensionSchema = z.enum([
+  ...AutoRoutingDimensionSchema.options,
+  'organization',
+]);
+export type AutoRoutingBreakdownDimension = z.infer<typeof AutoRoutingBreakdownDimensionSchema>;
+
+/** Enough rows for every subtask label and `unknown`. */
+export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = 100;
+
+export const AutoRoutingTimeseriesInputSchema = AutoRoutingFiltersSchema.extend({
+  metric: MetricSchema,
+  splitBy: AutoRoutingDimensionSchema.optional().describe(
+    `Splits the series by a task, subtask or usage dimension. ${TASK_LABELS_DESCRIPTION}`
+  ),
+});
+
+export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
+  dimension: AutoRoutingBreakdownDimensionSchema.describe(
+    `The task, subtask or usage dimension to rank. ${TASK_LABELS_DESCRIPTION}`
+  ),
+  metric: z.enum(['cost', 'requests', 'tokens']),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_SCOPE_ORGANIZATION_IDS)
+    .default(DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT)
+    .describe(
+      'Rows to return, largest first. The default includes every subtask label and `unknown`. At most 100, except for the organization dimension.'
+    ),
+}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
+  message: 'Limit cannot exceed 100 for this breakdown dimension',
+  path: ['limit'],
+});
+
+/** The Auto aliases the summary counts as Auto: the built-in Efficient and Frontier strategies. */
+export const AUTO_SELECTION_MODELS = ['kilo-auto/efficient', 'kilo-auto/frontier'] as const;
+
+/**
+ * How the summary splits usage by selection, published with it so API and MCP
+ * callers see it.
+ */
+export const USAGE_SELECTION_DESCRIPTION =
+  'Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.';
+
+export const UsageSelectionBucketSchema = z.object({
+  requestCount: z.number(),
+  costMicrodollars: z.number(),
+  errorCount: z.number(),
+  /** Cost per request, in the summary's cost source; zero for a bucket with no requests. */
+  costPerRequest: z.number(),
+  /** Requests that completed without a recorded error. */
+  requestsWithoutErrors: z.number(),
+});
+export type UsageSelectionBucket = z.infer<typeof UsageSelectionBucketSchema>;
+
+/** A bucket with its distinct users: the Auto, manual and unknown buckets. */
+export const UsageSelectionUserBucketSchema = UsageSelectionBucketSchema.extend({
+  distinctUsers: z
+    .number()
+    .describe(
+      'Users with usage in this bucket during the period, each counted once however many hours they were active. A user with usage in more than one bucket counts in each, so the bucket counts do not add up to the total `distinctUsers`; divide by that total for a share of users.'
+    ),
+});
+export type UsageSelectionUserBucket = z.infer<typeof UsageSelectionUserBucketSchema>;
+
+export const USAGE_SELECTIONS = ['auto', 'manual', 'unknown', 'classifier'] as const;
+export type UsageSelection = (typeof USAGE_SELECTIONS)[number];
+
+export const UsageSelectionBreakdownSchema = z
+  .object({
+    auto: UsageSelectionUserBucketSchema,
+    manual: UsageSelectionUserBucketSchema,
+    unknown: UsageSelectionUserBucketSchema,
+    classifier: UsageSelectionBucketSchema,
+  })
+  .describe(USAGE_SELECTION_DESCRIPTION);
+export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSchema>;
+
+/**
+ * The Usage summary's totals, without the free and BYOK request counts, which
+ * the routing rollup does not hold, and the selection split. Every bucket is
+ * present, zero-filled when it has no usage.
+ */
+export const AutoRoutingSummaryOutputSchema = SummaryOutputSchema.omit({
+  freeRequestCount: true,
+  byokRequestCount: true,
+}).extend({
+  usageSelection: UsageSelectionBreakdownSchema,
+});
+export type AutoRoutingSummaryOutput = z.infer<typeof AutoRoutingSummaryOutputSchema>;
+
+export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
+  groupBy: z
+    .array(AutoRoutingDimensionSchema)
+    .max(3)
+    .describe(`Up to three task, subtask or usage dimensions. ${TASK_LABELS_DESCRIPTION}`),
+  limit: z.number().int().min(1).max(10_000).default(1000),
+});
+
+/** How daily savings are estimated, published with the output and in the MCP summary. */
+export const DAILY_SAVINGS_DESCRIPTION =
+  'Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it.';
+
+/**
+ * At most 93 days. A window that starts mid-day spans up to 94 UTC days, so one read returns up to
+ * 94 daily cells per subtask and router.
+ */
+const MAX_DAILY_SAVINGS_WINDOW_MS = 93 * 24 * 60 * 60 * 1000;
+
+/** The analytics filters, read as billed cost per UTC day. */
+export const DailySavingsInputSchema = refineUsageWindow(
+  UsageAnalyticsFiltersObjectSchema.omit({
+    costSource: true,
+    granularity: true,
+    benchmarkProjects: true,
+  })
+).refine(
+  input => Date.parse(input.endDate) - Date.parse(input.startDate) <= MAX_DAILY_SAVINGS_WINDOW_MS,
+  {
+    message: 'The window cannot exceed 93 days',
+    path: ['endDate'],
+  }
+);
+
+const microdollars = (description: string) => z.number().nullable().describe(description);
+
+const DailySavingsCellSchema = z.object({
+  day: z.string().describe('UTC day, YYYY-MM-DD.'),
+  subtask: z.string().describe('Taxonomy route key, `taskType/subtaskType`.'),
+  router: z.enum(AUTO_ROUTERS),
+  answerCount: z
+    .number()
+    .nullable()
+    .describe('Confirmed Auto answers; null when the day has no covered hour.'),
+  billedCostMicrodollars: microdollars('Billed cost of those answers.'),
+  baselineCostMicrodollars: microdollars(
+    'Answers times the baseline cost per answer; null without an estimate.'
+  ),
+  savingsMicrodollars: microdollars('Baseline minus billed cost; null without an estimate.'),
+  cumulativeSavingsMicrodollars: microdollars(
+    'Running savings of this subtask and router from its first estimated day, carried over uncovered days; null before it.'
+  ),
+});
+
+const DailySavingsBaselineSchema = z.object({
+  router: z.enum(AUTO_ROUTERS),
+  model: z.string().optional().describe('The baseline model, present only for Kilo admins.'),
+  benchmarkVersion: z.string(),
+  minAccuracy: z.number().describe('The benchmark accuracy bar.'),
+  subtasks: z
+    .array(
+      z.object({
+        subtask: z.string(),
+        accuracy: z.number().describe('The baseline pair score.'),
+        costPerAnswerMicrodollars: z
+          .number()
+          .describe('The pair average benchmark cost, rounded to whole microdollars.'),
+      })
+    )
+    .describe('The subtasks of the returned cells that the baseline estimates.'),
+});
+
+export const DailySavingsOutputSchema = z
+  .object({
+    dataAvailableSince: z.iso
+      .datetime()
+      .nullable()
+      .describe('The first hour savings are estimated from; null when no hour is covered yet.'),
+    days: z.array(
+      z.object({
+        day: z.string(),
+        coveredHours: z.number(),
+        expectedHours: z.number().describe("The window's built hours in the day."),
+        partial: z.boolean(),
+      })
+    ),
+    cells: z
+      .array(DailySavingsCellSchema)
+      .describe('Every day for each subtask and router with answers.'),
+    notEstimatedCostMicrodollars: z
+      .number()
+      .describe(
+        'Billed cost of answers on covered days without an estimate: unknown subtask, an alias without a baseline router, no baseline pair, or an unavailable baseline. Answers before dataAvailableSince, and all answers when it is null, are not included.'
+      ),
+    baselines: z
+      .array(DailySavingsBaselineSchema)
+      .describe('A router without a baseline is left out.'),
+    baselineUnavailableReason: z
+      .enum(['spend', 'coverage', 'benchmark'])
+      .nullable()
+      .describe('Why no baseline could be read, retried after a minute; null when it was read.'),
+  })
+  .describe(DAILY_SAVINGS_DESCRIPTION);
+export type DailySavingsOutput = z.infer<typeof DailySavingsOutputSchema>;

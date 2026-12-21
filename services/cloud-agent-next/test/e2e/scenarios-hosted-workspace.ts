@@ -14,8 +14,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { computeDatabaseUrl, createDrizzleClient } from '@kilocode/db';
-import { createProfile } from '@kilocode/cloud-agent-profile';
 import {
   createHostedWorkspace,
   createHostedWorkspaceSession,
@@ -27,12 +25,14 @@ import {
 } from './client.js';
 import { cleanupRemoteSession } from './scenarios-shared.js';
 import {
-  awaitDurableTerminal,
   createOwnedSessionRegistry,
   createScenarioDeadline,
   sessionSandboxObservation,
-  type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
+import {
+  bootstrapHostedWorkspaceProfile,
+  requireDurableCompletion,
+} from './scenarios-hosted-workspace-support.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
 import type { SharedScenario } from './scenarios-shared.js';
@@ -42,44 +42,8 @@ import type { ScenarioEnvironment } from './scenario-capabilities.js';
 const HOSTED_WORKSPACE_TIMEOUT_MS = 25 * 60_000;
 const REMOTE_TURN_BUDGET_MS = 240_000;
 const REMOTE_TERMINAL_BUDGET_MS = 180_000;
-const PROFILE_CREATE_FAILED = 'persistent_profile_unavailable';
 const FINAL_ROOT_REJECTION_DEADLINE_MS = 30_000;
 const CLEANUP_REQUEST_TIMEOUT_MS = 30_000;
-
-/**
- * Poll the durable turn status inside one bounded scenario window. A cold
- * create can spend most of its budget preparing the container, so this repeats
- * the bounded durable read rather than relying on a single confirmation pass.
- */
-async function requireDurableCompletion(
-  deadline: ScenarioDeadline,
-  config: DriverConfig,
-  session: { cloudAgentSessionId: string },
-  messageId: string,
-  label: string
-): Promise<void> {
-  const status = await deadline.within(
-    `${label} durable`,
-    async signal => {
-      for (;;) {
-        const current = await awaitDurableTerminal(
-          config,
-          session.cloudAgentSessionId,
-          messageId,
-          Math.min(REMOTE_TERMINAL_BUDGET_MS, deadline.remaining(`${label} durable`)),
-          signal
-        );
-        if (current === 'completed' || current === 'failed' || current === 'interrupted') {
-          return current;
-        }
-      }
-    },
-    REMOTE_TERMINAL_BUDGET_MS
-  );
-  if (status !== 'completed') {
-    throw new Error(`${label} turn durable status=${status}`);
-  }
-}
 
 /**
  * Deletion cleanup must run against whatever roots remain. Session operations
@@ -140,29 +104,11 @@ export async function runHostedWorkspaceSessions(
 
   try {
     assertScenarioPreconditions(scenarioConfig, args.api);
-    const databaseUrl =
-      env.database?.url ?? (env.profile === 'local' ? computeDatabaseUrl() : undefined);
-    if (!databaseUrl) throw new Error(PROFILE_CREATE_FAILED);
-
-    const client = createDrizzleClient({
-      connectionString: databaseUrl,
-      poolConfig: { max: 1 },
-      ssl: false,
+    const { profileId } = await bootstrapHostedWorkspaceProfile({
+      env,
+      userId: scenarioConfig.user.id,
+      profileName: `e2e-hosted-workspace-${runId}`,
     });
-    let profileId: string;
-    try {
-      const profile = await createProfile(
-        client.db,
-        { type: 'user', id: scenarioConfig.user.id },
-        scenarioConfig.user.id,
-        `e2e-hosted-workspace-${runId}`
-      );
-      profileId = profile.id;
-    } catch (error) {
-      throw new Error(`${PROFILE_CREATE_FAILED}: ${String(error)}`);
-    } finally {
-      await client.pool.end().catch(() => undefined);
-    }
 
     const rootMarkers = {
       create: `hw-create-${runId}`,
@@ -193,7 +139,15 @@ export async function runHostedWorkspaceSessions(
         `create returned cloudAgentSessionId=${created.cloudAgentSessionId}; expected workspace_*`
       );
     }
-    await requireDurableCompletion(deadline, scenarioConfig, created, created.messageId, 'create');
+    await requireDurableCompletion(
+      deadline,
+      scenarioConfig,
+      created,
+      created.messageId,
+      'create',
+      REMOTE_TERMINAL_BUDGET_MS,
+      REMOTE_TERMINAL_BUDGET_MS
+    );
     const rootSnapshot = await deadline.within('root snapshot', signal =>
       getSessionSnapshot(scenarioConfig, created.cloudAgentSessionId, signal)
     );
@@ -238,7 +192,9 @@ export async function runHostedWorkspaceSessions(
       scenarioConfig,
       firstSibling,
       firstSibling.messageId,
-      'first sibling'
+      'first sibling',
+      REMOTE_TERMINAL_BUDGET_MS,
+      REMOTE_TERMINAL_BUDGET_MS
     );
     const firstSiblingSnapshot = await deadline.within('first sibling snapshot', signal =>
       getSessionSnapshot(scenarioConfig, firstSibling.cloudAgentSessionId, signal)
@@ -274,7 +230,9 @@ export async function runHostedWorkspaceSessions(
       scenarioConfig,
       secondSibling,
       secondSibling.messageId,
-      'second sibling'
+      'second sibling',
+      REMOTE_TERMINAL_BUDGET_MS,
+      REMOTE_TERMINAL_BUDGET_MS
     );
 
     const catalogBefore = await deadline.within('catalog before delete', signal =>

@@ -1,7 +1,11 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only'; // This file imports the database and can therefore only be used on the server side.
 import Stripe from 'stripe';
-import { client, invalidateStripePaymentMethodCache } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  getStripeClient,
+  invalidateStripePaymentMethodCache,
+} from '@kilocode/web-shared/lib/stripe-client';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
 import {
   getStripeChargeInvoice,
   getStripeInvoiceChargeId,
@@ -57,7 +61,11 @@ import type { StripeConfig } from '@kilocode/web-shared/lib/credits';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import type { PaidCreditGrant } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import { processTopupForOrganization } from '@/lib/organizations/organization-billing';
+import {
+  getOrganizationPaymentTrustMetadata,
+  processTopupForOrganization,
+  type OrganizationPaymentTrustMetadata,
+} from '@/lib/organizations/organization-billing';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   STRIPE_SUB_QUERY_STRING_KEY,
@@ -65,6 +73,14 @@ import {
 } from '@kilocode/web-shared/lib/organizations/constants';
 import type { SubscriptionMetadata } from '@/lib/organizations/organization-seats';
 import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  handlePaidSeatCoverageChargeRefundEvent,
+  handlePaidSeatCoverageCreditNoteEvent,
+  handlePaidSeatCoverageDisputeByIdEvent,
+  handlePaidSeatCoverageDisputeEvent,
+  handlePaidSeatCoverageInvoiceEvent,
+  handlePaidSeatCoverageSubscriptionEvent,
+} from '@/lib/organizations/paid-seat-coverage';
 import {
   handleKiloPassInvoicePaid,
   handleKiloPassSubscriptionEvent,
@@ -79,8 +95,10 @@ import {
   KILO_PASS_TERMINAL_SCHEDULE_STATUSES,
   maybeMapStripeScheduleStatusToDb,
 } from '@/lib/kilo-pass/scheduled-change-release';
-import { invoiceLooksLikeKiloPassByPriceId } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
-import { invoiceLooksLikeOrganizationKiloPass } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
+import {
+  classifyKiloPassInvoice,
+  invoiceLooksLikeOrganizationKiloPass,
+} from '@/lib/kilo-pass/stripe-invoice-classifier.server';
 import {
   attachPreparedOrganizationKiloPassServiceFee,
   discardStagedOrganizationKiloPassServiceFeeItem,
@@ -99,7 +117,6 @@ import {
   releaseCancellationSchedule,
   scheduleToReleaseBeforeSeatUpdate,
 } from '@/lib/kilo-pass-org/cancellation-schedule';
-import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import {
   handleKiloClawSubscriptionCreated,
   handleKiloClawSubscriptionUpdated,
@@ -136,12 +153,13 @@ import {
   isKiloOwnedAutoTopUpInvoice,
   mergeServiceFeeCommercialMetadata,
   prepareTopUpCheckoutFee,
-  resolveFixedUsdPriceUnitAmount,
+  resolveFixedUsdPriceDetails,
   settleTrustedAutoTopUpInvoice,
   settleTrustedTopUpCharge,
   type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import type { ServiceFeeAssessmentStore } from '@kilocode/web-shared/lib/service-fees/assessments';
+import type { ServiceFeeTaxPrincipal } from '@kilocode/web-shared/lib/service-fees/tax';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { handleKiloPassInvoiceCreated } from '@/lib/service-fees/invoice-created';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
@@ -173,22 +191,26 @@ function getAffiliateDisputeSaleKind(invoice: Stripe.Invoice): AffiliateDisputeS
     return 'kiloclaw';
   }
 
-  const kiloPassMetadata = getKiloPassMetadataFromStripeMetadata(
-    invoice.parent?.subscription_details?.metadata
-  );
-  if (invoiceLooksLikeKiloPassByPriceId(invoice) || kiloPassMetadata !== null) {
+  if (classifyKiloPassInvoice(invoice) !== null) {
     return 'kilo-pass';
   }
 
   return null;
 }
 
-async function getAffiliateDisputeChargeContext(
+async function resolveAdverseChargeInvoice(
   chargeId: string,
   preFetchedCharge?: Stripe.Charge
-): Promise<AffiliateDisputeChargeContext | null> {
+): Promise<Stripe.Invoice | null> {
+  const client = await getStripeClient();
   const charge = preFetchedCharge ?? (await client.charges.retrieve(chargeId));
-  const invoice = await getStripeChargeInvoice(client, charge);
+  return getStripeChargeInvoice(client, charge);
+}
+
+async function getAffiliateDisputeChargeContext(
+  chargeId: string,
+  invoice: Stripe.Invoice | null
+): Promise<AffiliateDisputeChargeContext | null> {
   if (!invoice) {
     return null;
   }
@@ -205,12 +227,7 @@ async function getAffiliateDisputeChargeContext(
   };
 }
 
-async function suspendOrganizationKiloPassForAdverseCharge(
-  chargeId: string,
-  preFetchedCharge?: Stripe.Charge
-) {
-  const charge = preFetchedCharge ?? (await client.charges.retrieve(chargeId));
-  const invoice = await getStripeChargeInvoice(client, charge);
+async function suspendOrganizationKiloPassForAdverseCharge(invoice: Stripe.Invoice | null) {
   if (invoice && invoiceLooksLikeOrganizationKiloPass(invoice)) {
     await handleOrganizationKiloPassPaymentAdverseForInvoice(invoice);
   }
@@ -224,7 +241,12 @@ function stripeReferenceId(reference: StripeReference): string | undefined {
   return reference?.id || undefined;
 }
 
-type BouncerCreditOwner = { userId: string; orgId: string | null };
+type BouncerCreditOwner = {
+  userId: string;
+  orgId: string | null;
+  /** The organization family's established-organization answer; absent for a personal payer. */
+  trustedOrganization?: boolean;
+};
 
 /**
  * Resolves the bouncer payer for a webhook charge or invoice: the metadata actor/org when present,
@@ -253,6 +275,7 @@ async function resolveBouncerCreditOwner(params: {
     return {
       userId: actorUserId,
       orgId: family?.payerRootOrganizationId ?? params.organizationId,
+      trustedOrganization: family?.payerTrustedOrganization,
     };
   }
   if (params.kiloUserId) {
@@ -272,6 +295,7 @@ async function resolveBouncerCreditOwner(params: {
   return {
     userId: organization.created_by_kilo_user_id,
     orgId: family?.payerRootOrganizationId ?? organization.id,
+    trustedOrganization: family?.payerTrustedOrganization,
   };
 }
 
@@ -325,6 +349,7 @@ async function reportWebhookCreditEvent(
 /** The card fingerprint of a charge, or null when the charge cannot be read. */
 async function bouncerCardFingerprintForChargeId(chargeId: string): Promise<string | null> {
   try {
+    const client = await getStripeClient();
     const charge = await client.charges.retrieve(chargeId);
     return charge.payment_method_details?.card?.fingerprint ?? null;
   } catch {
@@ -337,6 +362,7 @@ async function bouncerCardFingerprintForPaymentMethodId(
   paymentMethodId: string
 ): Promise<string | null> {
   try {
+    const client = await getStripeClient();
     const paymentMethod = await client.paymentMethods.retrieve(paymentMethodId);
     return paymentMethod.card?.fingerprint ?? null;
   } catch {
@@ -394,6 +420,7 @@ async function expireOpenCheckoutSessionsForDeclinedCharge(params: {
   customerId: string | null;
   paymentIntentId: string | null;
 }): Promise<void> {
+  const client = await getStripeClient();
   if (params.customerId) {
     const listed = await client.checkout.sessions.list(
       {
@@ -453,6 +480,7 @@ async function enforceDeclinedChargeStanding(params: {
       requestId: params.requestId,
       accountId: bouncerAccountId(params.payer.userId, params.payer.orgId),
       userId: params.payer.userId,
+      trustedOrganization: params.payer.trustedOrganization,
     });
     if (!verdict?.enforced) return;
     await expireOpenCheckoutSessionsForDeclinedCharge({
@@ -592,6 +620,8 @@ export type StripeTopupMetadata = {
   type?: string;
   kiloUserId?: User['id'];
   organizationId?: Organization['id'] | null;
+  /** The root organization of the payer's family, for an organization purchase. */
+  rootOrganizationId?: Organization['id'];
   amountCents?: string;
   paid_credit_policy?: string;
   serviceFeeAssessmentKey?: string;
@@ -601,7 +631,7 @@ export type StripeTopupMetadata = {
   serviceFeeOrganizationId?: string;
 };
 
-function createStripeTopUpFeeDeps(): ServiceFeeCheckoutDependencies {
+function createStripeTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
   const stores = createServiceFeeStores();
   return {
     store: stores.assessments,
@@ -685,33 +715,6 @@ async function isKiloPassInvoiceStoreManaged(input: {
   return Boolean(row && row.payment_provider !== KiloPassPaymentProvider.Stripe);
 }
 
-export async function detachAllPaymentMethods(user: User) {
-  const paymentMethods = await client.paymentMethods.list({
-    customer: user.stripe_customer_id,
-    type: 'card',
-  });
-
-  await Promise.all(
-    (paymentMethods?.data || []).map(async paymentMethod => {
-      console.log(`Detaching payment method for user ${user.id}`, paymentMethod);
-      await client.paymentMethods.detach(paymentMethod.id);
-    })
-  );
-  // Cards changed for this customer; the next payment-method read must ask
-  // Stripe again instead of serving the answer cached before the removal.
-  invalidateStripePaymentMethodCache(user.stripe_customer_id);
-
-  // Also clear auto-top-up settings
-  await db
-    .update(kilocode_users)
-    .set({
-      auto_top_up_enabled: false,
-    })
-    .where(eq(kilocode_users.id, user.id));
-
-  await db.delete(auto_top_up_configs).where(eq(auto_top_up_configs.owned_by_user_id, user.id));
-}
-
 export async function ensurePaymentMethodStored(
   kiloUserId: string,
   paymentMethod: Stripe.PaymentMethod,
@@ -720,67 +723,47 @@ export async function ensurePaymentMethodStored(
 ): Promise<PaymentMethod | null> {
   const { http_user_agent: _http_user_agent, ...headersWithoutUserAgent } = headers;
 
-  const currentPaymentMethod = await db.query.payment_methods.findFirst({
-    where: and(
-      eq(payment_methods.user_id, kiloUserId),
-      eq(payment_methods.stripe_id, paymentMethod.id),
-      organizationId ? eq(payment_methods.organization_id, organizationId) : undefined
-    ), // ... but explicitly DON'T check deleted_at
-  });
-
-  if (currentPaymentMethod) {
-    // Update with concurrency check using timestamp range; and some fuzziness likely due to JS date inaccuracy
-    const updated_at_ms = new Date(currentPaymentMethod.updated_at).getTime();
-    const updateResult = await db
-      .update(payment_methods)
-      .set({
-        ...headersWithoutUserAgent,
-        ...asDbPaymentMethodProps(paymentMethod),
-        deleted_at: null,
-      })
-      .where(
-        and(
-          eq(payment_methods.id, currentPaymentMethod.id),
-          sql`tstzrange(${new Date(updated_at_ms - 10).toISOString()}, ${new Date(updated_at_ms + 10).toISOString()}, '[]') @> updated_at`
-        )
-      )
-      .returning();
-
-    if (updateResult.length !== 1)
-      throw new Error(
-        `Failed to update payment method for user ${kiloUserId} with id ${currentPaymentMethod.id}; CONCURRENT UPDATE DETECTED!`
-      );
-
-    return updateResult[0];
-  }
-
   // Check if fingerprint exists for other users
   const eligible_for_free_credits = await isCardFingerprintEligibleForFreeCredits(
     paymentMethod.card?.fingerprint,
     kiloUserId
   );
 
+  const now = new Date().toISOString();
   const newPaymentMethod = {
     id: randomUUID(),
     ...headersWithoutUserAgent,
     ...asDbPaymentMethodProps(paymentMethod),
     user_id: kiloUserId,
     eligible_for_free_credits: eligible_for_free_credits,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
     deleted_at: null,
     organization_id: organizationId ?? null, // Allow organization_id to be optional
   };
 
   try {
-    await db.insert(payment_methods).values(newPaymentMethod);
+    const upserted = await db
+      .insert(payment_methods)
+      .values(newPaymentMethod)
+      .onConflictDoUpdate({
+        target: [payment_methods.user_id, payment_methods.stripe_id],
+        set: {
+          ...headersWithoutUserAgent,
+          ...asDbPaymentMethodProps(paymentMethod),
+          deleted_at: null,
+          updated_at: now,
+          organization_id: organizationId ?? sql`${payment_methods.organization_id}`,
+        },
+      })
+      .returning();
     logExceptInTest(
       'Payment method attached and saved for ' +
         kiloUserId +
         'with fingerprint ' +
         newPaymentMethod.stripe_fingerprint
     );
-    return newPaymentMethod;
+    return upserted[0];
   } catch (error) {
     const context = {
       tags: { source: 'stripe_payment_method_storage' },
@@ -901,6 +884,7 @@ async function handleAutoTopUpSetup(
       // Include the predicate so Postgres can match the conflict target.
       targetWhere: sql`${auto_top_up_configs.owned_by_user_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   // Enable auto-top-up for the user
   await db
@@ -981,6 +965,7 @@ async function handleOrgAutoTopUpSetup(
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
     });
+  invalidatePaymentMethodInfoCache(paymentMethodId);
 
   await db
     .update(organizations)
@@ -1005,7 +990,9 @@ async function handleSuccessfulCharge(
   const paymentIntentUnion = toNonNullish(event.data.object.payment_intent);
   const paymentIntent =
     typeof paymentIntentUnion === 'string'
-      ? await client.paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
+      ? await (
+          await getStripeClient()
+        ).paymentIntents.retrieve(paymentIntentUnion, { expand: ['payment_method'] })
       : paymentIntentUnion;
 
   await handleSuccessfulChargeWithPayment(event.data.object, paymentIntent);
@@ -1019,7 +1006,8 @@ export async function handleSuccessfulChargeWithPayment(
   // NOTE: (bmc) PLEASE NOTE this is called for ALL successful charges, including subscriptions and org purchases
   // the user topup flow and credit application stuff should only apply the charge is not from an organization
   const config: StripeConfig = { type: 'stripe', stripe_payment_id: charge.id };
-  const feeDeps = createStripeTopUpFeeDeps();
+  const client = await getStripeClient();
+  const feeDeps = createStripeTopUpFeeDeps(client);
 
   const organizationId = paymentIntent.metadata.organizationId;
   const kiloUserId = paymentIntent.metadata.kiloUserId;
@@ -1205,7 +1193,7 @@ export async function getStripeInvoices(
     };
   }
 
-  const invoices = await client.invoices.list(listParams);
+  const invoices = await (await getStripeClient()).invoices.list(listParams);
   const invoiceData: Stripe.Invoice[] = invoices.data;
 
   return mapStripeInvoicesToUnified(invoiceData);
@@ -1267,7 +1255,7 @@ export async function getStripeInvoicesPage(
     listParams.starting_after = startingAfter;
   }
 
-  const invoices = await client.invoices.list(listParams);
+  const invoices = await (await getStripeClient()).invoices.list(listParams);
   const entries = mapStripeInvoicesToUnified(invoices.data);
   const lastInvoice = invoices.data[invoices.data.length - 1];
 
@@ -1288,6 +1276,9 @@ async function handlePaymentMethodEvent(
     | Stripe.PaymentMethodUpdatedEvent
 ) {
   const paymentMethod = event.data.object;
+  // Any payment method change invalidates the cached card details (and marks stale in-flight
+  // lookups so they cannot repopulate the cache).
+  invalidatePaymentMethodInfoCache(paymentMethod.id);
   if (event.type === 'payment_method.detached') {
     await db
       .update(payment_methods)
@@ -1354,6 +1345,7 @@ async function syncStripeDisputeCaseFromWebhook(params: {
     return { chargeId, disputeCharge: null };
   }
 
+  const client = await getStripeClient();
   let disputeCharge: DisputeChargeWithInvoice;
   try {
     disputeCharge = await client.charges.retrieve(chargeId);
@@ -1390,7 +1382,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       // One payment is reported once: a charge tied to an invoice is reported by the
       // `invoice.paid` case below, and a standalone charge (the top-up and auto-top-up setup
       // charges this handler credits) is reported here.
-      const chargeInvoice = await getStripeChargeInvoice(client, charge);
+      const chargeInvoice = await getStripeChargeInvoice(await getStripeClient(), charge);
       if (!chargeInvoice) {
         await reportWebhookCreditEvent(
           {
@@ -1417,6 +1409,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       if (isKiloOwnedAutoTopUpInvoice(invoice)) {
         break;
       }
+      const client = await getStripeClient();
       try {
         const stores = createServiceFeeStores();
         await handleKiloPassInvoiceCreated({
@@ -1454,21 +1447,30 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       if (invoiceLooksLikeOrganizationKiloPass(invoice)) {
         await endPendingOrganizationKiloPassForTerminalInvoice(invoice);
       }
+      await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;
     }
 
     case 'invoice.paid': {
       const invoice = event.data.object;
+      const client = await getStripeClient();
 
       // Bouncer: one `charge.succeeded` per invoice-backed payment (subscription invoices and
       // auto top-up invoices). A one-time checkout charge has no invoice and is reported by the
       // `charge.succeeded` case above, so gating on the invoice kind keeps one payment to one event.
+      let settledInvoiceChargeId: string | null | undefined;
+      const resolveSettledInvoiceChargeId = async (): Promise<string | null> => {
+        if (settledInvoiceChargeId === undefined) {
+          settledInvoiceChargeId = await getStripeInvoiceChargeId(client, invoice);
+        }
+        return settledInvoiceChargeId;
+      };
       const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
       const isAutoTopUpInvoice =
         invoice.metadata?.type === 'auto-topup' || invoice.metadata?.type === 'org-auto-topup';
       if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
-        const invoiceChargeId = await getStripeInvoiceChargeId(client, invoice);
+        const invoiceChargeId = await resolveSettledInvoiceChargeId();
         await reportWebhookCreditEvent(
           {
             kiloUserId: invoice.metadata?.kiloUserId ?? subscriptionMetadata?.kiloUserId,
@@ -1488,18 +1490,15 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       // Kilo Pass invoice.paid events should be routed to the Kilo Pass handler first.
       // If it is a Kilo Pass invoice, no other invoice.paid handler should run.
-      const isOrganizationKiloPass = invoiceLooksLikeOrganizationKiloPass(invoice);
-      const isKiloPassByPriceId = invoiceLooksLikeKiloPassByPriceId(invoice);
-      const isKiloPassByInvoiceMetadata =
-        getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) !==
-        null;
+      const kiloPassInvoiceKind = classifyKiloPassInvoice(invoice);
 
-      if (isOrganizationKiloPass) {
+      if (kiloPassInvoiceKind === 'organization') {
         await handleOrganizationKiloPassInvoicePaid({ invoice });
+        await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
         break;
       }
 
-      if (isKiloPassByPriceId || isKiloPassByInvoiceMetadata) {
+      if (kiloPassInvoiceKind === 'personal') {
         await handleKiloPassInvoicePaid({ eventId: event.id, invoice, stripe: client });
         break;
       }
@@ -1514,7 +1513,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const isOrgAutoTopup = invoice.metadata?.type === 'org-auto-topup';
 
       if (isUserAutoTopup || isOrgAutoTopup) {
-        const chargeId = await getStripeInvoiceChargeId(client, invoice);
+        const chargeId = await resolveSettledInvoiceChargeId();
         if (!chargeId) {
           throw new Error(`Paid auto-top-up invoice ${invoice.id} has no settled charge`);
         }
@@ -1546,7 +1545,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
               chargeId,
               kiloUserId: user.id,
               flow: 'personal_auto_top_up',
-              deps: createStripeTopUpFeeDeps(),
+              deps: createStripeTopUpFeeDeps(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -1618,7 +1617,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
                 initiatingUserId === SYSTEM_AUTO_TOP_UP_USER_ID ? undefined : initiatingUserId,
               organizationId,
               flow: 'organization_auto_top_up',
-              deps: createStripeTopUpFeeDeps(),
+              deps: createStripeTopUpFeeDeps(client),
             });
             if (!settlement.shouldCredit) {
               break;
@@ -1666,6 +1665,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
+      await handlePaidSeatCoverageInvoiceEvent({ invoice, eventCreated: event.created });
       break;
     }
 
@@ -1689,15 +1689,23 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }
       );
 
+      await handlePaidSeatCoverageDisputeEvent({
+        charge: disputeCharge,
+        eventCreated: event.created,
+      });
+
       if (!chargeId) {
         break;
       }
 
-      await suspendOrganizationKiloPassForAdverseCharge(chargeId, disputeCharge ?? undefined);
-
-      const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
+      const adverseInvoice = await resolveAdverseChargeInvoice(
         chargeId,
         disputeCharge ?? undefined
+      );
+      await suspendOrganizationKiloPassForAdverseCharge(adverseInvoice);
+      const affiliateDisputeCharge = await getAffiliateDisputeChargeContext(
+        chargeId,
+        adverseInvoice
       );
       if (!affiliateDisputeCharge) {
         break;
@@ -1748,6 +1756,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         dispute,
       });
 
+      await handlePaidSeatCoverageDisputeEvent({
+        charge: disputeCharge,
+        eventCreated: event.created,
+      });
+
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the
       // canonical terminal event (Stripe also emits `charge.dispute.updated` for the same status
       // change), so reporting only on `closed` keeps one win to one event. Reuse the disputed
@@ -1773,45 +1786,63 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
+      const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
       const feeRefund = await observeServiceFeeChargeRefunded({
         store: createServiceFeeStores().assessments,
         charge: { ...charge, invoice: invoice?.id ?? null },
         stripe: client,
       });
-      if (
-        feeRefund.assessment &&
+      const feeAssessment = feeRefund.assessment;
+      const feeOnlyRefund =
+        feeAssessment !== null &&
         (await isServiceFeeOnlyRefundedCharge({
           charge,
-          chargedFeeMinor: feeRefund.assessment.chargedFeeMinor,
+          chargedFeeMinor: feeAssessment.chargedFeeMinor,
           stripe: client,
-        }))
-      ) {
-        break;
+        }));
+      if (!feeOnlyRefund) {
+        await suspendOrganizationKiloPassForAdverseCharge(invoice);
+        const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
+        if (referralAdverseCharge?.saleKind === 'kilo-pass') {
+          await markPersonalKiloPassReferralPaymentAdverse({
+            sourcePaymentId: referralAdverseCharge.invoiceId,
+            paymentProvider: ImpactReferralPaymentProvider.Stripe,
+            reason: 'refund',
+            occurredAt: new Date(charge.created * 1000),
+          });
+        }
       }
-      await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
-      if (!referralAdverseCharge) {
-        break;
-      }
-
-      if (referralAdverseCharge.saleKind === 'kilo-pass') {
-        await markPersonalKiloPassReferralPaymentAdverse({
-          sourcePaymentId: referralAdverseCharge.invoiceId,
-          paymentProvider: ImpactReferralPaymentProvider.Stripe,
-          reason: 'refund',
-          occurredAt: new Date(charge.created * 1000),
-        });
-      }
+      await handlePaidSeatCoverageChargeRefundEvent({
+        invoice,
+        eventCreated: event.created,
+        stripe: client,
+      });
       break;
     }
 
     case 'credit_note.created':
     case 'credit_note.updated': {
+      const stripe = await getStripeClient();
       await observeServiceFeeCreditNote({
         store: createServiceFeeStores().assessments,
         creditNote: event.data.object,
-        stripe: client,
+        stripe,
+      });
+      await handlePaidSeatCoverageCreditNoteEvent({
+        creditNote: event.data.object,
+        eventCreated: event.created,
+        stripe,
+      });
+      break;
+    }
+
+    case 'credit_note.voided': {
+      const stripe = await getStripeClient();
+      await handlePaidSeatCoverageCreditNoteEvent({
+        creditNote: event.data.object,
+        eventCreated: event.created,
+        stripe,
       });
       break;
     }
@@ -1825,8 +1856,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         break;
       }
 
-      await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
+      const client = await getStripeClient();
+      const invoice = await getStripeChargeInvoice(client, charge);
+      await suspendOrganizationKiloPassForAdverseCharge(invoice);
+      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);
       if (!referralAdverseCharge) {
         break;
       }
@@ -1852,6 +1885,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.request?.idempotency_key ?? event.id,
           true
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (createdSubType === 'kilo-pass') {
@@ -1882,6 +1919,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.request?.idempotency_key ?? event.id,
           true
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
       } else {
         warnExceptInTest(
           `Unrecognized subscription metadata type "${createdSubType}" for subscription ${event.data.object.id}, discarding`
@@ -1898,6 +1939,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.data.object,
           event.request?.idempotency_key ?? event.id
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
         break;
       }
       if (updatedSubType === 'kilo-pass') {
@@ -1933,6 +1978,10 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           event.data.object,
           event.request?.idempotency_key ?? event.id
         );
+        await handlePaidSeatCoverageSubscriptionEvent({
+          subscription: event.data.object,
+          eventCreated: event.created,
+        });
       } else {
         warnExceptInTest(
           `Unrecognized subscription metadata type "${updatedSubType}" for subscription ${event.data.object.id}, discarding`
@@ -2060,6 +2109,18 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         store: createServiceFeeStores().assessments,
         dispute,
       });
+      await handlePaidSeatCoverageDisputeByIdEvent({
+        dispute,
+        eventCreated: event.created,
+      });
+      break;
+    }
+
+    case 'charge.dispute.funds_reinstated': {
+      await handlePaidSeatCoverageDisputeByIdEvent({
+        dispute: event.data.object,
+        eventCreated: event.created,
+      });
       break;
     }
 
@@ -2158,7 +2219,8 @@ export async function createAutoTopUpSetupCheckoutSession(
 ): Promise<string | null> {
   const amountDollars = amountCents / 100;
   const paidCreditTerms = getPaidCreditTerms('stripe');
-  const feeDeps = createStripeTopUpFeeDeps();
+  const client = await getStripeClient();
+  const feeDeps = createStripeTopUpFeeDeps(client);
   const prepared = await prepareTopUpCheckoutFee({
     flow: 'personal_auto_top_up_setup',
     principalMinor: amountCents,
@@ -2246,15 +2308,30 @@ export async function getStripeTopUpCheckoutUrl(
   /** Bouncer context; omit it to create the session without a `charge.attempted` report. */
   attempt?: ChargeAttemptContext
 ): Promise<string | null> {
-  const feeDeps = createStripeTopUpFeeDeps();
+  const client = await getStripeClient();
+  const trustMetadata = organizationId
+    ? await getOrganizationPaymentTrustMetadata(organizationId)
+    : {};
+  const feeDeps = createStripeTopUpFeeDeps(client);
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const defaultPriceId = amount ? null : getEnvVariable('STRIPE_TOP_UP_PRICE_ID');
-  const principalMinor = amount
-    ? Math.round(amount * 100)
-    : await resolveFixedUsdPriceUnitAmount({
-        stripe: client,
-        priceId: defaultPriceId as string,
-      });
+  let principalMinor: number;
+  let taxPrincipal: ServiceFeeTaxPrincipal;
+  if (amount) {
+    principalMinor = Math.round(amount * 100);
+    taxPrincipal = { kind: 'inline' };
+  } else {
+    const priceDetails = await resolveFixedUsdPriceDetails({
+      stripe: client,
+      priceId: defaultPriceId as string,
+    });
+    principalMinor = priceDetails.unitAmount;
+    taxPrincipal = {
+      kind: 'price',
+      priceId: defaultPriceId as string,
+      taxBehavior: priceDetails.taxBehavior,
+    };
+  }
   const principalLine = amount
     ? {
         price_data: {
@@ -2287,7 +2364,7 @@ export async function getStripeTopUpCheckoutUrl(
     kiloUserId,
     organizationId: organizationId ?? undefined,
     stripeCustomerId: stripeCustomerId ?? undefined,
-    taxPrincipal: defaultPriceId ? { kind: 'price', priceId: defaultPriceId } : { kind: 'inline' },
+    taxPrincipal,
     deps: feeDeps,
   });
 
@@ -2341,6 +2418,7 @@ export async function getStripeTopUpCheckoutUrl(
           kiloUserId,
           paid_credit_policy: paidCreditTerms,
           ...(organizationId ? { organizationId } : {}),
+          ...trustMetadata,
         },
         prepared.commercialMetadata
       ),
@@ -2352,6 +2430,7 @@ export async function getStripeTopUpCheckoutUrl(
             organizationId: organizationId ?? null,
             amountCents: String(principalMinor),
             paid_credit_policy: paidCreditTerms,
+            ...trustMetadata,
           } satisfies StripeTopupMetadata,
           prepared.commercialMetadata
         ),
@@ -2372,7 +2451,9 @@ export async function getStripeTopUpCheckoutUrl(
 export async function getSubscriptionsForStripeCustomerId(
   customerId: string
 ): Promise<Stripe.Subscription[]> {
-  const subscriptions = await client.subscriptions.list({
+  const subscriptions = await (
+    await getStripeClient()
+  ).subscriptions.list({
     customer: customerId,
   });
 
@@ -2443,14 +2524,16 @@ export async function getStripeSeatsCheckoutUrl(
   const { kiloUserId, stripeCustomerId, quantity, organizationId, cancelUrl, plan, billingCycle } =
     props;
 
-  const subscriptionMetadata: SubscriptionMetadata = {
+  const subscriptionMetadata: SubscriptionMetadata & OrganizationPaymentTrustMetadata = {
     type: 'seats',
     kiloUserId,
     organizationId,
     seats: quantity,
     planType: plan,
+    ...(await getOrganizationPaymentTrustMetadata(organizationId)),
   };
 
+  const client = await getStripeClient();
   try {
     const priceId = getPriceIdForPlanAndCycle(plan, billingCycle);
 
@@ -2524,6 +2607,7 @@ export async function getStripeSeatsCheckoutUrl(
 }
 
 export async function retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+  const client = await getStripeClient();
   const subscription: Stripe.Subscription = await client.subscriptions.retrieve(subscriptionId, {
     expand: ['schedule'],
   });
@@ -2535,7 +2619,9 @@ export async function handleStopCancellation(
 ): Promise<{ success: boolean; message: string }> {
   const idempotencyKey = `sub-stop-cancel-${randomUUID()}`;
 
-  const sub = await client.subscriptions.update(
+  const sub = await (
+    await getStripeClient()
+  ).subscriptions.update(
     subscriptionStripeId,
     {
       cancel_at_period_end: false,
@@ -2558,6 +2644,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   // Stripe may reject the update, in which case we release the schedule and
   // retry. This avoids silently dropping a pending billing-cycle change when
   // the cancel itself is the step that fails (Subscription Lifecycle 4).
+  const client = await getStripeClient();
   let idempotencyKey = `sub-cancel-${randomUUID()}`;
   let sub: Stripe.Subscription;
   try {
@@ -2650,6 +2737,7 @@ export async function handleUpdateSeatCount(
   const idempotencyKey = `sub-update-${randomUUID()}`;
   const now = feeDeps.now ?? new Date();
   const prorationDate = Math.floor(now.getTime() / 1000);
+  const client = await getStripeClient();
   const subscription = await client.subscriptions.retrieve(subscriptionStripeId);
 
   // Find the paid seat item by known price ID, not blindly using items[0]
@@ -2926,6 +3014,7 @@ export async function handleUpdateSeatCount(
   if (isIncreasingSeats && organizationPassItem && invoiceObj?.status === 'paid') {
     const reconciled = await handleOrganizationKiloPassInvoicePaid({
       invoice: invoiceObj,
+      subscription: updatedSubscription,
       paidSeatCount: paidSeatQuantity,
       serviceFee: {
         store: feeDeps.store,
@@ -2981,6 +3070,7 @@ async function handleUpdateSeatCountRequiresActionError(
       };
     }
 
+    const client = await getStripeClient();
     const updatedSubscription = await client.subscriptions.retrieve(subscriptionStripeId, {
       expand: ['latest_invoice.payment_intent', 'pending_setup_intent'],
     });

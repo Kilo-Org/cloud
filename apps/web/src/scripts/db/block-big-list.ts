@@ -1,49 +1,51 @@
 import { kilocode_users } from '@kilocode/db/schema';
-import { pool, db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, isNull } from 'drizzle-orm';
-import fs from 'node:fs';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { inArray } from 'drizzle-orm';
+import { open, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
 
-export async function run() {
-  //data was at https://drive.google.com/open?id=1_z8zHZ-AEustzqki4eZjP9A-tvqYvnN9
-
-  // get dirname of this file
-  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-  // @ts-ignore
-  const dirname = new URL('.', import.meta.url).pathname;
-
-  console.log('string', pool.options);
-
-  const outputFile = fs.createWriteStream(`${dirname}/block-log.txt`);
-
-  const list = fs
-    .readFileSync(`${dirname}/block-list.txt`, 'utf-8')
+export async function run(directory = __dirname) {
+  const list = (await readFile(join(directory, 'block-list.txt'), 'utf8'))
     .split('\n')
-    .map(s => s.trim())
+    .map(email => email.trim())
     .filter(Boolean);
 
-  for (const email of list) {
-    console.log('blocking', email);
-    outputFile.write(`blocking: ${email}\n`);
-    const result = await db
-      .update(kilocode_users)
-      .set({
-        blocked_reason: 'stytch-attacker-list',
-        blocked_at: new Date().toISOString(),
-        blocked_by_kilo_user_id: null,
-      })
-      .where(
-        and(eq(kilocode_users.google_user_email, email), isNull(kilocode_users.blocked_reason))
-      )
-      .returning();
-    if (result && result.length) {
-      const user = result[0];
-      const txt = `blocked: ${user.google_user_email} - ${user.has_validation_novel_card_with_hold} - ${user.microdollars_used}`;
-      outputFile.write(`${txt}\n`);
-      console.log(txt);
-    } else {
-      console.log('no user');
-    }
-  }
+  const outputFile = await open(join(directory, 'block-log.txt'), 'w');
+  try {
+    for (let i = 0; i < list.length; i += ACCOUNT_BLOCK_BATCH_SIZE) {
+      const emails = list.slice(i, i + ACCOUNT_BLOCK_BATCH_SIZE);
+      const { blockedIds } = await blockUsersAndCloseSockets({
+        where: inArray(kilocode_users.google_user_email, emails),
+        reason: 'stytch-attacker-list',
+      });
+      const blockedUsers = await db
+        .select({
+          email: kilocode_users.google_user_email,
+          validatedCard: kilocode_users.has_validation_novel_card_with_hold,
+          used: kilocode_users.microdollars_used,
+        })
+        .from(kilocode_users)
+        .where(inArray(kilocode_users.id, blockedIds));
+      const byEmail = new Map(blockedUsers.map(user => [user.email, user]));
 
-  console.log(list);
+      const log: string[] = [];
+      for (const email of emails) {
+        console.log('blocking', email);
+        log.push(`blocking: ${email}`);
+        const user = byEmail.get(email);
+        if (user) {
+          const message = `blocked: ${user.email} - ${user.validatedCard} - ${user.used}`;
+          log.push(message);
+          console.log(message);
+          byEmail.delete(email);
+        } else {
+          console.log('no user');
+        }
+      }
+      await outputFile.writeFile(`${log.join('\n')}\n`);
+    }
+  } finally {
+    await outputFile.close();
+  }
 }

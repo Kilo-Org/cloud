@@ -25,11 +25,10 @@ export function VercelModelIdOverridesContent() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Model ID Overrides</CardTitle>
+        <CardTitle>Model ID overrides</CardTitle>
         <CardDescription>
-          Read-only. The provider and model sync generates these from models.dev canonical IDs and
-          legacy aliases, keeping only OpenRouter model IDs whose Vercel ID differs from the
-          built-in mapping.
+          See which models have a Vercel ID that differs from the built-in mapping. Kilo detects
+          these overrides automatically during provider sync.
         </CardDescription>
       </CardHeader>
       <CardContent>

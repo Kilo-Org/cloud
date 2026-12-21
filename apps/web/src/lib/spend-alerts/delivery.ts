@@ -1,15 +1,16 @@
 import 'server-only';
 
-import { eq, sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
+import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { sendSpendAlertEmail } from '@kilocode/web-shared/lib/email';
 import { dispatchSpendAlertPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import {
-  authorizedBillingContacts,
+  authorizedBillingContactsForOrganizations,
+  canonicalOrganizationId,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
-  type SpendAlertRuleKind,
   type SpendAlertScope,
 } from './settings';
 import type { SpendAlertChannel } from './sweep';
@@ -34,8 +35,15 @@ import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
  */
 const DELIVERY_CLAIM_LEASE_MINUTES = 5;
 
-/** Retry backoff cap, in minutes. Mirrors the usage rollup repair drain. */
+/** Retry backoff cap, in minutes. */
 const DELIVERY_MAX_BACKOFF_MINUTES = 60;
+
+/**
+ * Maximum delivery attempts before a retryable failure becomes terminal. A
+ * permanently broken endpoint must not stay pending forever and starve new
+ * alerts in the claim-ordered pending index.
+ */
+const MAX_RETRY_ATTEMPTS = 12;
 
 /** Bounded retries of the narrowing+reschedule write; never a re-send. */
 const DELIVERY_NARROW_ATTEMPTS = 3;
@@ -152,16 +160,66 @@ function safeDeliveryErrorCode(error: string, channel: SpendAlertChannel | null)
     : 'spend_alert_email_delivery_failed';
 }
 
-/** The display name of the owner a scope key names. */
-async function resolveSpendAlertScopeName(database: Db, scope: SpendAlertScope): Promise<string> {
-  if (scope.type === 'personal') return 'Your account';
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  const [organization] = await database
-    .select({ name: organizations.name })
-    .from(organizations)
-    .where(eq(organizations.id, scope.organizationId))
-    .limit(1);
-  return organization?.name ?? 'Your organization';
+/**
+ * Per-batch organization names and authorized billing contacts, keyed by
+ * canonical organization id.
+ */
+type ResolvedOrganizationScopes = {
+  names: Map<string, string>;
+  contacts: Map<string, SpendAlertRecipients>;
+};
+
+/**
+ * Resolves organization names and authorized billing contacts once for every
+ * distinct valid organization scope in a claimed batch. Doing this up front
+ * turns the drain's per-row name and contact lookups into two batch queries
+ * regardless of how many rows or channels name the same organization. Invalid
+ * uuid scope keys are skipped here so one malformed row cannot reject the
+ * query for the rest of the batch; that row resolves to no contacts and a
+ * fallback name when delivered. If either query fails the caller falls back to
+ * per-row resolution so the failure is isolated to the organization rows that
+ * need it instead of aborting the whole batch.
+ */
+async function resolveOrganizationScopes(
+  database: Db,
+  rows: ClaimedSpendAlertDelivery[]
+): Promise<ResolvedOrganizationScopes> {
+  const organizationIds = new Set<string>();
+  for (const row of rows) {
+    const scope = parseSpendAlertScopeKey(row.scope_key);
+    if (scope?.type === 'organization' && ORGANIZATION_ID_PATTERN.test(scope.organizationId)) {
+      organizationIds.add(canonicalOrganizationId(scope.organizationId));
+    }
+  }
+
+  const names = new Map<string, string>();
+  if (organizationIds.size === 0) return { names, contacts: new Map() };
+
+  const ids = [...organizationIds];
+  const [organizationRows, contacts] = await Promise.all([
+    database
+      .select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(inArray(organizations.id, ids)),
+    authorizedBillingContactsForOrganizations(database, ids),
+  ]);
+  for (const organization of organizationRows) {
+    names.set(canonicalOrganizationId(organization.id), organization.name);
+  }
+  return { names, contacts };
+}
+
+/** The display name of the owner a scope key names. */
+function resolveSpendAlertScopeName(
+  scope: SpendAlertScope,
+  organizationNames: Map<string, string>
+): string {
+  if (scope.type === 'personal') return 'Your account';
+  return (
+    organizationNames.get(canonicalOrganizationId(scope.organizationId)) ?? 'Your organization'
+  );
 }
 
 /**
@@ -348,21 +406,29 @@ async function rescheduleRetryableSpendAlertDelivery(
 /**
  * The recipients a claimed row may still reach. The sweep resolved them when it
  * enqueued the alert, and the drain can send the row up to an hour later (the
- * retry backoff), so an organization delivery re-resolves the scope's current
- * contacts and keeps the intersection: a member removed in between must not
- * receive the organization's spend. The snapshot is only narrowed, never
- * widened — someone added after the alert was decided was not part of that
- * decision. A personal scope has no access to lose, so its snapshot stands.
+ * retry backoff), so an organization delivery narrows the snapshot to the
+ * scope's current contacts and keeps the intersection: a member removed before
+ * the batch's contacts are resolved must not receive the organization's spend.
+ * The snapshot is only narrowed, never widened — someone added after the alert
+ * was decided was not part of that decision. Contacts are resolved once per
+ * claimed batch so rows sharing an organization share one lookup; a member
+ * removed after that resolution but before a later row in the same batch sends
+ * can still receive that batch's alert, bounded by the batch size, and the next
+ * drain re-resolves. A personal scope has no access to lose, so its snapshot
+ * stands.
  */
-async function currentRecipients(
-  database: Db,
+function currentRecipients(
   scope: SpendAlertScope,
-  stored: SpendAlertRecipients
-): Promise<SpendAlertRecipients> {
+  stored: SpendAlertRecipients,
+  organizationContacts: Map<string, SpendAlertRecipients>
+): SpendAlertRecipients {
   if (scope.type !== 'organization') {
     return stored;
   }
-  const current = await authorizedBillingContacts(database, scope);
+  const current = organizationContacts.get(canonicalOrganizationId(scope.organizationId)) ?? {
+    userIds: [],
+    emails: [],
+  };
   const userIds = new Set(current.userIds);
   const emails = new Set(current.emails);
   return {
@@ -379,9 +445,9 @@ async function currentRecipients(
  * and a {@link SpendAlertDeliveryRetryableError} for one a later drain can.
  */
 async function deliverClaimedSpendAlertDelivery(
-  database: Db,
   deps: SpendAlertDeliveryDeps,
-  row: ClaimedSpendAlertDelivery
+  row: ClaimedSpendAlertDelivery,
+  resolvedOrganizationScopes: ResolvedOrganizationScopes
 ): Promise<void> {
   const scope = parseSpendAlertScopeKey(row.scope_key);
   // A row whose shape cannot be interpreted is as undeliverable as one with no
@@ -396,8 +462,12 @@ async function deliverClaimedSpendAlertDelivery(
     throw new SpendAlertDeliveryUndeliverableError('spend_alert_delivery_missing_payload');
   }
 
-  const recipients = await currentRecipients(database, scope, recipientsOf(row.recipients));
-  const scopeName = await resolveSpendAlertScopeName(database, scope);
+  const recipients = currentRecipients(
+    scope,
+    recipientsOf(row.recipients),
+    resolvedOrganizationScopes.contacts
+  );
+  const scopeName = resolveSpendAlertScopeName(scope, resolvedOrganizationScopes.names);
   const amountUsd = usdFromMicrodollars(row.payload.valueMicrodollars);
   const thresholdUsd = usdFromMicrodollars(row.payload.thresholdMicrodollars);
 
@@ -458,6 +528,19 @@ async function deliverClaimedSpendAlertDelivery(
 const DELIVERY_MARK_ATTEMPTS = 3;
 
 /**
+ * How many claimed rows the drain processes at once. Kept below the primary
+ * Postgres pool ceiling (max 10) so concurrent workers do not starve the rest
+ * of the process of connections while still overlapping independent sends.
+ */
+const DELIVERY_WORKER_CONCURRENCY = 8;
+
+/** The outcome of one claimed row, collected per row so the summary stays ordered. */
+type SpendAlertDeliveryOutcome =
+  | { kind: 'skipped' }
+  | { kind: 'delivered' }
+  | { kind: 'failed'; failure: SpendAlertDeliveryFailure };
+
+/**
  * Records a delivered row whose first `sent` write failed. The alert is already
  * out, so the row must never return to the queue for a second send: retry the
  * bookkeeping write a bounded number of times, then fall back to a terminal
@@ -486,78 +569,258 @@ async function recordDeliveredSpendAlertDelivery(
 }
 
 /**
- * Drains due deliveries: claims a bounded batch, sends each row, and records the
- * outcome. A transient failure is rescheduled (narrowed to the recipients this
- * attempt did not reach), a permanent one is terminal, and a delivered row whose
- * `sent` write failed has the write retried rather than the alert resent. The
- * returned summary is the alert path's own retryable-unhappy signal — a
- * rescheduled row stays in the outbox, so a later run sends it.
+ * Processes one claimed row: re-asserts its lease, sends it, and records the
+ * outcome. Unexpected errors (a failed lease/fence write) propagate so the
+ * worker pool can stop pulling new rows.
+ */
+async function deliverClaimedSpendAlertRow(
+  database: Db,
+  deps: SpendAlertDeliveryDeps,
+  row: ClaimedSpendAlertDelivery,
+  resolvedOrganizationScopes: ResolvedOrganizationScopes | null
+): Promise<SpendAlertDeliveryOutcome> {
+  // The batch claim's lease was stamped for the whole batch. Re-assert it for
+  // this row before sending, and skip the row when another drain already owns
+  // it, so an overlapping cron cannot produce a second send.
+  const owned = await renewSpendAlertDeliveryClaim(database, row);
+  if (!owned) return { kind: 'skipped' };
+
+  try {
+    const scopes = resolvedOrganizationScopes ?? (await resolveOrganizationScopes(database, [row]));
+    await deliverClaimedSpendAlertDelivery(deps, row, scopes);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof SpendAlertDeliveryUndeliverableError) {
+      // A permanent rejection is terminal: retrying it would resend the alert
+      // to everyone forever without ever reaching the failed recipient.
+      await markSpendAlertDeliveryFailed(database, row, message);
+      return {
+        kind: 'failed',
+        failure: {
+          deliveryId: row.id,
+          channel: row.channel,
+          error: safeDeliveryErrorCode(message, row.channel),
+        },
+      };
+    }
+    if (row.attempt_count >= MAX_RETRY_ATTEMPTS) {
+      // The attempt cap is reached: the endpoint has failed repeatedly, so make
+      // the row terminal instead of requeuing it ahead of new alerts forever.
+      await markSpendAlertDeliveryFailed(database, row, message);
+    } else if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
+      // Narrow the row to the addresses this attempt did not reach and
+      // reschedule it in one write, so a bookkeeping failure cannot return the
+      // row to the queue with the recipients who already received the alert.
+      await rescheduleRetryableSpendAlertDelivery(database, row, message, error.remainingEmails);
+    } else {
+      await rescheduleSpendAlertDelivery(database, row, message);
+    }
+    return {
+      kind: 'failed',
+      failure: {
+        deliveryId: row.id,
+        channel: row.channel,
+        error: safeDeliveryErrorCode(message, row.channel),
+      },
+    };
+  }
+
+  // The send succeeded. Recording it is bookkeeping, not delivery: retry the
+  // mark itself and, if it still fails, write a terminal status — never
+  // reschedule the row, which would send the same alert a second time.
+  const wasRecorded = await recordDeliveredSpendAlertDelivery(database, row);
+  if (wasRecorded) return { kind: 'delivered' };
+  return {
+    kind: 'failed',
+    failure: {
+      deliveryId: row.id,
+      channel: row.channel,
+      error: 'spend_alert_delivery_mark_failed',
+    },
+  };
+}
+
+/**
+ * Drains due deliveries: claims a bounded batch, sends rows with a bounded
+ * worker pool, and records each outcome. A transient failure is rescheduled
+ * (narrowed to the recipients this attempt did not reach), a permanent one is
+ * terminal, and a delivered row whose `sent` write failed has the write retried
+ * rather than the alert resent. The returned summary is the alert path's own
+ * retryable-unhappy signal — a rescheduled row stays in the outbox, so a later
+ * run sends it.
  */
 export async function drainPendingSpendAlertDeliveries(
   database: Db,
   deps: SpendAlertDeliveryDeps,
-  options: { limit: number }
+  options: { limit: number; concurrency?: number }
 ): Promise<SpendAlertDeliverySummary> {
-  const { limit } = options;
+  const { limit, concurrency = DELIVERY_WORKER_CONCURRENCY } = options;
   if (!Number.isSafeInteger(limit) || limit <= 0) {
     throw new Error('Spend alert delivery limit must be a positive safe integer.');
+  }
+  if (!Number.isSafeInteger(concurrency) || concurrency <= 0) {
+    throw new Error('Spend alert delivery concurrency must be a positive safe integer.');
   }
 
   const rows = await claimPendingSpendAlertDeliveries(database, limit);
   const summary: SpendAlertDeliverySummary = { claimed: rows.length, delivered: 0, failed: [] };
+  if (rows.length === 0) return summary;
 
-  for (const row of rows) {
-    // The batch claim's lease was stamped for the whole batch. Re-assert it for
-    // this row before sending, and skip the row when another drain already owns
-    // it, so an overlapping cron cannot produce a second send.
-    const owned = await renewSpendAlertDeliveryClaim(database, row);
-    if (!owned) continue;
+  let resolvedOrganizationScopes: ResolvedOrganizationScopes | null = null;
+  try {
+    resolvedOrganizationScopes = await resolveOrganizationScopes(database, rows);
+  } catch {
+    // Fall back to per-row resolution in the workers below so a lookup failure
+    // only reschedules the organization rows that need it and personal rows in
+    // the same batch still deliver.
+  }
 
-    try {
-      await deliverClaimedSpendAlertDelivery(database, deps, row);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof SpendAlertDeliveryUndeliverableError) {
-        // A permanent rejection is terminal: retrying it would resend the alert
-        // to everyone forever without ever reaching the failed recipient.
-        await markSpendAlertDeliveryFailed(database, row, message);
-        summary.failed.push({
-          deliveryId: row.id,
-          channel: row.channel,
-          error: safeDeliveryErrorCode(message, row.channel),
-        });
-        continue;
+  const outcomes: (SpendAlertDeliveryOutcome | undefined)[] = new Array(rows.length);
+  let nextIndex = 0;
+  let aborted = false;
+  const workerCount = Math.min(concurrency, rows.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!aborted) {
+      const index = nextIndex;
+      nextIndex += 1;
+      const row = rows[index];
+      if (!row) return;
+      try {
+        outcomes[index] = await deliverClaimedSpendAlertRow(
+          database,
+          deps,
+          row,
+          resolvedOrganizationScopes
+        );
+      } catch (error) {
+        // Stop pulling new rows, but let the other in-flight workers settle
+        // before rejecting so no worker is left dangling after the run fails.
+        aborted = true;
+        throw error;
       }
-      if (error instanceof SpendAlertDeliveryRetryableError && error.remainingEmails) {
-        // Narrow the row to the addresses this attempt did not reach and
-        // reschedule it in one write, so a bookkeeping failure cannot return the
-        // row to the queue with the recipients who already received the alert.
-        await rescheduleRetryableSpendAlertDelivery(database, row, message, error.remainingEmails);
-      } else {
-        await rescheduleSpendAlertDelivery(database, row, message);
-      }
-      summary.failed.push({
-        deliveryId: row.id,
-        channel: row.channel,
-        error: safeDeliveryErrorCode(message, row.channel),
-      });
-      continue;
     }
+  });
 
-    // The send succeeded. Recording it is bookkeeping, not delivery: retry the
-    // mark itself and, if it still fails, write a terminal status — never
-    // reschedule the row, which would send the same alert a second time.
-    const wasRecorded = await recordDeliveredSpendAlertDelivery(database, row);
-    if (wasRecorded) {
+  const settled = await Promise.allSettled(workers);
+  for (const result of settled) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+
+  // Outcomes are merged in claimed-row order so the summary is deterministic
+  // regardless of which worker finished first.
+  for (const outcome of outcomes) {
+    if (!outcome || outcome.kind === 'skipped') continue;
+    if (outcome.kind === 'delivered') {
       summary.delivered += 1;
     } else {
-      summary.failed.push({
-        deliveryId: row.id,
-        channel: row.channel,
-        error: 'spend_alert_delivery_mark_failed',
-      });
+      summary.failed.push(outcome.failure);
     }
   }
 
   return summary;
+}
+
+/** Default retention for terminal rows, well past the 1-hour dedupe_key horizon. */
+const SPEND_ALERT_DELIVERY_SENT_RETENTION_DAYS = 7;
+const SPEND_ALERT_DELIVERY_FAILED_RETENTION_DAYS = 30;
+
+/** Default bounded prune batch size and per-run batch cap. */
+const SPEND_ALERT_DELIVERY_PRUNE_BATCH_SIZE = 500;
+const SPEND_ALERT_DELIVERY_PRUNE_MAX_BATCHES = 4;
+
+export type SpendAlertDeliveryPruneOptions = {
+  sentRetentionDays?: number;
+  failedRetentionDays?: number;
+  batchSize?: number;
+  maxBatches?: number;
+};
+
+export type SpendAlertDeliveryPruneSummary = {
+  sentPruned: number;
+  failedPruned: number;
+};
+
+/**
+ * Deletes expired terminal outbox rows in bounded batches so the outbox table,
+ * its JSONB payloads/recipients, and its indexes stay bounded. Pending rows are
+ * never touched, and both retention cutoffs sit well beyond the 1-hour
+ * `dedupe_key` horizon the sweep relies on. Each batch reads from the pending
+ * index order `(status, next_attempt_at, attempt_count, id)` and locks with
+ * `FOR UPDATE SKIP LOCKED`, so pruning never blocks concurrent drains or user
+ * erasure and stays paced for WAL.
+ */
+async function pruneTerminalSpendAlertDeliveriesByStatus(
+  database: Db,
+  status: 'sent' | 'failed',
+  retentionDays: number,
+  batchSize: number,
+  maxBatches: number
+): Promise<number> {
+  let pruned = 0;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const result = await database.execute(sql`
+      WITH doomed AS MATERIALIZED (
+        SELECT
+          delivery.id,
+          delivery.next_attempt_at,
+          delivery.attempt_count
+        FROM spend_alert_deliveries delivery
+        WHERE delivery.status = ${status}
+          AND delivery.next_attempt_at < CURRENT_TIMESTAMP - make_interval(days => ${retentionDays})
+          AND delivery.updated_at < CURRENT_TIMESTAMP - make_interval(days => ${retentionDays})
+        ORDER BY delivery.next_attempt_at, delivery.attempt_count, delivery.id
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM spend_alert_deliveries delivery
+      USING doomed
+      WHERE delivery.id = doomed.id
+    `);
+    const deleted = result.rowCount ?? 0;
+    pruned += deleted;
+    if (deleted < batchSize) break;
+  }
+  return pruned;
+}
+
+/**
+ * Prunes terminal `sent` and `failed` rows past their retention windows in
+ * bounded batches. Returns the number of rows deleted per status.
+ */
+export async function pruneTerminalSpendAlertDeliveries(
+  database: Db,
+  options: SpendAlertDeliveryPruneOptions = {}
+): Promise<SpendAlertDeliveryPruneSummary> {
+  const {
+    sentRetentionDays = SPEND_ALERT_DELIVERY_SENT_RETENTION_DAYS,
+    failedRetentionDays = SPEND_ALERT_DELIVERY_FAILED_RETENTION_DAYS,
+    batchSize = SPEND_ALERT_DELIVERY_PRUNE_BATCH_SIZE,
+    maxBatches = SPEND_ALERT_DELIVERY_PRUNE_MAX_BATCHES,
+  } = options;
+  for (const [name, value] of [
+    ['batchSize', batchSize],
+    ['maxBatches', maxBatches],
+    ['sentRetentionDays', sentRetentionDays],
+    ['failedRetentionDays', failedRetentionDays],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`Spend alert delivery prune ${name} must be a positive safe integer.`);
+    }
+  }
+
+  const sentPruned = await pruneTerminalSpendAlertDeliveriesByStatus(
+    database,
+    'sent',
+    sentRetentionDays,
+    batchSize,
+    maxBatches
+  );
+  const failedPruned = await pruneTerminalSpendAlertDeliveriesByStatus(
+    database,
+    'failed',
+    failedRetentionDays,
+    batchSize,
+    maxBatches
+  );
+  return { sentPruned, failedPruned };
 }

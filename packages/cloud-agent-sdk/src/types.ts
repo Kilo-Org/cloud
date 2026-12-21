@@ -24,6 +24,7 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
+import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
 
@@ -34,8 +35,17 @@ export type {
 } from '@kilocode/session-ingest-contracts';
 
 /**
- * Payload sent to a cloud agent session transport — either a chat prompt or a
- * slash command. Pairs with the SDK transport send types.
+ * A part as a storage reader sees it. `createReadonlyPartView` re-routes
+ * writes to nowhere at runtime, so the view's top-level fields are declared
+ * `readonly` — writing to a returned part is a compile error, passing one
+ * where `Part` is expected still typechecks.
+ */
+export type ReadonlyPart = Readonly<Part>;
+
+/**
+ * The single declaration of the payload sent to a cloud agent session
+ * transport — either a chat prompt or a slash command. Pairs with the SDK
+ * transport send types, which alias this declaration.
  */
 export type SendMessagePayload =
   | {
@@ -116,6 +126,7 @@ export type SessionActivity =
  */
 export type SdkStatusMessageCode =
   | 'agent-connection-lost'
+  | 'agent-connection-reconnecting'
   | 'session-stopped'
   | 'session-terminated'
   | 'setting-up-environment'
@@ -131,6 +142,7 @@ export type SdkStatusMessageCode =
   | 'not-authorized'
   | 'service-unavailable'
   | 'previous-task-in-progress'
+  | 'workspace-deleting'
   | 'service-temporarily-unavailable'
   | 'generic-error'
   | 'connection-lost'
@@ -147,7 +159,13 @@ export type AgentStatus =
       code?: SdkStatusMessageCode;
     }
   | { type: 'error'; message: string; code?: SdkStatusMessageCode }
-  | { type: 'disconnected' }
+  /** `reconnecting` marks a self-recovering transport drop, not a terminal loss. */
+  | {
+      type: 'disconnected';
+      reconnecting?: boolean | undefined;
+      /** Set on the exhausted loss, so surfaces render one canonical copy. */
+      code?: SdkStatusMessageCode | undefined;
+    }
   | { type: 'interrupted' }
   /** Scheduled to wake later; does nothing now. `scheduledAt` is the ISO-8601 wake time when the CLI reported one. */
   | { type: 'scheduled'; scheduledAt?: string };
@@ -173,6 +191,17 @@ export type PermissionState = {
 };
 
 /**
+ * A question request that is still pending for the CLI while this app cannot
+ * read it: its payload did not satisfy the question schema, or it carried no
+ * questions at all. No answer card can stand for it — there is nothing to show
+ * and nothing to answer — so the surfaces show a notice that names the request
+ * and points the user at the CLI.
+ */
+export type UnreadableQuestionState = {
+  requestId: string;
+};
+
+/**
  * A permission request that is still pending for the CLI while this app cannot
  * read its scope. No consent card can be offered for it, so the surfaces show a
  * notice that names the request and points the user at the CLI.
@@ -195,34 +224,7 @@ export type SuggestionState = {
   callId?: string | undefined;
 };
 
-/**
- * Slash command catalog item from kilo. Mirrors the wire shape sent over
- * `commands.available` events — `template` is intentionally omitted because
- * kilo handles `$1`/`$2`/`$ARGUMENTS` substitution server-side.
- */
-export type SlashCommandInfo = {
-  name: string;
-  description?: string | undefined;
-  agent?: string | undefined;
-  model?: string | undefined;
-  source?: 'command' | 'mcp' | 'skill' | undefined;
-  hints: string[];
-  subtask?: boolean | undefined;
-};
-
-/**
- * Bound status the wrapper reports beside a `commands.available` catalog.
- *
- * Present only when the wrapper bounded the catalog to the shared 256-command
- * and 512 KiB limits: `dropped` counts the non-skill rows it removed, and
- * `overLimit` means the rows it kept still exceed a bound because the skill
- * rows alone are over it (a skill row is never truncated). A consumer shows a
- * notice for it, so a catalog that is missing rows is never silent.
- */
-export type SlashCommandCatalogStatus = {
-  dropped: number;
-  overLimit: boolean;
-};
+export type { SlashCommandInfo, SlashCommandCatalogStatus } from '@kilocode/app-shared/cloud-agent';
 
 /** Per-user-message delivery state, tracked via server-emitted cloud.message.* events. */
 export type MessageDeliveryState =
@@ -323,6 +325,8 @@ export type ServiceStateSnapshot = {
   sessionInfo: SessionInfo | null;
   question: QuestionState | null;
   permission: PermissionState | null;
+  /** Pending question requests this app could not read, oldest first. */
+  unreadableQuestions: readonly UnreadableQuestionState[];
   /** Pending permission requests this app could not read, oldest first. */
   unreadablePermissions: readonly UnreadablePermissionState[];
   suggestion: SuggestionState | null;
@@ -348,10 +352,7 @@ export type ResolvedSession =
 
 export type SessionSnapshot = {
   info: SessionInfo;
-  messages: Array<{
-    info: MessageInfo;
-    parts: Part[];
-  }>;
+  messages: ProcessedMessage[];
 };
 
 /**
@@ -379,10 +380,6 @@ export type SessionSnapshotPage = {
   totalCostMicrodollars?: number | null | undefined;
   /** The preparation rows the stream replays first, so the first page can show them. */
   preparationAttempts?: readonly PreparationAttempt[] | undefined;
-  /**
-   * The run's queued and failed turns the socket replays on connect, so a page
-   * opened without a socket still shows the question row and its failure.
-   */
   queuedMessages?: readonly QueuedMessageSnapshot[] | undefined;
 };
 
@@ -414,6 +411,51 @@ export type SessionConfig = {
     | undefined;
 };
 
+/** Derived from the shared PR contract; older payloads omit the added fields. */
+export type AssociatedPrData = AssociatedPrBackwardCompat;
+
+export type FetchedSessionData = {
+  kiloSessionId: KiloSessionId;
+  cloudAgentSessionId: CloudAgentSessionId | null;
+  title: string | null;
+  organizationId: string | null;
+  gitUrl: string | null;
+  gitBranch: string | null;
+  worktreeId?: string | null;
+  mode: string | null;
+  environmentId?: string | null;
+  model: string | null;
+  variant: string | null;
+  repository: string | null;
+  isInitiated: boolean;
+  isPreparingAsync: boolean;
+  /**
+   * Whether the session currently has a ready route that can own a terminal.
+   * Undefined when the adapter cannot resolve route state. Persisted
+   * `preparedAt`/`initiatedAt` are NOT readiness: a stopped sandbox clears the
+   * route while leaving both set.
+   */
+  routeReady?: boolean;
+  /**
+   * Session Sync refused hosted storage for this chat because its tenant storage budget is
+   * exhausted. The chat still runs, but its history cannot be saved; the surface warns once.
+   */
+  hostedStorageLimit?: boolean;
+  prompt: string | null;
+  initialMessageId: string | null;
+  runtimeAgents?: SessionConfig['runtimeAgents'];
+  associatedPr: AssociatedPrData | null;
+  totalCostMicrodollars?: number | null;
+  /** Origin platform (`created_on_platform`). Populated by the mobile adapter only. */
+  createdOnPlatform?: string | null;
+  /**
+   * The profile the session was prepared with, as recorded on the session row.
+   * Null for a session created before profile recording, or one whose create
+   * origin resolved no profile. Populated by the mobile and extension adapters.
+   */
+  profileId?: string | null;
+};
+
 /**
  * A caller-cached transcript page plus the rows the transcript draws from
  * service state, so a cached repaint matches the live transcript's layout.
@@ -430,7 +472,7 @@ export type CachedSessionSnapshotPage = SessionSnapshotPage & {
  * failures (`retryable_failure` for transient DO read issues,
  * `invalid_data` for shape mismatches, `too_large` for oversize pages) so
  * retry semantics can be surfaced without inferring them from the worker's
- * text. `null` represents an access-not-found outcome (worker returns 404).
+ * text.
  */
 export type SessionSnapshotPageOutcome =
   | (SessionSnapshotPage & { kind: 'success' })

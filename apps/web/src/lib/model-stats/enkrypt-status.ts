@@ -1,32 +1,16 @@
 import 'server-only';
 
-import { ENKRYPT_API_KEY, ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { enkrypt_sync_state } from '@kilocode/db/schema';
 import {
   ENKRYPT_STALE_AFTER_MS,
-  EnkryptFailureCategorySchema,
-  EnkryptSyncCountsSchema,
+  EnkryptSyncStateSnapshotSchema,
+  areEnkryptSyncCountsConsistent,
 } from '@kilocode/db/schema-types';
 import type { EnkryptFailureCategory, EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
-import * as z from 'zod';
-
-const TimestampSchema = z
-  .string()
-  .refine(value => Number.isFinite(Date.parse(value)))
-  .transform(value => new Date(value).toISOString())
-  .nullable();
-const StateSchema = z.object({
-  last_attempt_at: TimestampSchema,
-  last_completed_at: TimestampSchema,
-  last_success_at: TimestampSchema,
-  last_outcome: z.enum(['running', 'succeeded', 'failed']).nullable(),
-  last_failure_category: EnkryptFailureCategorySchema.nullable(),
-  last_counts: EnkryptSyncCountsSchema.nullable(),
-  last_success_counts: EnkryptSyncCountsSchema.nullable(),
-  baseline_matched_count: z.number().int().nonnegative().nullable(),
-});
 
 export type EnkryptSyncHealthReason =
   | EnkryptFailureCategory
@@ -35,7 +19,7 @@ export type EnkryptSyncHealthReason =
   | 'monitor_error';
 
 export type EnkryptSyncHealth = {
-  status: 'disabled' | 'healthy' | 'degraded' | 'stale' | 'never_succeeded' | 'unavailable';
+  status: 'healthy' | 'degraded' | 'stale' | 'never_succeeded' | 'unavailable';
   reason: EnkryptSyncHealthReason | null;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
@@ -60,8 +44,8 @@ function emptyHealth(
 }
 
 export async function getEnkryptSyncHealth(): Promise<EnkryptSyncHealth> {
-  if (!ENKRYPT_SYNC_ENABLED) return emptyHealth('disabled', null);
-  const configured = Boolean(ENKRYPT_API_KEY?.trim());
+  const configured =
+    serverSecretFromSts('ENKRYPT_API_KEY') || Boolean(getEnvVariable('ENKRYPT_API_KEY').trim());
   try {
     const [row] = await db
       .select({
@@ -82,7 +66,7 @@ export async function getEnkryptSyncHealth(): Promise<EnkryptSyncHealth> {
         : emptyHealth('degraded', 'configuration');
     }
     const now = Date.now();
-    const parsed = StateSchema.safeParse(row);
+    const parsed = EnkryptSyncStateSnapshotSchema.safeParse(row);
     if (!parsed.success) return emptyHealth('unavailable', 'monitor_error');
     const state = parsed.data;
     if (
@@ -91,13 +75,7 @@ export async function getEnkryptSyncHealth(): Promise<EnkryptSyncHealth> {
       ) ||
       (state.last_success_at !== null &&
         (state.last_success_counts === null ||
-          state.last_success_counts.matchedCount === 0 ||
-          state.last_success_counts.updatedCount > state.last_success_counts.matchedCount ||
-          state.last_success_counts.fetchedCount !==
-            state.last_success_counts.rejectedCount +
-              state.last_success_counts.matchedCount +
-              state.last_success_counts.unmatchedCount +
-              state.last_success_counts.ambiguousCount ||
+          !areEnkryptSyncCountsConsistent(state.last_success_counts) ||
           state.baseline_matched_count === null ||
           state.baseline_matched_count < state.last_success_counts.matchedCount)) ||
       (state.last_outcome === 'succeeded' && state.last_success_at === null) ||

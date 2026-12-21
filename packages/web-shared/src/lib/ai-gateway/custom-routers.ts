@@ -58,15 +58,14 @@ export async function findCustomRouter(
   return row ? toCustomRouterDefinition(row) : null;
 }
 
-/**
- * Custom routers usable in a request context (ADR 0005): the user's personal routers, plus the
- * organization's routers in an organization context.
- */
+/** The custom routers a request context can use (ADR 0005). */
 export async function listUsableCustomRouters(params: {
-  userId: string;
+  /** Null for a principal that is not a person, such as an organization bot key. */
+  userId: string | null;
   organizationId: string | null;
 }): Promise<CustomRouterDefinition[]> {
-  const owners: CustomRouterOwner[] = [{ type: 'user', id: params.userId }];
+  const owners: CustomRouterOwner[] = [];
+  if (params.userId !== null) owners.push({ type: 'user', id: params.userId });
   if (params.organizationId) owners.push({ type: 'org', id: params.organizationId });
   return listCustomRouters(owners);
 }

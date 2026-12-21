@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { WorktreeRecovery } from '../../../src/shared/worktree-changes-wire.js';
-import type { RestoreDiffSkip } from '../restore-session.js';
+import { MAX_RECORDED_SKIPPED_DIFFS, type RestoreDiffSkip } from '../restore-outcome.js';
 
 const exec = promisify(execFile);
 
@@ -84,13 +84,15 @@ export async function restoreWorktreeRecovery(
           () => false
         );
         if (!alreadyApplied) {
-          await git(['apply', '--check', '--whitespace=nowarn', patchFile]);
           await git(['apply', '--whitespace=nowarn', patchFile]);
         }
         applied++;
         continue;
       } catch {
-        if (skippedDiffs.length < 100) skippedDiffs.push({ file: file.path, reason });
+        signal.throwIfAborted();
+        if (skippedDiffs.length < MAX_RECORDED_SKIPPED_DIFFS) {
+          skippedDiffs.push({ file: file.path, reason });
+        }
       }
     }
     return {

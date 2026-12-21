@@ -28,11 +28,14 @@ function exchangeOptions(
   return {
     grantType: AUTHORIZATION_CODE,
     clientId: 'client-abc',
+    subjectClientId: 'client-abc',
     userId: 'u-1',
     grantId: 'grant-1',
     scope: ['mcp'],
     requestedScope: ['mcp'],
+    resource: 'https://kilo-mcp.test/mcp',
     props: { kiloUserId: 'u-1', organizationId: 'org-1', kiloToken: 'kilo-tok' },
+    env: {} as never,
     ...overrides,
   };
 }
@@ -134,6 +137,70 @@ describe('onError', () => {
         { phase: 'failed', identity: null, reason: 'invalid_request', detail: 'other' },
       ]);
     }
+  });
+
+  it('attributes a failed refresh to the account its stored hash belongs to', () => {
+    const { analytics, calls } = fakeAnalytics();
+    onError(
+      { code: 'invalid_grant', description: 'Grant not found', status: 400, headers: {} },
+      { analytics, tokenUserId: 'user-7' }
+    );
+    expect(calls).toEqual([
+      {
+        phase: 'failed',
+        identity: null,
+        reason: 'invalid_grant',
+        detail: 'grant_not_found',
+        tokenUserId: 'user-7',
+      },
+    ]);
+  });
+
+  it('reports a prefix without a stored hash as unverified attribution only', () => {
+    const { analytics, calls } = fakeAnalytics();
+    onError(
+      { code: 'invalid_grant', description: 'Grant not found', status: 400, headers: {} },
+      { analytics, unverifiedTokenUserId: 'user-9' }
+    );
+    expect(calls).toEqual([
+      {
+        phase: 'failed',
+        identity: null,
+        reason: 'invalid_grant',
+        detail: 'grant_not_found',
+        unverifiedTokenUserId: 'user-9',
+      },
+    ]);
+  });
+
+  it('emits no attribution for an authorization-code failure', () => {
+    const { analytics, calls } = fakeAnalytics();
+    onError(
+      {
+        code: 'invalid_grant',
+        description: 'Invalid authorization code',
+        status: 400,
+        headers: {},
+      },
+      { analytics }
+    );
+    expect(calls).toEqual([
+      {
+        phase: 'failed',
+        identity: null,
+        reason: 'invalid_grant',
+        detail: 'invalid_authorization_code',
+      },
+    ]);
+  });
+
+  it('keeps one failed event per library failure', () => {
+    const { analytics, calls } = fakeAnalytics();
+    onError(
+      { code: 'invalid_grant', description: 'Grant not found', status: 400, headers: {} },
+      { analytics, tokenUserId: 'user-7' }
+    );
+    expect(calls).toHaveLength(1);
   });
 
   it('is a no-op without an analytics emitter and never throws', () => {

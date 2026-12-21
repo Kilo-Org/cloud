@@ -8,7 +8,7 @@ import {
   type StoredSession,
   type StoreError,
 } from './storage.js';
-import type { ToolMissingError } from './tool.js';
+import { resolveTools, type ToolMissingError } from './tool.js';
 import { draftOf, makeTurn, type PartDraft, type Turn } from './turn.js';
 import { handleOf, type SessionHandle } from './handle.js';
 import { type SessionContext, type SessionOptions, wiringFor } from './wiring.js';
@@ -162,9 +162,8 @@ const copyTurns = (
     )
   );
 
-/** The turns to copy, and what the copy must know about them. */
+/** What the copy must know about its source before the turns are loaded. */
 interface Copying {
-  readonly source: readonly Turn[];
   readonly moved: boolean;
   readonly prompted: number;
 }
@@ -172,15 +171,31 @@ interface Copying {
 /** Records the copy, writes its turns, and hands back the handle over them. */
 const copyOnto = (
   store: SessionStoreService,
-  options: SessionOptions,
-  from: Copying
+  {
+    options,
+    sessionId,
+    from,
+  }: {
+    readonly options: SessionOptions;
+    readonly sessionId: string;
+    readonly from: Copying;
+  }
 ): Effect.Effect<SessionHandle, StoreError | ToolMissingError, SessionContext> =>
   Effect.gen(function* () {
+    /* Validate before touching the store or allocating rows: a missing tool
+       otherwise leaves a full-history read and writes behind on failure. */
+    yield* resolveTools(options.tools ?? []);
+    const source = yield* store.load(sessionId);
     const entropy = yield* EntropySource;
     const opened = yield* makeSession(entropy);
     const { prompted } = from;
     yield* store.create({ ...options, id: opened.id, prompted });
-    const turns = yield* copyTurns(store, entropy, { sessionId: opened.id, ...from });
+    const turns = yield* copyTurns(store, entropy, {
+      sessionId: opened.id,
+      source,
+      moved: from.moved,
+      prompted,
+    });
     return yield* handleOf(yield* wiringFor(options, { id: opened.id, turns }, prompted));
   });
 
@@ -203,15 +218,17 @@ const cloneSession = (
   Effect.gen(function* () {
     const store = yield* SessionStore;
     const stored = yield* storedOf(store, sessionId);
-    const source = yield* store.load(sessionId);
     const options = movedOnto(optionsOf(stored), onto);
-    return yield* copyOnto(store, options, {
-      source,
-      /* Only another model drops the thinking: a signature is read back by the
-         model that issued it and by nothing else. A tool set is not a model, so
-         a copy moved onto other tools keeps its thinking. */
-      moved: options.model !== stored.model,
-      prompted: stored.prompted ?? 0,
+    return yield* copyOnto(store, {
+      options,
+      sessionId,
+      from: {
+        /* Only another model drops the thinking: a signature is read back by the
+           model that issued it and by nothing else. A tool set is not a model, so
+           a copy moved onto other tools keeps its thinking. */
+        moved: options.model !== stored.model,
+        prompted: stored.prompted ?? 0,
+      },
     });
   });
 

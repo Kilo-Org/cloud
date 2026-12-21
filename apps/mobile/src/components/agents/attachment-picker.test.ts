@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeImageAsset, pickAgentAttachments, pickAgentPicture } from './attachment-picker';
 import { type ThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { PICKER_LAUNCH_CONTEXT_KEY, PICKER_RESTORE_RECORD_KEY } from '@/lib/storage-keys';
+import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 const reactNativeMock = vi.hoisted(() => ({
   alert: vi.fn(),
@@ -83,7 +84,13 @@ const getDocumentAsyncMock = vi.mocked(DocumentPicker.getDocumentAsync);
 
 type OnFrame = (time: number) => void;
 
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
 beforeEach(() => {
+  breadcrumbs = [];
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
   // Every source launch waits one frame for the sheet's modal to close; run
   // that frame at once unless a test holds it.
   vi.stubGlobal('requestAnimationFrame', (onFrame: OnFrame) => {
@@ -94,6 +101,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setBreadcrumbSink(null);
 });
 
 type ShowActionSheet = ActionSheetProps['showActionSheetWithOptions'];
@@ -366,8 +374,55 @@ describe('agent attachment picker (document MIME derivation)', () => {
       'Failed to open file. Please try again.'
     );
     expect(Sentry.captureException).toHaveBeenCalledWith(failure, {
+      level: 'warning',
+      fingerprint: ['agent-attachments', 'pick-agent-documents'],
       tags: { 'error.subsystem': 'agent-attachments', 'error.operation': 'pick-agent-documents' },
     });
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('records only a breadcrumb and toasts when the selected document URI vanished', async () => {
+    announcingToastMock.error.mockClear();
+    vi.mocked(Sentry.captureException).mockClear();
+    const failure = new Error(
+      'java.io.IOException: Failed to read document details for URI: content://com.example.provider/document/secret-name.pdf'
+    );
+    getDocumentAsyncMock.mockRejectedValueOnce(failure);
+
+    await expect(pickWithSheetSelection(2)).resolves.toEqual([]);
+
+    expect(announcingToastMock.error).toHaveBeenCalledTimes(1);
+    expect(announcingToastMock.error).toHaveBeenCalledWith(
+      'Failed to open file. Please try again.'
+    );
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'agent-attachments',
+        level: 'warning',
+        message: 'document picker could not read selected URI',
+        data: { operation: 'pick-agent-documents' },
+      },
+    ]);
+    expect(JSON.stringify(breadcrumbs)).not.toContain('secret-name');
+    expect(JSON.stringify(breadcrumbs)).not.toContain('content://');
+  });
+
+  it('records only a breadcrumb when the unreadable URI sits in the cause', async () => {
+    announcingToastMock.error.mockClear();
+    vi.mocked(Sentry.captureException).mockClear();
+    const failure = new Error('picker failed', {
+      cause: new Error(
+        'java.io.IOException: Failed to read document details for URI: content://com.example.provider/document/gone.pdf'
+      ),
+    });
+    getDocumentAsyncMock.mockRejectedValueOnce(failure);
+
+    await expect(pickWithSheetSelection(2)).resolves.toEqual([]);
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toHaveLength(1);
+    expect(announcingToastMock.error).toHaveBeenCalledTimes(1);
   });
 
   // KILO-APP-3BF: a picker presented before the sheet's modal closes is

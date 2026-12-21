@@ -35,10 +35,8 @@ describe('processMessagesApiUsage', () => {
     responseContent: 'test-response',
     hasError: false,
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -432,8 +430,10 @@ describe('parseMessagesMicrodollarUsageFromStream', () => {
         captureRoutingDecision: jest.fn(),
         captureVercelMetadata: value => collector.capture(value, 'messages'),
         captureEnkryptReport: jest.fn(),
-        captureEnkryptOutputReport: jest.fn(),
-        captureByokFailoverAttempts: jest.fn(),
+        captureRouteFailoverAttempts: jest.fn(),
+        captureUpstreamErrorCode: jest.fn(),
+        captureUpstreamId: jest.fn(),
+        captureUpstreamIdFallback: jest.fn(),
         waitFor: jest.fn(),
       }
     ).then(result => {

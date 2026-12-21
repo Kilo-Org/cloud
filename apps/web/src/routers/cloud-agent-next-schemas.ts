@@ -2,8 +2,15 @@ import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
-import { ParentCallbackTargetSchema } from '@kilocode/worker-utils/cloud-agent-authority';
-import { CloudAgentSafeFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  cloudAgentPromptSchema,
+  ParentCallbackTargetSchema,
+  requestedEnvironmentSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  CLOUD_AGENT_SAFE_FAILURE_MESSAGE_MAX_LENGTH,
+  CloudAgentSafeFailureSchema,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   cloudSessionMetadataSchema,
   cloudSessionMessagesPageInputSchema,
@@ -13,14 +20,29 @@ import {
   cloudToolPartDetailInputSchema,
   cloudToolPartDetailWireSchema,
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
-import { SandboxStatusSessionIdSchema } from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
-import { SESSION_ID_RE } from '../../../../services/cloud-agent-next/src/shared/protocol';
+import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
+import {
+  RuntimeProfileLimits,
+  RuntimeAgentSchema,
+  RuntimeSkillsSchema,
+} from '@cloud-agent-shared/runtime-profile';
+import { PermissionConfigSchema } from '@kilocode/db/schema-types';
+import {
+  MAX_ENCRYPTED_DATA_LENGTH,
+  MAX_ENCRYPTED_DEK_LENGTH,
+  MAX_ENV_VARS,
+  mcpCommandSchema,
+  mcpEnvOrHeadersRecordSchema,
+  mcpRemoteUrlSchema,
+  mcpServersRecordSchema,
+} from '@cloud-agent-shared/prepare-session-limits';
 import { GetEgressAuditInputSchema } from '@kilocode/worker-utils/egress-audit';
 import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
-  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
@@ -35,31 +57,26 @@ import {
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
   CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
 } from '@/lib/cloud-agent/constants';
-import {
-  PREVIEW_PORT_MAX,
-  PREVIEW_PORT_MIN,
-} from '../../../../services/cloud-agent-next/src/shared/preview-port';
-import {
-  previewTargetSchema,
-  type PreviewTarget,
-} from '../../../../services/cloud-agent-next/src/shared/preview-target';
+import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
+import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
   SANDBOX_STATUS_DETAIL_MESSAGES,
-} from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
+} from '@cloud-agent-shared/sandbox-status';
+export { RuntimeSkillSchema as runtimeSkillInputSchema } from '@cloud-agent-shared/runtime-profile';
 export {
   ListPreviewServicesOutputSchema as baseListPreviewServicesNextOutputSchema,
   type ListPreviewServicesOutput,
   type PreviewService,
-} from '../../../../services/cloud-agent-next/src/shared/preview-services';
+} from '@cloud-agent-shared/preview-services';
 export { GetEgressAuditResponseSchema as baseGetEgressAuditNextOutputSchema } from '@kilocode/worker-utils/egress-audit';
 export type {
   SandboxLifecycleStatus,
   SandboxProviderLabel,
   SandboxStatusDetailCode,
   SandboxStatusSnapshot,
-} from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
+} from '@cloud-agent-shared/sandbox-status';
 
 /**
  * Shared schemas for cloud-agent-next routers
@@ -187,31 +204,14 @@ export const cloudAgentReleasePendingUploadsSchema = z.object({
   objectKeys: z.array(z.string().min(1).max(1024)).min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
 });
 
-/**
- * Agent mode enum - all supported modes.
- * - code, plan, debug, orchestrator, ask: CLI agent modes
- * - build, architect: Backward-compatible aliases (build → code, architect → plan)
- * - custom: Custom mode (requires appendSystemPrompt)
- */
 export const messageIdNextSchema = z
   .string()
-  .regex(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/, 'Invalid message ID format');
+  .regex(MESSAGE_ID_PATTERN, 'Invalid message ID format');
 
-export const agentModeNextSchema = z.enum([
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
-  'custom',
-]);
-
-// Encrypted envelope shape (re-defined here to avoid importing server-only code).
+// Encrypted envelope shape (the shared limits module carries only the caps).
 const encryptedEnvelopeInputSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
+  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH),
+  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH),
   algorithm: z.literal('rsa-aes-256-gcm'),
   version: z.literal(1),
 });
@@ -225,8 +225,8 @@ const mcpSecretValueSchema = z.union([z.string().max(4096), encryptedEnvelopeInp
 const mcpLocalServerConfigSchema = z
   .object({
     type: z.literal('local'),
-    command: z.string().array().min(1, 'Command array must have at least one element'),
-    environment: z.record(z.string(), mcpSecretValueSchema).optional(),
+    command: mcpCommandSchema,
+    environment: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
     timeout: z.number().min(1).max(3_600_000).optional(),
   })
@@ -236,100 +236,63 @@ const mcpLocalServerConfigSchema = z
 const mcpRemoteServerConfigSchema = z
   .object({
     type: z.literal('remote'),
-    url: z.string().url('URL must be a valid URL format'),
-    headers: z.record(z.string(), mcpSecretValueSchema).optional(),
+    url: mcpRemoteUrlSchema,
+    headers: mcpEnvOrHeadersRecordSchema(mcpSecretValueSchema).optional(),
     enabled: z.boolean().optional(),
     timeout: z.number().min(1).max(3_600_000).optional(),
   })
   .strict();
 
-// Runtime skill input (materialized to SKILL.md + companion files in the sandbox)
-const runtimeSkillSchemaMax = 100_000;
-export const runtimeSkillInputSchema = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(100)
-    .regex(/^[a-z0-9][a-z0-9-]*$/, 'Skill name must be a slug'),
-  rawMarkdown: z.string().min(1).max(runtimeSkillSchemaMax),
-  /** Companion files keyed by relative path, excluding SKILL.md. */
-  files: z.record(z.string().max(200), z.string().max(runtimeSkillSchemaMax)).optional(),
+/**
+ * The shared runtime agent schema keeps `permission` flat and permissive so the
+ * persisted `MetadataSchema` inference stays tractable. The web boundary
+ * re-validates it with the authoritative `PermissionConfigSchema` so malformed
+ * permission configs fail at the tRPC boundary instead of reaching session
+ * preparation.
+ */
+export const runtimeAgentInputSchema = RuntimeAgentSchema.superRefine((agent, ctx) => {
+  if (agent.config.permission === undefined) return;
+  const parsed = PermissionConfigSchema.safeParse(agent.config.permission);
+  if (parsed.success) return;
+  for (const issue of parsed.error.issues) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['config', 'permission', ...issue.path],
+      message: issue.message,
+    });
+  }
 });
 
-/** Permission schema — mirrors the CLI's AgentConfig.permission shape. */
-const permissionActionSchema = z.enum(['allow', 'ask', 'deny']);
-const permissionActionOrNullSchema = z.union([permissionActionSchema, z.null()]);
-const permissionRuleSchema = z.union([
-  permissionActionOrNullSchema,
-  z.record(z.string(), permissionActionOrNullSchema),
-]);
-const permissionConfigSchema = z.union([
-  permissionActionSchema,
-  z.record(z.string(), permissionRuleSchema),
-]);
-
-/** Runtime agent input (materialized to KILO_CONFIG_CONTENT.agent.<slug>) */
-export const runtimeAgentInputSchema = z.object({
-  slug: z
-    .string()
-    .min(1)
-    .max(50)
-    .regex(/^[a-z][a-z0-9-]*$/, 'Agent slug must start with a letter'),
-  name: z.string().min(1).max(100),
-  config: z
-    .object({
-      prompt: z.string().max(50_000).optional(),
-      description: z.string().max(2_000).optional(),
-      mode: z.enum(['subagent', 'primary', 'all']).optional(),
-      model: z.string().max(200).nullable().optional(),
-      variant: z.string().max(50).optional(),
-      temperature: z.number().optional(),
-      top_p: z.number().optional(),
-      steps: z.number().int().positive().optional(),
-      hidden: z.boolean().optional(),
-      disable: z.boolean().optional(),
-      color: z.string().max(50).optional(),
-      permission: permissionConfigSchema.optional(),
-      options: z.record(z.string(), z.unknown()).optional(),
-    })
-    // Variant keys are model-specific, so a variant without a model has no
-    // anchor — mirror the AgentConfigSchema invariant from @kilocode/db.
-    .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-      message: 'variant requires a model — variants are model-specific',
-      path: ['variant'],
-    }),
-});
+const runtimeAgentsInputSchema = z
+  .array(runtimeAgentInputSchema)
+  .max(RuntimeProfileLimits.MAX_RUNTIME_AGENTS);
 
 /**
- * Mode field accepted by prepare/update-session calls. Allows built-in
- * enum values plus any custom slug — cloud-agent-next cross-validates the
+ * Agent mode accepted by every cloud-agent-next call that names one: create,
+ * update, and a follow-up send. A mode is a slug, and `custom` is one of them —
+ * it selects the session's stored `appendSystemPrompt`, so a session created in
+ * it stays usable afterwards. cloud-agent-next cross-validates a non-built-in
  * slug against the session's `runtimeAgents` list.
  */
-export const preparedSessionModeSchema = z
+export const agentSessionModeSchema = z
   .string()
   .min(1)
-  .max(50)
+  .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_SLUG_LENGTH)
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug');
+
+/**
+ * Thinking-effort variant for a model. Variants are model- and agent-specific
+ * keys (the catalog's `opencode.variants`, or a stored profile agent's
+ * `config.variant`), so only the stored length bound applies — the catalog
+ * decides which keys exist, not this schema.
+ */
+export const agentVariantSchema = z.string().min(1).max(50);
 
 // Combined MCP server configuration schema — CLI-native local/remote format
 export const mcpServerConfigNextSchema = z.discriminatedUnion('type', [
   mcpLocalServerConfigSchema,
   mcpRemoteServerConfigSchema,
 ]);
-
-/**
- * Mode field for sendMessage. Built-in enum slugs plus any custom slug —
- * cloud-agent-next cross-validates against the session's stored runtimeAgents.
- * The reserved slug `custom` is still rejected here (requires prepare).
- */
-export const agentModeSendMessageSchema = z
-  .string()
-  .min(1)
-  .max(50)
-  .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug')
-  .refine(mode => mode !== 'custom', {
-    message: 'Custom mode requires prepareSession/updateSession, not sendMessage',
-  });
 
 /**
  * Discriminated execution payload for follow-up messages and prepared-session
@@ -343,25 +306,17 @@ export const sendMessageNextPayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('prompt'),
     prompt: z.string().min(1).max(CLOUD_AGENT_PROMPT_MAX_LENGTH),
-    mode: agentModeSendMessageSchema,
+    mode: agentSessionModeSchema,
     model: z.string().min(1),
-    variant: z
-      .string()
-      .max(50)
-      .regex(/^[a-zA-Z]+$/)
-      .optional(),
+    variant: agentVariantSchema.optional(),
   }),
   z.object({
     type: z.literal('command'),
     command: z.string().min(1),
     arguments: z.string().max(CLOUD_AGENT_PROMPT_MAX_LENGTH).default(''),
-    mode: agentModeSendMessageSchema.optional(),
+    mode: agentSessionModeSchema.optional(),
     model: z.string().min(1).optional(),
-    variant: z
-      .string()
-      .max(50)
-      .regex(/^[a-zA-Z]+$/)
-      .optional(),
+    variant: agentVariantSchema.optional(),
   }),
 ]);
 
@@ -379,28 +334,6 @@ export const sendMessageNextSendPayloadSchema = z.discriminatedUnion('type', [
   }),
   sendMessageNextPayloadSchema.options[1],
 ]);
-
-/**
- * The environment the user selected, and the branch of each additional
- * repository of a multi-repository environment. The worker checks both against
- * the owner and the launch repository, and validates each branch.
- */
-const requestedEnvironmentSchema = z
-  .object({
-    id: z.uuid(),
-    repositories: z
-      .array(
-        z
-          .object({
-            repoFullName: z.string().min(1).max(500),
-            branch: z.string().min(1).max(255).optional(),
-          })
-          .strict()
-      )
-      .max(100)
-      .optional(),
-  })
-  .strict();
 
 /**
  * Shared fields for prepareSession. Discriminated on `cloneFromKiloSessionId`:
@@ -425,6 +358,7 @@ const PrepareSessionSharedFields = {
     )
     .optional()
     .describe('GitLab project path (e.g., group/project or group/subgroup/project)'),
+  expectedGitLabInstanceUrl: z.url().max(2048).optional(),
   bitbucketRepo: z
     .object({
       fullName: z
@@ -448,13 +382,9 @@ const PrepareSessionSharedFields = {
     .optional(),
 
   // Execution params (required)
-  mode: preparedSessionModeSchema,
+  mode: agentSessionModeSchema,
   model: z.string().min(1),
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: agentVariantSchema.optional(),
 
   /** The repository environment the user selected, with branches for its additional repositories. */
   requestedEnvironment: requestedEnvironmentSchema.optional(),
@@ -472,11 +402,16 @@ const PrepareSessionSharedFields = {
   profileId: z.uuid().optional(),
 
   // Optional configuration
-  envVars: z.record(z.string().max(256), z.string().max(256)).optional(),
+  envVars: z
+    .record(z.string().max(256), z.string().max(256))
+    .refine(envVars => Object.keys(envVars).length <= MAX_ENV_VARS, {
+      message: `Maximum ${MAX_ENV_VARS} environment variables allowed`,
+    })
+    .optional(),
   setupCommands: setupCommandsSchema.optional(),
-  mcpServers: z.record(z.string(), mcpServerConfigNextSchema).optional(),
-  runtimeSkills: z.array(runtimeSkillInputSchema).max(50).optional(),
-  runtimeAgents: z.array(runtimeAgentInputSchema).max(20).optional(),
+  mcpServers: mcpServersRecordSchema(mcpServerConfigNextSchema).optional(),
+  runtimeSkills: RuntimeSkillsSchema.optional(),
+  runtimeAgents: runtimeAgentsInputSchema.optional(),
   upstreamBranch: z.string().optional(),
   /** Start the new working branch from an existing pushed branch instead of the default. */
   baseBranch: z.string().min(1).max(256).optional(),
@@ -487,6 +422,7 @@ const PrepareSessionSharedFields = {
    */
   stackOnWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   autoCommit: z.boolean().optional(),
+  autoBranch: z.boolean().optional(),
   attachments: cloudAgentAttachmentsSchema.optional(),
   devcontainer: z
     .boolean()
@@ -495,7 +431,7 @@ const PrepareSessionSharedFields = {
 };
 
 const PrepareSessionNonCloneVariant = z.object({
-  prompt: z.string().min(1).max(CLOUD_AGENT_PROMPT_MAX_LENGTH),
+  prompt: cloudAgentPromptSchema,
   initialMessageId: messageIdNextSchema.optional(),
   initialPayload: sendMessageNextPayloadSchema.optional(),
   autoInitiate: z.boolean().optional(),
@@ -509,6 +445,7 @@ const PrepareSessionNonCloneVariant = z.object({
    */
   cloneFromKiloSessionId: z.undefined().optional(),
   cloneUpToMessageId: z.undefined().optional(),
+  workspaceContinuation: z.undefined().optional(),
   ...PrepareSessionSharedFields,
 });
 
@@ -522,6 +459,7 @@ const PrepareSessionCloneVariant = z.object({
    * including this message. Omitted copies the whole session.
    */
   cloneUpToMessageId: messageIdNextSchema.optional(),
+  workspaceContinuation: z.literal(true).optional(),
   autoInitiate: z.literal(true),
   operationKey: z.string().uuid(),
   ...PrepareSessionSharedFields,
@@ -558,6 +496,22 @@ export const basePrepareSessionNextSchema = z
       path: ['githubIntegrationId'],
     }
   )
+  .refine(
+    data =>
+      !data.expectedGitLabInstanceUrl ||
+      (data.cloneFromKiloSessionId && data.gitlabProject && !data.stackOnWorktreeId),
+    {
+      message: 'A GitLab instance check requires a GitLab clone request',
+      path: ['expectedGitLabInstanceUrl'],
+    }
+  )
+  .refine(
+    data => !data.workspaceContinuation || (!data.stackOnWorktreeId && !data.cloneUpToMessageId),
+    {
+      message: 'Workspace continuation requires a full clone into a new workspace',
+      path: ['workspaceContinuation'],
+    }
+  )
   .refine(data => data.baseBranch === undefined || data.upstreamBranch === undefined, {
     message: 'Choose either a base branch or an upstream branch, not both',
     path: ['baseBranch'],
@@ -565,7 +519,14 @@ export const basePrepareSessionNextSchema = z
   .refine(data => data.stackOnWorktreeId === undefined || data.upstreamBranch === undefined, {
     message: 'A stacked workspace cannot use an upstream branch',
     path: ['upstreamBranch'],
-  });
+  })
+  .refine(
+    data => data.initialPayload?.type !== 'prompt' || data.initialPayload.prompt.trim().length > 0,
+    {
+      message: 'Prompt is required',
+      path: ['initialPayload', 'prompt'],
+    }
+  );
 
 export const personalPrepareSessionNextSchema = basePrepareSessionNextSchema
   .and(
@@ -585,7 +546,7 @@ export const personalPrepareSessionNextSchema = basePrepareSessionNextSchema
 export const organizationPrepareSessionNextSchema = basePrepareSessionNextSchema
   .and(
     z.object({
-      organizationId: z.uuid(),
+      organizationId: z.uuid().toLowerCase(),
       sandboxAllocation: selectableSandboxAllocationInputSchema.optional(),
     })
   )
@@ -646,19 +607,29 @@ export const baseStackedWorkspaceSourceNextOutputSchema = z
   .strict();
 
 /**
+ * Control-plane `workspace_<uuid>` session id. The accepted shape is the
+ * worker/wrapper `SESSION_ID_RE`, so the accepted set changes in one place. A
+ * boundary that has its own wording passes `message`; the default keeps the
+ * validation message out of the user's way instead of echoing the pattern.
+ */
+function controlPlaneSessionIdSchema(message = 'Invalid session ID format') {
+  return z.string().regex(SESSION_ID_RE, message);
+}
+
+/**
  * Sync and Restack are session-only: the caller names the session and the
  * server derives the branch, base, and upstream. No client-supplied SHA or
  * branch target is accepted.
  */
 export const baseSyncWorktreeBranchNextSchema = z
   .object({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
   })
   .strict();
 
 export const baseRestackWorktreeBranchNextSchema = z
   .object({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
   })
   .strict();
 
@@ -667,17 +638,22 @@ export const baseRestackWorktreeBranchNextOutputSchema = worktreeBranchOperation
 
 export const baseCreateWorktreeChatNextSchema = z
   .object({
-    sourceKiloSessionId: kiloSessionIdSchema,
+    sourceKiloSessionId: kiloSessionIdSchema.optional(),
+    cloudAgentSessionId: controlPlaneSessionIdSchema().optional(),
     operationKey: z.uuid(),
     /** Client-proposed id for the new chat, so the client can show it before this returns. */
     kiloSessionId: clientKiloSessionIdSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    input => input.sourceKiloSessionId !== undefined || input.cloudAgentSessionId !== undefined,
+    'A source session is required'
+  );
 
 export const baseCreateWorktreeChatNextOutputSchema = z
   .object({
     kiloSessionId: kiloSessionIdSchema,
-    cloudAgentSessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
     worktreeId: cloudAgentWorktreeIdSchema,
     replayed: z.boolean().optional(),
   })
@@ -690,12 +666,9 @@ export const baseInitiateFromPreparedSessionNextSchema = z
   })
   .strict();
 
-const controlPlaneSessionIdNextSchema = z
-  .string()
-  .regex(
-    /^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
-    'Worktree review requires a control-plane session'
-  );
+const controlPlaneSessionIdNextSchema = controlPlaneSessionIdSchema(
+  'Worktree review requires a control-plane session'
+);
 
 // Schema for sending a message (V2 - uses cloudAgentSessionId)
 export const baseSendMessageNextSchema = z
@@ -765,6 +738,14 @@ export const baseGetMessageResultNextOutputSchema = z.object({
   completionSource: sessionMessageCompletionSourceNextSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
   gateResult: z.enum(['pass', 'fail']).optional(),
+  branch: z.string().optional(),
+  preparation: z
+    .object({
+      status: z.enum(['running', 'completed', 'failed']),
+      failedStepLabel: z.string().optional(),
+      reason: z.string().max(CLOUD_AGENT_SAFE_FAILURE_MESSAGE_MAX_LENGTH).optional(),
+    })
+    .optional(),
   assistant: z
     .object({
       messageId: z.string(),
@@ -812,7 +793,7 @@ export const baseGetSessionNextSchema = z.object({
 });
 
 export const baseGetEgressAuditNextSchema = GetEgressAuditInputSchema.extend({
-  cloudAgentSessionId: z.string().regex(SESSION_ID_RE, 'Invalid session ID format'),
+  cloudAgentSessionId: controlPlaneSessionIdSchema(),
   limit: z.number().int().min(1).max(100).default(50),
 }).strict();
 export const baseGetSessionMessagesPageNextSchema = cloudSessionMessagesPageInputSchema;
@@ -837,12 +818,7 @@ export const baseGetPendingInteractionsNextOutputSchema = z.object({
 
 export const baseWorktreeChangesNextSchema = z
   .object({
-    cloudAgentSessionId: z
-      .string()
-      .regex(
-        /^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
-        'Changes require a control-plane session'
-      ),
+    cloudAgentSessionId: controlPlaneSessionIdSchema('Changes require a control-plane session'),
   })
   .strict();
 
@@ -1009,6 +985,12 @@ export const baseGetSessionNextOutputSchema = z.object({
   githubRepo: z.string().optional(),
   gitUrl: z.string().optional(),
   platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
+  /** The GitHub connection this session's repository was prepared with. */
+  githubIntegrationId: z.string().optional(),
+  /** The Bitbucket workspace that owns this session's repository. */
+  bitbucketWorkspaceUuid: z.string().optional(),
+  /** The Bitbucket repository this session was prepared for. */
+  bitbucketRepositoryUuid: z.string().optional(),
 
   // Execution params
   prompt: z.string().optional(),
@@ -1039,12 +1021,38 @@ export const baseGetSessionNextOutputSchema = z.object({
   // Execution status (grouped for cleaner API)
   execution: executionStatusNextSchema,
 
+  // Setup authority facts read back from a session. Mirrors
+  // cloud-agent-next/router/schemas.ts.
+  environment: z
+    .object({ environmentId: z.string(), configurationRevision: z.number().int() })
+    .optional(),
+  latestPreparation: z
+    .object({
+      status: z.enum(['running', 'completed', 'failed']),
+      startedAt: z.number(),
+      completedAt: z.number().optional(),
+      setupDurationMs: z.number().int().nonnegative().optional(),
+      safeError: z.string().optional(),
+    })
+    .optional(),
+  egress: z
+    .object({
+      mode: z.enum(['unrestricted', 'allowlist']),
+      allowlist: z.array(z.string()).optional(),
+      audit: z.boolean(),
+    })
+    .optional(),
+
   // Lifecycle timestamps
   preparedAt: z.number().optional(),
   initiatedAt: z.number().optional(),
 
   // Route readiness for terminal ownership. Mirrors cloud-agent-next/router/schemas.ts.
   routeReady: z.boolean().optional(),
+
+  // Session Sync refused hosted storage for this chat, so its history cannot be saved.
+  // Mirrors cloud-agent-next/router/schemas.ts.
+  hostedStorageLimit: z.boolean().optional(),
 
   // Callback configuration is intentionally NOT exposed: the stored target
   // may carry service-to-service auth headers (e.g. X-Internal-Secret used
@@ -1057,6 +1065,12 @@ export const baseGetSessionNextOutputSchema = z.object({
   // Versioning
   timestamp: z.number(),
   version: z.number(),
+
+  /** Durability watermark: newest persisted event ID from the session event log. */
+  latestEventId: z.number().int().positive().nullable().optional(),
+
+  // `updateCursor` from the Worker's event log is deliberately NOT projected:
+  // no web consumer reads it, and it is an internal log offset.
 });
 
 // Schema for answering a question

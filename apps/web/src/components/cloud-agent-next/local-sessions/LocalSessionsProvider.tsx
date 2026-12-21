@@ -13,13 +13,16 @@ import {
 } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { formatSessionError, parseCustomerBillingFailure } from '@kilocode/cloud-agent-sdk';
+import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
 import {
   isAmbiguousCloudSessionCreationError,
   isCloudSessionCreationInProgressError,
 } from '../types';
 import {
+  localSessionFailureReason,
   reconcileLocalSessions,
+  renewLocalSessionInitialMessage,
   type LocalComposerSettings,
   type LocalSession,
   type LocalSessionAttempt,
@@ -86,9 +89,11 @@ function newAttempt(): LocalSessionAttempt {
 
 function failedSync(error: unknown, canReleaseUploads: boolean): LocalSessionSync {
   const retrySameAttempt = isAmbiguousCloudSessionCreationError(error);
+  const reason = localSessionFailureReason(error);
   return {
     state: 'failed',
     message: formatSessionError(error),
+    ...(reason === undefined ? {} : { reason }),
     retrySameAttempt,
     canReleaseUploads: canReleaseUploads && !retrySameAttempt,
     billingFailure: parseCustomerBillingFailure(error),
@@ -196,10 +201,14 @@ export function LocalSessionsProvider({
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session || session.sync.state !== 'failed') return null;
 
-      const attempt = session.sync.retrySameAttempt
+      const retrySameAttempt = session.sync.retrySameAttempt;
+      const attempt = retrySameAttempt
         ? { kiloSessionId, operationKey: session.operationKey }
         : newAttempt();
-      const retried: LocalSession = { ...session, ...attempt, sync: { state: 'syncing' } };
+      const base = retrySameAttempt
+        ? session
+        : renewLocalSessionInitialMessage(session, generateMessageId());
+      const retried: LocalSession = { ...base, ...attempt, sync: { state: 'syncing' } };
       localSessionsRef.current = localSessionsRef.current.map(item =>
         item.kiloSessionId === kiloSessionId ? retried : item
       );

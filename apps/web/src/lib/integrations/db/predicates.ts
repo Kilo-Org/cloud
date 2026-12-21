@@ -1,7 +1,10 @@
+import { activeCanonicalGitHubInstallation } from '@kilocode/db';
 import { platform_integrations } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Owner } from '../core/types';
 import type { GitHubAppType } from '../platforms/github/app-selector';
+
+export { activeCanonicalGitHubInstallation };
 
 /**
  * Owner scope for every `platform_integrations` query builder.
@@ -10,6 +13,13 @@ export function ownerCondition(owner: Owner) {
   return owner.type === 'user'
     ? eq(platform_integrations.owned_by_user_id, owner.id)
     : eq(platform_integrations.owned_by_organization_id, owner.id);
+}
+
+export function reviewWorkflowGitHubConnection() {
+  return and(
+    activeCanonicalGitHubInstallation(),
+    eq(platform_integrations.github_connection_role, 'workflow')
+  );
 }
 
 /**

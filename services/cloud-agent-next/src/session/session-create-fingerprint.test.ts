@@ -109,3 +109,55 @@ describe('session create intent fingerprint and the environment selection', () =
     expect(sorted).not.toBe(bare);
   });
 });
+
+describe('GitHub expected head commit create fingerprint', () => {
+  const request = (expectedHeadSha?: string): SessionCreateRequest => ({
+    ...REQUEST,
+    repository: {
+      type: 'github',
+      repo: 'acme/widgets',
+      branch: 'main',
+      ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+    },
+  });
+
+  it('hashes the expected head commit while keeping omitted-field requests compatible', async () => {
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
+    const withHead = await sessionCreateIntentFingerprint(request(headSha));
+    expect(withHead).not.toBe(FINGERPRINT_AT_HEAD);
+    expect(
+      await sessionCreateIntentFingerprint(request('fedcba9876543210fedcba9876543210fedcba98'))
+    ).not.toBe(withHead);
+    expect(await sessionCreateIntentFingerprint(request(undefined))).toBe(FINGERPRINT_AT_HEAD);
+  });
+});
+
+describe('hosted repository create fingerprint', () => {
+  const manifest = {
+    integrationId: '22222222-2222-4222-8222-222222222222',
+    primary: { id: 12, fullName: 'acme/widgets' },
+    additional: [{ id: 34, fullName: 'acme/api' }],
+  };
+
+  it('keeps existing single-repository operation keys compatible', async () => {
+    expect(
+      await sessionCreateIntentFingerprint({ ...REQUEST, hostedGitHubRepositories: undefined })
+    ).toBe(FINGERPRINT_AT_HEAD);
+  });
+
+  it('binds each stable ID and resolved checkout name to the operation', async () => {
+    const fingerprint = (hostedGitHubRepositories: typeof manifest) =>
+      sessionCreateIntentFingerprint({ ...REQUEST, hostedGitHubRepositories });
+    const original = await fingerprint(manifest);
+    expect(original).not.toBe(FINGERPRINT_AT_HEAD);
+    expect(
+      await fingerprint({ ...manifest, additional: [{ id: 56, fullName: 'acme/api' }] })
+    ).not.toBe(original);
+    expect(
+      await fingerprint({ ...manifest, additional: [{ id: 34, fullName: 'acme/renamed' }] })
+    ).not.toBe(original);
+    expect(
+      await fingerprint({ ...manifest, primary: { id: 56, fullName: 'acme/widgets' } })
+    ).not.toBe(original);
+  });
+});

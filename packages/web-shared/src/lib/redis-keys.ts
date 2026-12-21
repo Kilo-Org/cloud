@@ -13,12 +13,9 @@ export type RedisKey = string & {
 
 const redisKey = <const Key extends string>(key: Key): Key & RedisKey => key as Key & RedisKey;
 
-/** Signup TLD blocklist and audit fields; the domains themselves live in Postgres. */
+/** Legacy signup settings key; persistent values are cleaned up best-effort after an admin save. */
 export const BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY = redisKey('admin:blacklisted-domains:settings');
-/**
- * The former combined settings and domain list. Read once to migrate its settings, and deleted
- * with its companion key by the next admin save.
- */
+/** Legacy combined settings and domain-list keys; current signup settings reads ignore them. */
 export const LEGACY_BLACKLIST_DOMAINS_REDIS_KEY = redisKey('admin:blacklisted-domains');
 export const LEGACY_BLACKLIST_DOMAINS_UPDATED_AT_REDIS_KEY = redisKey(
   'admin:blacklisted-domains:updated-at'
@@ -40,14 +37,43 @@ export const codingPlanUsageRedisKey = (input: {
 /** `digest` is a hex SHA-256 over the envelope and its KMS context; see `data-key-cache.ts`. */
 export const byokDataKeyRedisKey = (digest: string) => redisKey(`byok-data-key:v1:${digest}`);
 
-export const LEADERBOARD_MODEL_PROVIDER_USAGE_REDIS_KEY = redisKey(
-  'public-api:leaderboard-model-provider-usage'
-);
-export const LEADERBOARD_MODEL_USAGE_REDIS_KEY = redisKey('public-api:leaderboard-model-usage');
-export const LEADERBOARD_PROVIDER_RACE_REDIS_KEY = redisKey('public-api:leaderboard-provider-race');
+/** `digest` is a hex SHA-256 over the caller, partner and prompt cache key; see `partner-upstream-error-cache.ts`. */
+export const partnerUpstreamErrorRedisKey = (digest: string) =>
+  redisKey(`partner-upstream-error:v1:${digest}`);
+
+/** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
+export const enkryptCallsMinuteRedisKey = (minute: number) =>
+  redisKey(`enkrypt:calls:v1:${minute}`);
+
+/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+export const autoFreeStickyModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:sticky-model:v1:${digest}`);
+
+export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
+  redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 
 export const nonTrialEnterpriseRedisKey = (organizationId: string) =>
-  redisKey(`organization:non-trial-enterprise:${organizationId}`);
+  redisKey(`organization:non-trial-enterprise:v2:${organizationId}`);
+
+/** Anonymized AI-adoption aggregates for an organization over one rounded date range. */
+export const organizationAIAdoptionRedisKey = (input: {
+  organizationId: string;
+  startDate: string;
+  endDate: string;
+}) =>
+  redisKey(
+    `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
+  );
+
+/** Single-flight lock coordinating computation of one organization's AI-adoption range. */
+export const organizationAIAdoptionLockRedisKey = (input: {
+  organizationId: string;
+  startDate: string;
+  endDate: string;
+}) =>
+  redisKey(
+    `organization:ai-adoption-lock:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
+  );
 
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
@@ -68,4 +94,44 @@ export const watchPrCiInboxRedisKey = (input: {
   installationId: string;
   appType: 'standard' | 'lite';
   repositoryId: string;
-}) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+  headSha: string;
+}) =>
+  redisKey(
+    `watch-pr-ci:v2:${input.installationId}:${input.appType}:${input.repositoryId}:${input.headSha.toLowerCase()}`
+  );
+
+/** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
+export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/** Held while one Kilo Pass checkout request reconciles Stripe sessions for a user. */
+export const kiloPassCheckoutLockRedisKey = (userId: string) =>
+  redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
+
+export const ANONYMOUS_SAFETY_CURSOR = redisKey('anonymous-safety-identifiers:before-ip-id:v1');
+
+/**
+ * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
+ * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
+ */
+export const autoRoutingUsageHourRetryRedisKey = (hour: string) =>
+  redisKey(`auto-routing-usage-rollup:retry:v1:${hour}`);
+
+/**
+ * One admin's rapid repeated content view of one stored session; see
+ * `recordSessionContentView` in `admin-router.ts`.
+ */
+export const adminSessionViewAuditRedisKey = (input: {
+  adminUserId: string;
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view';
+  sessionId: string;
+}) =>
+  redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
+
+/** Per-user fixed-window counter for self-serve profile avatar uploads. */
+export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
+
+/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
+export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
+  'leaderboard:provider-race:weeks:v1'
+);

@@ -139,6 +139,28 @@ function stub(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  for (let index = 0; index < 50; index += 1) await Promise.resolve();
+}
+
+function sessionWithId(cloudAgentSessionId: string, index: number) {
+  return {
+    ...workspace().sessions[0]!,
+    kiloSessionId: `ses_sibling_${index}`,
+    cloudAgentSessionId,
+  };
+}
+
 function fixture(
   options: {
     workspace?: CloudAgentWorkspaceSummary | null;
@@ -267,6 +289,79 @@ describe('getHostedWorkspaceChanges', () => {
     });
   });
 
+  it('assigns nested repositories by longest path prefix while preserving output order', async () => {
+    const files = [
+      savedFile('web/packages/app/src/index.ts'),
+      savedFile('web/pages/docs.tsx'),
+      savedFile('web-other/readme.md'),
+      savedFile('src/app.ts'),
+    ];
+    const repositories: NonNullable<WorktreeChangesSnapshot['repositories']> = [
+      { path: 'web', repoFullName: 'acme/web', comparison, truncated: false },
+      { path: '', repoFullName: 'acme/mono', comparison, truncated: false },
+      { path: 'web/packages/app', repoFullName: 'acme/app', comparison, truncated: false },
+    ];
+    const saved = snapshot(files, { repositories });
+    const test = fixture({
+      stubs: {
+        [firstSession]: stub({
+          getWorktreeChangeStates: vi
+            .fn()
+            .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+        }),
+      },
+    });
+
+    const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('captured');
+    expect(
+      result.comparisons?.map(entry => ({
+        path: entry.repository?.path,
+        files: entry.files.map(file => file.path),
+      }))
+    ).toEqual([
+      { path: 'web', files: ['web/pages/docs.tsx'] },
+      { path: '', files: ['web-other/readme.md', 'src/app.ts'] },
+      { path: 'web/packages/app', files: ['web/packages/app/src/index.ts'] },
+    ]);
+  });
+
+  it('sorts repository matchers once outside the per-file loop', async () => {
+    const repositories: NonNullable<WorktreeChangesSnapshot['repositories']> = Array.from(
+      { length: 8 },
+      (_, index) => ({
+        path: index === 0 ? '' : `repo-${index}`,
+        repoFullName: `acme/repo-${index}`,
+        comparison,
+        truncated: false,
+      })
+    );
+    const files = Array.from({ length: 25 }, (_, index) =>
+      savedFile(
+        index % 2 === 0 ? `repo-${1 + (index % 7)}/file-${index}.ts` : `src/file-${index}.ts`
+      )
+    );
+    const saved = snapshot(files, { repositories });
+    const test = fixture({
+      stubs: {
+        [firstSession]: stub({
+          getWorktreeChangeStates: vi
+            .fn()
+            .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+        }),
+      },
+    });
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    try {
+      const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+      expect(result.status).toBe('captured');
+      expect(sortSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      sortSpy.mockRestore();
+    }
+  });
+
   it('preserves save-time truncation on every multi-repository comparison', async () => {
     const files = [savedFile('src/app.ts')];
     const saved = snapshot(files, {
@@ -313,6 +408,87 @@ describe('getHostedWorkspaceChanges', () => {
     });
   });
 
+  it('probes siblings concurrently in bounded batches and picks the first hit', async () => {
+    const siblings = Array.from({ length: 7 }, (_, index) =>
+      sessionWithId(`workspace_sibling_${index}`, index)
+    );
+    type ProbeResult = {
+      snapshot: WorktreeChangesSnapshot | null;
+      states: ReturnType<typeof statesFor>;
+    };
+    const gates = siblings.map(() => deferred<ProbeResult>());
+    const stubs: Record<string, ReturnType<typeof stub>> = { [firstSession]: stub() };
+    siblings.forEach((session, index) => {
+      stubs[session.cloudAgentSessionId] = stub({
+        getWorktreeChangeStates: vi.fn(() => gates[index]!.promise),
+      });
+    });
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!, ...siblings] }),
+      stubs,
+    });
+
+    const pending = test.caller.getHostedWorkspaceChanges({ workspaceId });
+    await flushMicrotasks();
+
+    for (let index = 0; index < 6; index += 1) {
+      const sibling = siblings[index]!;
+      expect(stubs[sibling.cloudAgentSessionId]?.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    }
+    const seventh = siblings[6]!;
+    expect(stubs[seventh.cloudAgentSessionId]?.getWorktreeChangeStates).not.toHaveBeenCalled();
+
+    const firstFiles = [savedFile('first-sibling.ts')];
+    const thirdFiles = [savedFile('third-sibling.ts')];
+    for (let index = 0; index < 6; index += 1) {
+      if (index === 0) {
+        gates[index]!.resolve({ snapshot: snapshot(firstFiles), states: statesFor(firstFiles) });
+      } else if (index === 2) {
+        gates[index]!.resolve({ snapshot: snapshot(thirdFiles), states: statesFor(thirdFiles) });
+      } else {
+        gates[index]!.resolve({ snapshot: null, states: [] });
+      }
+    }
+
+    const result = await pending;
+    expect(result.comparisons?.[0]?.files[0]?.path).toBe('first-sibling.ts');
+    expect(stubs[seventh.cloudAgentSessionId]?.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('returns the first batch hit without waiting for slower siblings', async () => {
+    const siblings = [
+      sessionWithId('workspace_sibling_fast', 0),
+      sessionWithId('workspace_sibling_slow', 1),
+    ];
+    type ProbeResult = {
+      snapshot: WorktreeChangesSnapshot | null;
+      states: ReturnType<typeof statesFor>;
+    };
+    const slow = deferred<ProbeResult>();
+    const files = [savedFile('fast-sibling.ts')];
+    const stubs: Record<string, ReturnType<typeof stub>> = {
+      [firstSession]: stub(),
+      [siblings[0]!.cloudAgentSessionId]: stub({
+        getWorktreeChangeStates: vi.fn().mockResolvedValue({
+          snapshot: snapshot(files),
+          states: statesFor(files),
+        }),
+      }),
+      [siblings[1]!.cloudAgentSessionId]: stub({
+        getWorktreeChangeStates: vi.fn(() => slow.promise),
+      }),
+    };
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!, ...siblings] }),
+      stubs,
+    });
+
+    const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('captured');
+    expect(result.comparisons?.[0]?.files[0]?.path).toBe('fast-sibling.ts');
+  });
+
   it('falls back to a healthy sibling when one root read fails', async () => {
     const files = [savedFile('src/app.ts')];
     const test = fixture({
@@ -354,6 +530,22 @@ describe('getHostedWorkspaceChanges', () => {
       code: 'NOT_FOUND',
     });
     expect(test.stubs[firstSession]?.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('matches a workspace organization scope case-insensitively', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ workspace: workspace({ organizationId }) });
+
+    await expect(
+      test.caller.getHostedWorkspaceChanges({
+        workspaceId,
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ status: 'not_captured', workspaceId });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+    });
   });
 
   it('rejects an organization scope that names another tenant', async () => {
@@ -406,6 +598,7 @@ describe('getHostedWorkspaceChangeFile', () => {
       path: 'src/app.ts',
       expectedRevision: 7,
     });
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
     expect(result).toEqual({
       status: 'available',
       file,
@@ -413,6 +606,78 @@ describe('getHostedWorkspaceChangeFile', () => {
       comparison,
       currentRevision: null,
     });
+  });
+
+  it('probes sessions with file reads only and falls back to a sibling capture', async () => {
+    const first = stub({
+      getWorktreeFile: vi.fn().mockResolvedValue({ status: 'not_captured' }),
+    });
+    const second = stub({
+      getWorktreeFile: vi.fn().mockResolvedValue({ status: 'stale', currentRevision: 9 }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: second } });
+
+    await expect(
+      test.caller.getHostedWorkspaceChangeFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedRevision: 7,
+      })
+    ).resolves.toEqual({
+      status: 'stale',
+      file: null,
+      capturedAt: null,
+      comparison: null,
+      currentRevision: 9,
+    });
+    expect(first.getWorktreeFile).toHaveBeenCalledTimes(1);
+    expect(second.getWorktreeFile).toHaveBeenCalledTimes(1);
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+    expect(second.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('returns not_captured without full-state RPCs when no session has a capture', async () => {
+    const first = stub({
+      getWorktreeFile: vi.fn().mockResolvedValue({ status: 'not_captured' }),
+    });
+    const second = stub({
+      getWorktreeFile: vi.fn().mockResolvedValue({ status: 'not_captured' }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: second } });
+
+    await expect(
+      test.caller.getHostedWorkspaceChangeFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedRevision: 7,
+      })
+    ).resolves.toEqual({
+      status: 'not_captured',
+      file: null,
+      capturedAt: null,
+      comparison: null,
+      currentRevision: null,
+    });
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+    expect(second.getWorktreeChangeStates).not.toHaveBeenCalled();
+  });
+
+  it('propagates file read failures without full-state RPCs', async () => {
+    const failing = stub({
+      getWorktreeFile: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+    });
+    const test = fixture({
+      stubs: { [firstSession]: failing, [secondSession]: failing },
+    });
+
+    await expect(
+      test.caller.getHostedWorkspaceChangeFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedRevision: 7,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(failing.getWorktreeChangeStates).not.toHaveBeenCalled();
   });
 
   it('returns a distinct stale result with the current revision', async () => {
@@ -459,5 +724,120 @@ describe('refreshHostedWorkspaceChanges', () => {
     expect(result.changes.status).toBe('captured');
     expect(result.changes.revision).toBe(7);
     expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(first.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips post-refresh state reads for empty and null snapshots', async () => {
+    const first = stub({
+      refreshWorktreeChanges: vi
+        .fn()
+        .mockResolvedValueOnce({ status: 'refreshed', snapshot: snapshot([]) })
+        .mockResolvedValueOnce({ status: 'offline', snapshot: null }),
+    });
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!] }),
+      stubs: { [firstSession]: first },
+    });
+
+    const empty = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+    expect(empty.status).toBe('refreshed');
+    expect(empty.changes.status).toBe('captured');
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+
+    const offline = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+    expect(offline.status).toBe('offline');
+    expect(offline.changes.status).toBe('not_captured');
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it('probes siblings concurrently and refreshes only the canonical sibling', async () => {
+    const siblings = Array.from({ length: 3 }, (_, index) =>
+      sessionWithId(`workspace_sibling_${index}`, index)
+    );
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    type ProbeResult = {
+      snapshot: WorktreeChangesSnapshot | null;
+      states: ReturnType<typeof statesFor>;
+    };
+    const gates = siblings.map(() => deferred<ProbeResult>());
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+    });
+    const stubs: Record<string, ReturnType<typeof stub>> = { [firstSession]: first };
+    siblings.forEach((session, index) => {
+      stubs[session.cloudAgentSessionId] = stub({
+        getWorktreeChangeStates: vi.fn(() => gates[index]!.promise),
+        refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'offline', snapshot: saved }),
+      });
+    });
+    const test = fixture({
+      workspace: workspace({ sessions: [workspace().sessions[0]!, ...siblings] }),
+      stubs,
+    });
+
+    const pending = test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+    await flushMicrotasks();
+
+    for (const sibling of siblings) {
+      expect(stubs[sibling.cloudAgentSessionId]?.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    }
+    expect(first.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+
+    for (let index = 0; index < siblings.length; index += 1) {
+      if (index === 1) {
+        gates[index]!.resolve({ snapshot: saved, states: statesFor(files) });
+      } else {
+        gates[index]!.resolve({ snapshot: null, states: [] });
+      }
+    }
+
+    const result = await pending;
+    expect(result.status).toBe('offline');
+    expect(result.changes.status).toBe('captured');
+    expect(result.changes.comparisons?.[0]?.files[0]).toMatchObject({
+      path: 'src/app.ts',
+      diff: { status: 'available' },
+    });
+    const canonical = siblings[1]!;
+    expect(stubs[canonical.cloudAgentSessionId]?.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(stubs[canonical.cloudAgentSessionId]?.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(stubs[siblings[0]!.cloudAgentSessionId]?.refreshWorktreeChanges).not.toHaveBeenCalled();
+    expect(stubs[siblings[2]!.cloudAgentSessionId]?.refreshWorktreeChanges).not.toHaveBeenCalled();
+  });
+
+  it('falls back to refreshing a sibling when the first refresh returns no snapshot', async () => {
+    const files = [savedFile('src/app.ts')];
+    const saved = snapshot(files);
+    const first = stub({
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'offline', snapshot: null }),
+    });
+    const second = stub({
+      getWorktreeChangeStates: vi
+        .fn()
+        .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+      refreshWorktreeChanges: vi.fn().mockResolvedValue({ status: 'refreshed', snapshot: saved }),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: second } });
+
+    const result = await test.caller.refreshHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.changes.status).toBe('captured');
+    expect(first.getWorktreeChangeStates).not.toHaveBeenCalled();
+    expect(second.refreshWorktreeChanges).toHaveBeenCalledTimes(1);
+    expect(second.getWorktreeChangeStates).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates an undefined refresh failure instead of reporting an empty workspace', async () => {
+    const first = stub({
+      refreshWorktreeChanges: vi.fn(() => Promise.reject(undefined)),
+    });
+    const test = fixture({ stubs: { [firstSession]: first, [secondSession]: stub() } });
+
+    await expect(test.caller.refreshHostedWorkspaceChanges({ workspaceId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
   });
 });

@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 /* eslint-disable max-lines */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_TOOL_MESSAGE,
+  CLAIM_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
   discoverWebMcpToolsInTab,
-  evalInTab,
   evalInTabWithScripting,
+  evaluateTabCode,
   executeWebMcpToolInTab,
   getInspectableTab,
-  getPageSnapshotInTabWithScripting,
   getViewportScreenshotWithTabsApi,
   isInspectablePageUrl,
   isTabDebuggerRequest,
@@ -24,7 +24,25 @@ import type {
   BrowserTabsApi,
   ChromeDebuggerApi,
   ChromeDebuggerTargetInfo,
+  TabEvalSend,
+  TabIsolatedWorldCache,
 } from './tab-debugger';
+
+const createEvalSend = ({
+  createWorld = () => ({ executionContextId: 17 }),
+  evaluate,
+}: {
+  readonly createWorld?: () => Record<string, unknown>;
+  readonly evaluate: Record<string, unknown>;
+}): TabEvalSend['send'] => {
+  const responses = new Map<string, Record<string, unknown>>([
+    ['Page.getFrameTree', { frameTree: { frame: { id: 'main' } } }],
+    ['Runtime.evaluate', evaluate],
+  ]);
+
+  return method =>
+    Promise.resolve(method === 'Page.createIsolatedWorld' ? createWorld() : responses.get(method));
+};
 
 const createDebuggerApi = ({
   sendCommand,
@@ -150,89 +168,183 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
-  it('evaluates dangerous-mode code in the selected tab', async () => {
+  it('evaluates dangerous-mode code through the tab session send in an isolated world', async () => {
     const calls: unknown[] = [];
-    const debuggerApi = createDebuggerApi({
-      sendCommand: (target, method, params) => {
-        calls.push({ method, params, target });
-        return { result: { type: 'number', value: 12_345 } };
-      },
+    const baseSend = createEvalSend({
+      evaluate: { result: { type: 'number', value: 12_345 } },
     });
+    const send = (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return baseSend(method, params);
+    };
 
     await expect(
-      evalInTab({
+      evaluateTabCode({
         code: 'return document.documentElement.outerHTML.length;',
-        debuggerApi,
-        tabId: 7,
+        send,
       })
     ).resolves.toStrictEqual({ ok: true, value: 12_345 });
-    expect(debuggerApi.calls).toStrictEqual(['attach:7', 'detach:7']);
+    expect(calls).toStrictEqual([
+      { method: 'Page.getFrameTree', params: undefined },
+      {
+        method: 'Page.createIsolatedWorld',
+        params: { frameId: 'main', grantUniveralAccess: false, worldName: 'kilo-page-eval' },
+      },
+      {
+        method: 'Runtime.evaluate',
+        params: {
+          awaitPromise: true,
+          contextId: 17,
+          expression: '(async () => { return document.documentElement.outerHTML.length; })()',
+          returnByValue: true,
+          timeout: 5000,
+        },
+      },
+    ]);
+  });
+
+  it('reuses the isolated world for the same document and creates a new one after invalidation', async () => {
+    const methods: string[] = [];
+    const contextIds: unknown[] = [];
+    let nextContextId = 16;
+    const baseSend = createEvalSend({
+      createWorld: () => {
+        nextContextId += 1;
+        return { executionContextId: nextContextId };
+      },
+      evaluate: { result: { type: 'number', value: 42 } },
+    });
+    const send = (method: string, params?: Record<string, unknown>) => {
+      methods.push(method);
+      contextIds.push(params?.['contextId']);
+      return baseSend(method, params);
+    };
+    const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+
+    await expect(
+      evaluateTabCode({ code: 'return 1;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    await expect(
+      evaluateTabCode({ code: 'return 2;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17],
+      creates: 1,
+    });
+
+    isolatedWorld.executionContextId = undefined;
+    await expect(
+      evaluateTabCode({ code: 'return 3;', isolatedWorld, send })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect({
+      contextIds: [...contextIds],
+      creates: methods.filter(method => method === 'Page.createIsolatedWorld').length,
+    }).toStrictEqual({
+      contextIds: [undefined, undefined, 17, 17, undefined, undefined, 18],
+      creates: 2,
+    });
+  });
+
+  it('runs Chrome eval in the main world only when explicitly requested', async () => {
+    const calls: {
+      readonly method: string;
+      readonly params: Record<string, unknown> | undefined;
+    }[] = [];
+    const send = (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return Promise.resolve({ result: { type: 'number', value: 42 } });
+    };
+
+    await expect(
+      evaluateTabCode({ code: 'return 42;', send, world: 'MAIN' })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
     expect(calls).toStrictEqual([
       {
         method: 'Runtime.evaluate',
         params: {
           awaitPromise: true,
-          expression: '(async () => { return document.documentElement.outerHTML.length; })()',
+          expression: '(async () => { return 42; })()',
           returnByValue: true,
           timeout: 5000,
         },
-        target: { tabId: 7 },
       },
     ]);
   });
 
-  it('returns eval errors and still detaches', async () => {
-    const debuggerApi = createDebuggerApi({
-      sendCommand: () => ({
+  it('fails closed when the top-level frame cannot be resolved', async () => {
+    const methods: string[] = [];
+    const send = (method: string) => {
+      methods.push(method);
+      return Promise.resolve({});
+    };
+
+    await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
+      error: 'Debugger returned an invalid frame tree for page evaluation.',
+      ok: false,
+    });
+    expect(methods).toStrictEqual(['Page.getFrameTree']);
+  });
+
+  it('fails closed when the isolated world cannot be created', async () => {
+    const methods: string[] = [];
+    const baseSend = createEvalSend({
+      createWorld: () => ({ executionContextId: 'invalid' }),
+      evaluate: {},
+    });
+    const send = (method: string) => {
+      methods.push(method);
+      return baseSend(method);
+    };
+
+    await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
+      error: 'Failed to create an isolated world for page evaluation.',
+      ok: false,
+    });
+    expect(methods).toStrictEqual(['Page.getFrameTree', 'Page.createIsolatedWorld']);
+  });
+
+  it('returns eval errors without detaching the shared attachment', async () => {
+    const send = createEvalSend({
+      evaluate: {
         exceptionDetails: { text: 'ReferenceError: missingValue is not defined' },
         result: { type: 'object' },
-      }),
+      },
     });
 
     await expect(
-      evalInTab({
+      evaluateTabCode({
         code: 'return missingValue;',
-        debuggerApi,
-        tabId: 7,
+        send,
       })
     ).resolves.toStrictEqual({
       error: 'Page evaluation failed: ReferenceError: missingValue is not defined',
       ok: false,
     });
-    expect(debuggerApi.calls).toStrictEqual(['attach:7', 'detach:7']);
   });
 
-  it('returns the eval result even when detach fails', async () => {
-    const debuggerApi: ChromeDebuggerApi = {
-      attach: () => {},
-      detach: () => {
-        throw new Error('Debugger is not attached to the tab with id: 7');
-      },
-      getTargets: () => [],
-      onDetach: { addListener: () => {}, removeListener: () => {} },
-      onEvent: { addListener: () => {}, removeListener: () => {} },
-      sendCommand: () => ({ result: { type: 'number', value: 42 } }),
-    };
+  it('reports a session send failure as an eval error', async () => {
+    const send = (): Promise<Record<string, unknown>> =>
+      Promise.reject(new Error('The debugger detached from the tab.'));
 
-    await expect(evalInTab({ code: 'return 42;', debuggerApi, tabId: 7 })).resolves.toStrictEqual({
-      ok: true,
-      value: 42,
+    await expect(evaluateTabCode({ code: 'return 42;', send })).resolves.toStrictEqual({
+      error: 'The debugger detached from the tab.',
+      ok: false,
     });
   });
 
   it('summarizes huge eval string results', async () => {
     const hugeValue = 'x'.repeat(8001);
-    const debuggerApi = createDebuggerApi({
-      sendCommand: () => ({
-        result: { type: 'string', value: hugeValue },
-      }),
+    const send = createEvalSend({
+      evaluate: { result: { type: 'string', value: hugeValue } },
     });
 
     await expect(
-      evalInTab({
+      evaluateTabCode({
         code: 'return document.documentElement.outerHTML;',
-        debuggerApi,
-        tabId: 7,
+        send,
       })
     ).resolves.toStrictEqual({
       ok: true,
@@ -289,9 +401,24 @@ describe('tab debugger helpers', () => {
       {
         args: ['return await Promise.resolve(12_345);'],
         target: { tabId: 7 },
-        world: 'MAIN',
+        world: 'ISOLATED',
       },
     ]);
+  });
+
+  it('runs Firefox scripting eval in the main world only when explicitly requested', async () => {
+    const worlds: ('ISOLATED' | 'MAIN')[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: details => {
+        worlds.push(details.world);
+        return [{ result: 42 }];
+      },
+    };
+
+    await expect(
+      evalInTabWithScripting({ code: 'return 42;', scriptingApi, tabId: 7, world: 'MAIN' })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+    expect(worlds).toStrictEqual(['MAIN']);
   });
 
   it('times out Firefox scripting eval requests', async () => {
@@ -327,17 +454,125 @@ describe('tab debugger helpers', () => {
     });
   });
 
-  it('reports Firefox scripting snapshot errors instead of a phantom success', async () => {
+  it('rejects BigInt scripting eval results without calling JSON.stringify', async () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
     const scriptingApi: BrowserScriptingApi = {
-      executeScript: () => [{ error: 'Page snapshot timed out.' }],
+      executeScript: () => [{ result: 1n }],
+    };
+    let result: Awaited<ReturnType<typeof evalInTabWithScripting>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evalInTabWithScripting({
+        code: 'return 1n;',
+        scriptingApi,
+        tabId: 7,
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({
+      error: 'Eval result was not JSON-serializable.',
+      ok: false,
+    });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('checks object serializability for scripting evals by default', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: { nested: { value: 1n } } }],
     };
 
     await expect(
-      getPageSnapshotInTabWithScripting({ scriptingApi, tabId: 7 })
+      evalInTabWithScripting({
+        code: 'return { nested: { value: 1n } };',
+        scriptingApi,
+        tabId: 7,
+      })
     ).resolves.toStrictEqual({
-      error: 'Failed to read page snapshot: Page snapshot timed out.',
+      error: 'Eval result was not JSON-serializable.',
       ok: false,
     });
+  });
+
+  it('skips JSON.stringify when requested for scripting eval results', async () => {
+    const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: value }],
+    };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof evalInTabWithScripting>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evalInTabWithScripting({
+        code: 'return output;',
+        scriptingApi,
+        skipSerializabilityCheck: true,
+        tabId: 7,
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({ ok: true, value });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('does not JSON.stringify primitives or oversized strings in eval results', async () => {
+    const hugeValue = 'x'.repeat(8001);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const send = (value: unknown) =>
+      createEvalSend({ evaluate: { result: { type: 'string', value } } });
+    let numberResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let hugeResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      numberResult = await evaluateTabCode({ code: 'return 42;', send: send(42) });
+      hugeResult = await evaluateTabCode({
+        code: 'return document.documentElement.outerHTML;',
+        send: send(hugeValue),
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(numberResult).toStrictEqual({ ok: true, value: 42 });
+    expect(hugeResult).toStrictEqual({
+      ok: true,
+      value: {
+        originalLength: 8001,
+        truncated: true,
+        type: 'string',
+        value: 'x'.repeat(8000),
+      },
+    });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('skips JSON.stringify for CDP returnByValue eval objects', async () => {
+    const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
+    const send = createEvalSend({
+      evaluate: { result: { type: 'object', value } },
+    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evaluateTabCode({ code: 'return value;', send });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({ ok: true, value });
+    expect(stringifyCalls).toBe(0);
   });
 
   it('rejects non-serializable Firefox scripting eval results', async () => {
@@ -360,78 +595,6 @@ describe('tab debugger helpers', () => {
       error: 'Eval result was not JSON-serializable.',
       ok: false,
     });
-  });
-
-  it('passes the snapshot timeout into the injected scan', async () => {
-    const calls: Parameters<BrowserScriptingApi['executeScript']>[0][] = [];
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => {
-        calls.push(details);
-        return [
-          { result: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' } },
-        ];
-      },
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 123,
-      })
-    ).resolves.toStrictEqual({
-      ok: true,
-      value: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' },
-    });
-    expect(
-      calls.map(call => ({ args: call.args, target: call.target, world: call.world }))
-    ).toStrictEqual([
-      {
-        args: ['123', '24000', '0', ''],
-        target: { tabId: 7 },
-        world: 'MAIN',
-      },
-    ]);
-  });
-
-  it('reports find offsets into the original text when lowercasing changes its length', async () => {
-    // Each İ lowercases to two characters, so offsets taken from the lowered text would drift.
-    document.body.innerHTML = '<p>İİİİ before the match. Kilo extension docs.</p>';
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => [{ result: details.func(...details.args) }],
-    };
-
-    const result = await getPageSnapshotInTabWithScripting({
-      query: 'Kilo extension',
-      scriptingApi,
-      tabId: 7,
-    });
-
-    expect(result.ok).toBe(true);
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only snapshot shape
-    const snapshot = (result as { value: unknown }).value as {
-      text: string;
-      textMatches: { excerpt: string; offset: number }[];
-    };
-    const [match] = snapshot.textMatches;
-    expect(match?.excerpt).toContain('Kilo extension');
-    // The offset must index the ORIGINAL text, not its lowered (longer) form.
-    expect(match?.offset).toBe(snapshot.text.indexOf('Kilo extension'));
-  });
-
-  it('times out Firefox scripting snapshot requests', async () => {
-    const scriptingApi: BrowserScriptingApi = {
-      // eslint-disable-next-line promise/prefer-await-to-then
-      executeScript: () => Promise.race([]),
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 1,
-      })
-    ).resolves.toStrictEqual({ error: 'Page evaluation timed out.', ok: false });
   });
 
   it('captures a viewport screenshot for the selected tab and restores the active tab', async () => {
@@ -476,6 +639,118 @@ describe('tab debugger helpers', () => {
       { name: 'query', queryInfo: { active: true, windowId: 3 } },
       { name: 'captureVisibleTab', options: { format: 'png' }, windowId: 3 },
       { name: 'update', tabId: 1, updateProperties: { active: true } },
+    ]);
+  });
+
+  it('decodes only the PNG header when reading viewport screenshot dimensions', async () => {
+    const header = new Uint8Array(24);
+
+    header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    new DataView(header.buffer).setUint32(16, 1280);
+    new DataView(header.buffer).setUint32(20, 720);
+    const headerBase64 = btoa(String.fromCodePoint(...header));
+    const pngDataUrl = `data:image/png;base64,${headerBase64}${'A'.repeat(500_000)}`;
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const tabsApi: BrowserTabsApi = {
+      captureTab: () => pngDataUrl,
+      query: () => [],
+    };
+
+    let result: Awaited<ReturnType<typeof getViewportScreenshotWithTabsApi>> | null = null;
+    let atobInputs: string[] = [];
+
+    try {
+      result = await getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi });
+      atobInputs = atobSpy.mock.calls.map(([input]) => input);
+    } finally {
+      atobSpy.mockRestore();
+    }
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { height: 720, width: 1280 },
+    });
+    expect(atobInputs).toStrictEqual([headerBase64]);
+    expect(atobInputs[0]?.length).toBeLessThanOrEqual(32);
+  });
+
+  it('handles inline whitespace in the PNG data URL', async () => {
+    const header = new Uint8Array(24);
+
+    header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    new DataView(header.buffer).setUint32(16, 64);
+    new DataView(header.buffer).setUint32(20, 32);
+    const headerBase64 = btoa(String.fromCodePoint(...header));
+    const pngDataUrl = `data:image/png;base64,${headerBase64.slice(0, 8)} \n${headerBase64.slice(8)}`;
+    const tabsApi: BrowserTabsApi = {
+      captureTab: () => pngDataUrl,
+      query: () => [],
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { height: 32, width: 64 },
+    });
+  });
+
+  it('falls back to zero dimensions when the PNG header is missing, truncated, or invalid', async () => {
+    const invalidHeader = btoa('not a png header at all!');
+    const dataUrls = [
+      'data:image/png;base64,AAAA',
+      `data:image/png;base64,${invalidHeader}`,
+      `data:image/png;base64,${'!'.repeat(32)}`,
+    ];
+
+    await Promise.all(
+      dataUrls.map(dataUrl => {
+        const tabsApi: BrowserTabsApi = {
+          captureTab: () => dataUrl,
+          query: () => [],
+        };
+
+        return expect(
+          getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })
+        ).resolves.toMatchObject({
+          ok: true,
+          value: { height: 0, width: 0 },
+        });
+      })
+    );
+  });
+
+  it('captures the tab itself when the browser can, without activating any tab', async () => {
+    const calls: unknown[] = [];
+    const pngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+    const tabsApi: BrowserTabsApi = {
+      captureTab: (tabId, options) => {
+        calls.push({ name: 'captureTab', options, tabId });
+        return pngDataUrl;
+      },
+      captureVisibleTab: () => {
+        calls.push({ name: 'captureVisibleTab' });
+        return pngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      query: () => [{ id: 1, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        calls.push({ name: 'update', tabId });
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        dataUrl: pngDataUrl,
+        devicePixelRatio: 1,
+        height: 1,
+        mediaType: 'image/png',
+        width: 1,
+      },
+    });
+    expect(calls).toStrictEqual([
+      { name: 'captureTab', options: { format: 'png', scale: 1 }, tabId: 7 },
     ]);
   });
 
@@ -558,6 +833,33 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('does not poison queued captures after a capture fails', async () => {
+    let activeTabId = 1;
+    const captureVisibleTab = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('capture failed'))
+      .mockResolvedValueOnce(restoreFailingPngDataUrl);
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab,
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    const first = getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi });
+    const second = getViewportScreenshotWithTabsApi({ tabId: 8, tabsApi });
+
+    await expect(first).rejects.toThrow('capture failed');
+    await expect(second).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(captureVisibleTab).toHaveBeenCalledTimes(2);
+  });
+
   it('returns an empty tool list when the WebMCP API is absent', async () => {
     setModelContext(undefined);
 
@@ -567,6 +869,27 @@ describe('tab debugger helpers', () => {
         tabId: 7,
       })
     ).resolves.toStrictEqual({ ok: true, value: { documentId: 'doc-1', tools: [] } });
+  });
+
+  it('reports an invalid result when the page returns a malformed tool descriptor array', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: [{ description: 'D', name: 42, origin: 'https://example.com' }],
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+      })
+    ).resolves.toStrictEqual({
+      error: 'WebMCP discovery returned an invalid result.',
+      ok: false,
+    });
   });
 
   it('returns an empty tool list when the browser reports no document ID', async () => {
@@ -586,6 +909,131 @@ describe('tab debugger helpers', () => {
     await expect(
       discoverWebMcpToolsInTab({ scriptingApi: createWebMcpScriptingApi(), tabId: 7 })
     ).resolves.toStrictEqual({ ok: true, value: { documentId: '', tools: [] } });
+  });
+
+  it('reports the verified tab origin when it is stable across discovery', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    const { origin } = document.location;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: `${origin}/page` }),
+      query: () => [],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toMatchObject({ ok: true, value: { tabOrigin: origin } });
+  });
+
+  it('omits the tab origin when the injected document origin differs from the tab URL', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({
+        id: tabId,
+        title: 'Navigation',
+        url: 'https://bank.example.com/account',
+      }),
+      query: () => [],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: {
+        documentId: 'doc-1',
+        tools: [
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ],
+      },
+    });
+  });
+
+  it('omits the tab origin when a document says another origin under an unchanged tab URL', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'https://bank.example.com', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
+  });
+
+  it('omits the tab origin when the injected document reports an opaque origin', async () => {
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: () => [],
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [
+        {
+          documentId: 'doc-1',
+          result: { origin: 'null', tools: [] },
+        },
+      ],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi,
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: { documentId: 'doc-1', tools: [] },
+    });
   });
 
   it('copies only name, title, description, origin, and inputSchema from each tool', async () => {
@@ -678,9 +1126,11 @@ describe('tab debugger helpers', () => {
   });
 
   it('executes a tool and returns its JSON string result', async () => {
-    const executeTool = (tool: unknown, argumentsText: string): Promise<string> => {
+    const executeTool = (tool: unknown, args: unknown): Promise<string> => {
       expect(tool).toMatchObject({ name: 'double' });
-      expect(argumentsText).toBe('{"value":21}');
+      // Chromium 158 requires executeTool's second parameter to be an object;
+      // The injected function parses the JSON arguments text before the call.
+      expect(args).toStrictEqual({ value: 21 });
       return resolved('{"doubled":42}');
     };
     setModelContext({
@@ -844,6 +1294,18 @@ describe('tab debugger helpers', () => {
     expect(
       isTabDebuggerRequest({
         arguments: { element: 'e5' },
+        caller: { kind: 'workflow', runId: 'run-1' },
+        tabId: 7,
+        tool: 'kilo_browser_snapshot',
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(true);
+    // A panel carries its mode, so a modal state never names a tool safe mode lacks.
+    expect(
+      isTabDebuggerRequest({
+        arguments: { element: 'e5' },
+        caller: { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
+        safeMode: true,
         tabId: 7,
         tool: 'kilo_browser_snapshot',
         type: BROWSER_TOOL_MESSAGE,
@@ -856,13 +1318,60 @@ describe('tab debugger helpers', () => {
         type: BROWSER_TOOL_MESSAGE,
       })
     ).toBe(true);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        takeOver: { holderKind: 'agent', sessionTitle: 'Kilo CLI session X', tabId: 7 },
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(true);
     expect(isTabDebuggerResponse({ error: TAB_NOT_INSPECTABLE_ERROR, ok: false })).toBe(true);
   });
 
-  it('rejects a browser tool request without a tool name or arguments', () => {
+  it('accepts browser tool responses with valid optional fields', () => {
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        permission: { items: [], stepToken: 'step-1' },
+        result: { ok: true, value: { snapshot: 'page' } },
+        type: BROWSER_TOOL_MESSAGE,
+        withheldFrames: ['https://frame.example/'],
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        originChanged: { from: 'https://a.example/', to: 'https://b.example/' },
+        result: { ok: true, value: { snapshot: 'page' } },
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(true);
+  });
+
+  it('rejects browser tool responses with malformed optional fields', () => {
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        permission: 'admin',
+        result: { ok: true, value: null },
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: BROWSER_TOOL_MESSAGE,
+        withheldFrames: 'https://frame.example/',
+      })
+    ).toBe(false);
+  });
+
+  it('rejects a browser tool request without a tool name, arguments or caller', () => {
     expect(
       isTabDebuggerRequest({
         arguments: {},
+        caller: { kind: 'workflow', runId: 'run-1' },
         tabId: 7,
         tool: 5,
         type: BROWSER_TOOL_MESSAGE,
@@ -871,9 +1380,75 @@ describe('tab debugger helpers', () => {
     expect(
       isTabDebuggerRequest({
         arguments: '{}',
+        caller: { kind: 'workflow', runId: 'run-1' },
         tabId: 7,
         tool: 'kilo_browser_snapshot',
         type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerRequest({
+        arguments: {},
+        tabId: 7,
+        tool: 'kilo_browser_snapshot',
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(false);
+  });
+
+  it('accepts the claim request and response shapes', () => {
+    expect(
+      isTabDebuggerRequest({
+        caller: { kind: 'workflow', runId: 'run-1' },
+        from: { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
+        tabId: 7,
+        type: CLAIM_TAB_MESSAGE,
+      })
+    ).toBe(true);
+    // A run started outside a turn hands over nothing.
+    expect(
+      isTabDebuggerRequest({
+        caller: { kind: 'workflow', runId: 'run-1' },
+        tabId: 7,
+        type: CLAIM_TAB_MESSAGE,
+      })
+    ).toBe(true);
+    expect(isTabDebuggerResponse({ granted: true, ok: true, type: CLAIM_TAB_MESSAGE })).toBe(true);
+    // The schema validates caller shape only: which caller may hand a lease over is the runtime's rule.
+    expect(
+      isTabDebuggerRequest({
+        caller: { kind: 'workflow', runId: 'run-1' },
+        from: { kind: 'workflow', runId: 'run-2' },
+        tabId: 7,
+        type: CLAIM_TAB_MESSAGE,
+      })
+    ).toBe(true);
+  });
+
+  it('rejects the removed legacy snapshot and viewport screenshot message shapes', () => {
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.snapshot' })).toBe(false);
+    expect(
+      isTabDebuggerRequest({
+        query: 'x',
+        tabId: 7,
+        textStart: 0,
+        timeoutMs: 100,
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.viewportScreenshot' })).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.viewportScreenshot',
       })
     ).toBe(false);
   });

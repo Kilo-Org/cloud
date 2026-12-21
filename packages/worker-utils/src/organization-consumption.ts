@@ -10,8 +10,9 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassOrgBonusMode, KiloPassOrgIssuanceKind } from '@kilocode/db/schema-types';
 import type { OrganizationTransaction } from './organization-usage';
-import { and, eq, gt, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import {
+  emptyOrganizationUsageResult,
   mutateOrganizationUsage,
   type OrganizationUsageMutationResult,
 } from './organization-usage';
@@ -33,12 +34,6 @@ export type OrganizationConsumptionResult = {
   organizationUsage: OrganizationUsageMutationResult;
 };
 
-const noAlert: OrganizationUsageMutationResult = {
-  crossedMinimumBalance: false,
-  recipients: [],
-  minimumBalanceMicrodollars: null,
-};
-
 function sourceIdentity(input: RecordOrganizationConsumptionInput): string {
   return `kpo:consumption:${input.source}:${input.sourceId}`;
 }
@@ -56,48 +51,32 @@ export async function recordOrganizationConsumption(
   input: RecordOrganizationConsumptionInput
 ): Promise<OrganizationConsumptionResult> {
   if (!Number.isSafeInteger(input.amountMicrodollars) || input.amountMicrodollars <= 0) {
-    return { recorded: false, organizationUsage: noAlert };
+    return { recorded: false, organizationUsage: emptyOrganizationUsageResult() };
   }
 
-  const [parentAgreement] = await tx
-    .select({ id: kilo_pass_org_agreements.id })
-    .from(kilo_pass_org_agreements)
-    .where(
-      and(
-        eq(kilo_pass_org_agreements.parent_organization_id, input.organizationId),
-        ne(kilo_pass_org_agreements.state, 'ended')
+  const agreementProbe = await tx.execute<{ has_kilo_pass_agreement: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM ${kilo_pass_org_agreements}
+        WHERE ${kilo_pass_org_agreements.parent_organization_id} = ${input.organizationId}
+          AND ${kilo_pass_org_agreements.state} <> 'ended'
       )
-    )
-    .limit(1);
-  const [childAgreement] = parentAgreement
-    ? []
-    : await tx
-        .select({ id: kilo_pass_org_agreements.id })
-        .from(kilo_pass_org_allocation_plan_rows)
-        .innerJoin(
-          kilo_pass_org_allocation_plans,
-          eq(
-            kilo_pass_org_allocation_plans.id,
-            kilo_pass_org_allocation_plan_rows.allocation_plan_id
-          )
-        )
-        .innerJoin(
-          kilo_pass_org_agreements,
-          eq(kilo_pass_org_agreements.id, kilo_pass_org_allocation_plans.agreement_id)
-        )
-        .where(
-          and(
-            eq(
-              kilo_pass_org_allocation_plan_rows.allocation_container_organization_id,
-              input.organizationId
-            ),
-            gt(kilo_pass_org_allocation_plan_rows.pass_capacity, 0),
-            ne(kilo_pass_org_agreements.state, 'ended')
-          )
-        )
-        .limit(1);
+      OR EXISTS (
+        SELECT 1
+        FROM ${kilo_pass_org_allocation_plan_rows}
+        INNER JOIN ${kilo_pass_org_allocation_plans}
+          ON ${kilo_pass_org_allocation_plans.id} = ${kilo_pass_org_allocation_plan_rows.allocation_plan_id}
+        INNER JOIN ${kilo_pass_org_agreements}
+          ON ${kilo_pass_org_agreements.id} = ${kilo_pass_org_allocation_plans.agreement_id}
+        WHERE ${kilo_pass_org_allocation_plan_rows.allocation_container_organization_id} = ${input.organizationId}
+          AND ${kilo_pass_org_allocation_plan_rows.pass_capacity} > 0
+          AND ${kilo_pass_org_agreements.state} <> 'ended'
+      )
+    ) AS has_kilo_pass_agreement
+  `);
 
-  if (!parentAgreement && !childAgreement) {
+  if (agreementProbe.rows[0]?.has_kilo_pass_agreement !== true) {
     return {
       recorded: true,
       organizationUsage: await mutateOrganizationUsage(tx, {
@@ -127,7 +106,7 @@ export async function recordOrganizationConsumption(
 
   // The category uniqueness index makes a replay a no-op for every financial
   // side effect below. Do not infer an existing source from mutable usage rows.
-  if (!credit) return { recorded: false, organizationUsage: noAlert };
+  if (!credit) return { recorded: false, organizationUsage: emptyOrganizationUsageResult() };
 
   const organizationUsage = await mutateOrganizationUsage(tx, {
     kilo_user_id: input.kiloUserId,

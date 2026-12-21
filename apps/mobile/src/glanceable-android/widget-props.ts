@@ -4,17 +4,20 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
-  EMPTY_HOME_WIDGET_DETAILS,
+  emptyHomeWidgetDetails,
   type HomeWidgetData,
   type HomeWidgetPresentation,
 } from '@kilocode/app-shared/home-widget';
+import { type TOptions } from 'i18next';
 
 import {
+  type GlanceableCountFormat,
   glanceableCountLines,
   glanceableScheduledAt,
   glanceableSpokenLabel,
   glanceableStatusCopyKey,
   type GlanceableSurfaceFlags,
+  type GlanceableTranslate,
   primaryGlanceableCount,
   resolveGlanceableStatus,
 } from '@/lib/glanceable/presentation';
@@ -25,7 +28,6 @@ import {
   type AndroidWidgetHomeCopy,
   buildAndroidHomeCopy,
   type GlanceableClockFormat,
-  type GlanceableCountFormat,
 } from './home-copy';
 
 export type GlanceableAgoFormat = (at: string) => string;
@@ -72,7 +74,7 @@ function homeSnapshotFor(
 export function buildAndroidWidgetProps(
   snapshot: GlanceableAgentsSnapshot,
   flags: GlanceableSurfaceFlags,
-  translate: (key: string) => string,
+  translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat = String,
   _formatAgo: GlanceableAgoFormat = String,
   formatClock: GlanceableClockFormat = String,
@@ -82,7 +84,7 @@ export function buildAndroidWidgetProps(
   const showCounts = status === 'happy' || status === 'stale';
   const primary = showCounts ? primaryGlanceableCount(snapshot) : null;
   const statusKey = glanceableStatusCopyKey(snapshot, flags);
-  const resolvedHomeData = homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS };
+  const resolvedHomeData = homeData ?? { snapshot, details: emptyHomeWidgetDetails() };
   const home = buildHomeWidgetPresentation(
     { ...resolvedHomeData, snapshot: homeSnapshotFor(snapshot, flags, resolvedHomeData) },
     Date.now()
@@ -90,8 +92,8 @@ export function buildAndroidWidgetProps(
   const feedback = home.status === 'content' ? getSurfaceExtras().actionFeedback : null;
   const scheduledAt = showCounts ? glanceableScheduledAt(snapshot) : null;
   // Both platforms name the empty state by its New agent action.
-  const copy = (key: string): string =>
-    translate(key === 'glanceable.empty' ? 'glanceable.noneWaiting' : key);
+  const copy = (key: string, options?: TOptions): string =>
+    translate(key === 'glanceable.empty' ? 'glanceable.noneWaiting' : key, options);
   return {
     home,
     homeCopy: buildAndroidHomeCopy(home, translate, formatCount, formatClock, feedback),
@@ -110,7 +112,7 @@ export function buildAndroidWidgetProps(
       approveLabel: translate('common.approve'),
       newAgentLabel: translate('glanceable.newAgent'),
     },
-    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy),
+    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy, formatCount),
   };
 }
 
@@ -118,7 +120,7 @@ export function buildAndroidWidgetProps(
 // eslint-disable-next-line max-params -- preserve existing injected-format API and separate Home-only data
 export function buildCurrentWidgetProps(
   snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string,
+  translate: GlanceableTranslate,
   formatCount: GlanceableCountFormat,
   formatAgo: GlanceableAgoFormat,
   formatClock: GlanceableClockFormat,
@@ -152,7 +154,7 @@ export function buildCurrentWidgetProps(
     formatCount,
     formatAgo,
     formatClock,
-    homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS }
+    homeData ?? { snapshot, details: emptyHomeWidgetDetails() }
   );
 }
 

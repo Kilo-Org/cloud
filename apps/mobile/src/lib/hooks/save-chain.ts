@@ -41,6 +41,18 @@ export async function chainSave<T>(key: string, run: () => Promise<T>): Promise<
   return next;
 }
 
+/**
+ * Resolves once the chain slot for `key` has settled, without occupying a slot
+ * itself. A reader can wait for scheduled writes without letting a slow or
+ * rejected read block subsequent writers.
+ */
+export async function awaitSaveChain(key: string): Promise<void> {
+  const inFlight = inFlightSaves.get(key);
+  if (inFlight) {
+    await inFlight;
+  }
+}
+
 // Test-only: exposes the internal map size so tests can assert keys are
 // released once their chain settles, without reaching into module internals.
 export function inFlightSaveCount(): number {

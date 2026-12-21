@@ -1,7 +1,16 @@
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  readServerSecret: jest.fn(),
+}));
+
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { USER_DELETION_PYLON_API_BASE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
-import { pylonHost, pylonRequest } from '@/lib/user/deletion-queue/handlers/pylon-client';
+import {
+  fetchPylonIssueMessagesForPreflight,
+  pylonHost,
+  pylonRequest,
+} from '@/lib/user/deletion-queue/handlers/pylon-client';
 
 describe('pylonHost', () => {
   const originalHost = process.env.PYLON_HOST;
@@ -57,5 +66,52 @@ describe('pylonRequest', () => {
       'http://127.0.0.1:4010/contacts/search',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+});
+
+describe('fetchPylonIssueMessagesForPreflight', () => {
+  beforeEach(() => {
+    (readServerSecret as jest.Mock).mockReset().mockResolvedValue('test-pylon-key');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete process.env.PYLON_HOST;
+  });
+
+  it('resolves the API key once across paginated message fetches', async () => {
+    process.env.PYLON_HOST = 'http://127.0.0.1:4010';
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [{ timestamp: '2024-01-01T00:00:00Z' }],
+            pagination: { has_next_page: true, cursor: 'page-2' },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [{ timestamp: '2024-01-02T00:00:00Z' }],
+            pagination: { has_next_page: false },
+          }),
+          { status: 200 }
+        )
+      );
+
+    const result = await fetchPylonIssueMessagesForPreflight('issue-1');
+
+    expect(result).toEqual({
+      kind: 'ok',
+      value: [
+        expect.objectContaining({ timestamp: '2024-01-01T00:00:00Z' }),
+        expect.objectContaining({ timestamp: '2024-01-02T00:00:00Z' }),
+      ],
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(readServerSecret).toHaveBeenCalledTimes(1);
   });
 });

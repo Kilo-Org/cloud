@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+import { createHmac } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  deriveCallbackToken,
+  deriveCallbackTokenV2,
+  verifyCallbackToken,
+} from './callback-token.js';
+import { resetInternalAuthObservation } from './internal-auth-observation.js';
 
 const SECRET = 'test-callback-token-secret';
 const BASE_PARAMS = {
@@ -9,11 +15,35 @@ const BASE_PARAMS = {
 } as const;
 
 describe('callback tokens', () => {
+  it('emits v2 by default and still verifies legacy v1 bytes bound to version, secret and resource', async () => {
+    const message = 'security-analysis-callback:9:finding-1';
+    const v1 = createHmac('sha256', SECRET).update(`callback:v1:${message}`).digest('hex');
+    const v2 = await deriveCallbackToken(BASE_PARAMS);
+    expect(v2).toBe(await deriveCallbackTokenV2(BASE_PARAMS));
+    const tag = createHmac('sha384', SECRET).update(`callback:v2:${message}`).digest('hex');
+    expect(v2).toBe(`v2.${tag}`);
+    for (const token of [v1, v2]) {
+      const params = { ...BASE_PARAMS, token };
+      expect(await verifyCallbackToken(params)).toBe(true);
+      expect(await verifyCallbackToken({ ...params, secret: 'wrong' })).toBe(false);
+      expect(await verifyCallbackToken({ ...params, resourceParts: ['finding-2'] })).toBe(false);
+    }
+    for (const token of [
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verifyCallbackToken({ ...BASE_PARAMS, token })).toBe(false);
+    }
+  });
+
   it('derives the same token for the same scope and resource parts', async () => {
     const first = await deriveCallbackToken(BASE_PARAMS);
     const second = await deriveCallbackToken(BASE_PARAMS);
 
-    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toMatch(/^v2\.[0-9a-f]{96}$/);
     expect(second).toBe(first);
   });
 
@@ -70,6 +100,51 @@ describe('callback tokens', () => {
       await expect(verifyCallbackToken({ ...BASE_PARAMS, secret, token })).resolves.toBe(false);
     }
   );
+
+  it('does not report an acceptance unless observation is configured', async () => {
+    const token = await deriveCallbackToken(BASE_PARAMS);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await verifyCallbackToken({ ...BASE_PARAMS, token });
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+    resetInternalAuthObservation();
+  });
+
+  it('reports an accepted callback token with its scope as the route label', async () => {
+    const token = await deriveCallbackToken(BASE_PARAMS);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await expect(
+      verifyCallbackToken({
+        ...BASE_PARAMS,
+        token,
+        observation: { receiver: 'web', caller: 'security-auto-analysis' },
+      })
+    ).resolves.toBe(true);
+    await expect(
+      verifyCallbackToken({
+        ...BASE_PARAMS,
+        token: 'c'.repeat(64),
+        observation: { receiver: 'web', caller: 'security-auto-analysis' },
+      })
+    ).resolves.toBe(false);
+
+    expect(
+      log.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+    ).toEqual([
+      expect.objectContaining({
+        event: 'kilo_internal_auth',
+        receiver: 'web',
+        route: BASE_PARAMS.scope,
+        auth: 'legacy_shared_secret',
+        caller: 'security-auto-analysis',
+        count: 1,
+      }),
+    ]);
+    log.mockRestore();
+    resetInternalAuthObservation();
+  });
 
   it.each([undefined, null, '', 'not-hex', 'a'.repeat(63), 'b'.repeat(64)])(
     'rejects absent, malformed, truncated, or wrong token %s',

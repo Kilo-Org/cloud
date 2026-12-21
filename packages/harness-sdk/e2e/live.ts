@@ -1,27 +1,9 @@
-import { Effect, Stream } from 'effect';
+import { Effect } from 'effect';
 import { openSession } from '../src/core/run.js';
-import type { SessionHandle } from '../src/core/handle.js';
-import type { ModelUsage } from '../src/core/model.js';
 import { hitRatio } from '../src/core/usage.js';
+import { ask } from './answers.js';
 import { cachedSystem as system, kilo, models, room } from './setup.js';
 import { fail, passed, wrongIf } from './report.js';
-
-interface Answer {
-  readonly said: string;
-  readonly usage: ModelUsage | undefined;
-}
-
-const ask = (session: SessionHandle, text: string) =>
-  Stream.runFold(
-    session.ask(text),
-    () => ({ said: '', usage: undefined }) as Answer,
-    (held, event) =>
-      event.kind === 'delta'
-        ? { ...held, said: held.said + event.text }
-        : event.kind === 'done'
-          ? { ...held, usage: event.usage }
-          : held
-  );
 
 const program = (model: string) =>
   Effect.gen(function* () {

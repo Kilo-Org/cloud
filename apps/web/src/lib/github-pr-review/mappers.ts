@@ -168,13 +168,6 @@ function buildReviewers(
   return reviewers;
 }
 
-const GitHubRestUserSchema = z
-  .object({
-    login: z.string().min(1),
-    avatar_url: z.string().url(),
-  })
-  .strict();
-
 export function buildOverviewDto(args: {
   pr: PullRequestRestData;
   repo: RepoRestData;
@@ -290,7 +283,6 @@ export function buildChecksResult(args: {
     detailsUrl: c.details_url ?? c.html_url ?? null,
     appName: c.app?.name ?? null,
   }));
-  // Dedupe commit statuses per context, keeping the latest by updated_at.
   const byContext = new Map<string, (typeof args.commitStatuses)[number]>();
   for (const status of args.commitStatuses) {
     const existing = byContext.get(status.context);
@@ -463,8 +455,33 @@ export function buildReviewThreadsResult(args: {
   page: number;
   hasNextPage: boolean;
   endCursor: string | null;
+  /**
+   * Whether the caller stopped reading issue comments at the page or byte
+   * ceiling. Only `true` reaches the result, so a thread list under the
+   * ceiling keeps the shape it always had.
+   */
+  conversationTruncated?: boolean;
+  /**
+   * Whether any review thread stopped reading its comments at the page or byte
+   * ceiling. Only `true` reaches the result.
+   */
+  threadCommentsTruncated?: boolean;
+  /**
+   * Whether review thread metadata was clamped or dropped to fit the response
+   * byte ceiling. Only `true` reaches the result.
+   */
+  threadsTruncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
-  const { threads, conversation, page, hasNextPage, endCursor } = args;
+  const {
+    threads,
+    conversation,
+    page,
+    hasNextPage,
+    endCursor,
+    conversationTruncated,
+    threadCommentsTruncated,
+    threadsTruncated,
+  } = args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
     const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
     const diffSide = t.diffSide === 'LEFT' || t.diffSide === 'RIGHT' ? t.diffSide : null;
@@ -487,10 +504,16 @@ export function buildReviewThreadsResult(args: {
     hasNextPage && endCursor && page < Number.MAX_SAFE_INTEGER / REVIEW_THREADS_PAGE_SIZE
       ? endCursor
       : null;
-  return GitHubPrReviewReviewThreadsResultSchema.parse({
+  const base = {
     threads: dtos,
     conversation: conversation.map(mapReviewComment),
     nextCursor,
+  };
+  return GitHubPrReviewReviewThreadsResultSchema.parse({
+    ...base,
+    ...(conversationTruncated ? { truncated: true } : {}),
+    ...(threadCommentsTruncated ? { threadCommentsTruncated: true } : {}),
+    ...(threadsTruncated ? { threadsTruncated: true } : {}),
   });
 }
 
@@ -537,5 +560,3 @@ export function buildInboxResult(args: {
   const nextCursor = pageInfo?.hasNextPage ? pageInfo.endCursor : null;
   return GitHubPrReviewInboxResultSchema.parse({ items, nextCursor });
 }
-
-export { GitHubRestUserSchema };

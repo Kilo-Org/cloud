@@ -7,49 +7,37 @@
  * the client-side validation that runs before a `createAgent`/`updateAgent`,
  * and the agent config the mutations send.
  *
- * Ported from the web editor (`ProfileAgentsTab.tsx`): the same reserved slugs,
- * the same disableable tool list, and the same rule that a permission map is
- * preserved except for the tools the user explicitly switches off.
+ * The reserved slugs, disableable tool list, permission merge rule, and
+ * validation bounds come from `@kilocode/app-shared/agent-profile`, so the
+ * mobile and web editors stay in step.
  */
+
+import {
+  AGENT_SLUG_PATTERN,
+  isReservedAgentSlug,
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  MAX_AGENT_NAME_LENGTH,
+  MAX_AGENT_SLUG_LENGTH,
+  mergePermissions as mergeSharedPermissions,
+  PERMISSION_TOOLS as PERMISSION_TOOL_NAMES,
+  readDisabledTools as readSharedDisabledTools,
+  readWholeToolAction as readSharedWholeToolAction,
+} from '@kilocode/app-shared/agent-profile';
 
 import { type AgentProfileDetail } from '@/lib/hooks/agent-profile-types';
 
 /**
- * Built-in agent slugs reserved by cloud-agent-next. Mirrors
- * `BUILTIN_AGENT_SLUGS` in `@kilocode/cloud-agent-profile`; the mobile app does
- * not depend on that server package, so the set is repeated here. The server
- * rejects a create or rename that collides, so the form refuses it first.
- */
-const BUILTIN_AGENT_SLUGS = new Set([
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
-  'custom',
-]);
-
-/**
  * Tools the UI exposes as disableable per agent. Cloud sessions allow every
  * tool by default; the only customization surfaced is "turn this tool off",
- * which emits `deny`. Mirrors `PERMISSION_TOOLS` in the web editor.
+ * which emits `deny`. The canonical list lives in
+ * `@kilocode/app-shared/agent-profile`; it stays a `string[]` here for existing
+ * callers.
  */
-export const PERMISSION_TOOLS: readonly string[] = [
-  'read',
-  'edit',
-  'bash',
-  'glob',
-  'grep',
-  'list',
-  'task',
-  'skill',
-  'webfetch',
-  'websearch',
-  'codesearch',
-  'mcp',
-];
+export const PERMISSION_TOOLS: readonly string[] = PERMISSION_TOOL_NAMES;
+
+/** Validation bounds shared with the server contracts and web editor. */
+export const AGENT_NAME_MAX_LENGTH = MAX_AGENT_NAME_LENGTH;
+export const AGENT_DESCRIPTION_MAX_LENGTH = MAX_AGENT_DESCRIPTION_LENGTH;
 
 /** The agent config exactly as `agentProfiles.get` returns it. */
 type ProfileAgentConfig = AgentProfileDetail['agents'][number]['config'];
@@ -114,34 +102,19 @@ export function agentRows(agents: readonly AgentSource[]): AgentRow[] {
   }));
 }
 
-/** The three actions a whole-agent permission can hold. */
-type WholeAction = 'allow' | 'ask' | 'deny';
-
-/** Whether the stored permission is one action for every tool. */
-function isWholeAction(permission: AgentPermissionMap): permission is WholeAction {
-  return permission === 'allow' || permission === 'ask' || permission === 'deny';
-}
-
-/**
- * The whole-agent action a stored permission applies to every tool at once, or
- * `undefined` when the permission is a per-tool map (or absent). The switches
- * cannot express such a rule: it governs tools this editor does not list.
- */
-function wholeActionOf(permission: AgentPermissionMap): WholeAction | undefined {
-  if (isWholeAction(permission)) {
-    return permission;
-  }
-  return undefined;
-}
-
 /**
  * The per-tool map when the value is one, or an empty map when the permission
- * is the CLI's whole-agent action (`allow`/`ask`/`deny`) or absent. Mirrors the
- * web editor's check: a whole-agent action means "every tool at this level" and
- * carries no per-tool rules.
+ * is the CLI's whole-agent action (`allow`/`ask`/`deny`) or absent. A
+ * whole-agent action means "every tool at this level" and carries no per-tool
+ * rules.
  */
 function permissionMapOf(permission: AgentPermissionMap): Readonly<Record<string, unknown>> {
-  if (permission == null || isWholeAction(permission)) {
+  if (
+    permission == null ||
+    permission === 'allow' ||
+    permission === 'ask' ||
+    permission === 'deny'
+  ) {
     return {};
   }
   return permission;
@@ -149,7 +122,7 @@ function permissionMapOf(permission: AgentPermissionMap): Readonly<Record<string
 
 /** The whole-agent action of a stored permission, for the read-only note. */
 export function readWholeToolAction(permission: AgentPermissionMap): string | undefined {
-  return wholeActionOf(permission);
+  return readSharedWholeToolAction(permission);
 }
 
 /**
@@ -158,11 +131,56 @@ export function readWholeToolAction(permission: AgentPermissionMap): string | un
  * denies every tool.
  */
 export function readDisabledTools(permission: AgentPermissionMap): string[] {
-  if (wholeActionOf(permission) === 'deny') {
-    return [...PERMISSION_TOOLS];
-  }
+  return [...readSharedDisabledTools(permission)];
+}
+
+/** The three actions a per-pattern rule can hold, in the CLI's spelling. */
+const RULE_ACTIONS = ['allow', 'ask', 'deny'] as const;
+
+/** Whether a stored pattern value holds an action, which a `null` sentinel does not. */
+function isRuleAction(value: unknown): value is (typeof RULE_ACTIONS)[number] {
+  return RULE_ACTIONS.some(action => action === value);
+}
+
+/** Whether a stored tool value is a per-pattern map rather than one action string. */
+function isRuleMap(value: unknown): value is Record<string, unknown> {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a stored tool value is the CLI's decoded union of one action string and a per-pattern record, and no discriminant field separates them
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The stored rule of every listed tool that the switches alone cannot show.
+ *
+ * A switch can only say "off", which the editor emits as `deny`, so a stored
+ * per-tool `ask` or per-pattern map would otherwise render as an enabled switch
+ * with nothing indicating the restriction. This projects that restriction into
+ * the note the row shows: `ask` for a per-tool prompt, and for a per-pattern map
+ * every action-valued entry as `pattern: action` in the map's own order. A
+ * `null` entry carries no rule and is skipped; a map left with no action-valued
+ * entry has nothing to say. `allow`, `deny`, an absent tool and a whole-agent
+ * action produce no note: a whole-agent action already renders read-only
+ * switches with its own sentence.
+ */
+export function readToolRules(permission: AgentPermissionMap): ReadonlyMap<string, string> {
   const map = permissionMapOf(permission);
-  return PERMISSION_TOOLS.filter(tool => map[tool] === 'deny');
+  const rules = new Map<string, string>();
+  for (const tool of PERMISSION_TOOLS) {
+    const value = map[tool];
+    if (value === 'ask') {
+      rules.set(tool, 'ask');
+    } else if (isRuleMap(value)) {
+      const parts: string[] = [];
+      for (const [pattern, action] of Object.entries(value)) {
+        if (isRuleAction(action)) {
+          parts.push(`${pattern}: ${action}`);
+        }
+      }
+      if (parts.length > 0) {
+        rules.set(tool, parts.join(' · '));
+      }
+    }
+  }
+  return rules;
 }
 
 /**
@@ -181,19 +199,7 @@ export function mergePermissions(
   existing: AgentPermissionMap,
   disabledTools: readonly string[]
 ): Record<string, unknown> | string | undefined {
-  const wholeAction = wholeActionOf(existing);
-  if (wholeAction !== undefined) {
-    return wholeAction;
-  }
-  const base = new Map(Object.entries(permissionMapOf(existing)));
-  for (const tool of PERMISSION_TOOLS) {
-    if (disabledTools.includes(tool)) {
-      base.set(tool, 'deny');
-    } else if (base.get(tool) === 'deny') {
-      base.delete(tool);
-    }
-  }
-  return base.size > 0 ? Object.fromEntries(base) : undefined;
+  return mergeSharedPermissions(existing, disabledTools);
 }
 
 /** The add/edit form fields. Every numeric field is text; blank means "inherit". */
@@ -248,18 +254,6 @@ export function initialAgentFormState(agent?: AgentSource): AgentFormState {
   };
 }
 
-const AGENT_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
-
-/**
- * Server bounds, mirrored so the form refuses an over-long value instead of
- * letting the request fail with no message beside the field:
- * `agentSlugSchema` caps the slug at 50, `agentNameSchema` the name at 100, and
- * `AgentConfigSchema.description` the config description at 2000.
- */
-const AGENT_SLUG_MAX_LENGTH = 50;
-export const AGENT_NAME_MAX_LENGTH = 100;
-export const AGENT_DESCRIPTION_MAX_LENGTH = 2000;
-
 export type AgentFormError =
   | 'slug-required'
   | 'slug-invalid'
@@ -292,10 +286,10 @@ export function validateAgentForm(
   if (slug.length === 0) {
     return 'slug-required';
   }
-  if (slug.length > AGENT_SLUG_MAX_LENGTH || !AGENT_SLUG_PATTERN.test(slug)) {
+  if (slug.length > MAX_AGENT_SLUG_LENGTH || !AGENT_SLUG_PATTERN.test(slug)) {
     return 'slug-invalid';
   }
-  if (BUILTIN_AGENT_SLUGS.has(slug) || otherSlugs.some(item => item.toLowerCase() === slug)) {
+  if (isReservedAgentSlug(slug) || otherSlugs.some(item => item.toLowerCase() === slug)) {
     return 'slug-conflict';
   }
   const name = state.name.trim();

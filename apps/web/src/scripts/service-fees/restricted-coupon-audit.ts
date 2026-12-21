@@ -21,7 +21,7 @@ import {
   type StripeCouponSnapshot,
 } from '@/lib/service-fees/restricted-coupon-audit';
 import { sendAdminSlackNotification } from '@kilocode/web-shared/lib/slack/admin-notifications';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 /**
  * Lists coupons paginated and guarantees applies_to is actually retrieved:
@@ -30,6 +30,7 @@ import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
  * are GETs; this function never mutates Stripe state.
  */
 export async function listStripeCouponSnapshots(): Promise<StripeCouponSnapshot[]> {
+  const stripe = await getStripeClient();
   return listCouponSnapshotsEnsuringAppliesTo({
     listPage: startingAfter =>
       stripe.coupons.list({
@@ -42,6 +43,7 @@ export async function listStripeCouponSnapshots(): Promise<StripeCouponSnapshot[
 
 export async function listFeeBearingStripeProductIds(): Promise<string[]> {
   const priceIds = [...getKnownStripePriceIdsForKiloPass(), requireEnv('STRIPE_TOP_UP_PRICE_ID')];
+  const stripe = await getStripeClient();
   const productIds = new Set<string>();
 
   for (const priceId of priceIds) {

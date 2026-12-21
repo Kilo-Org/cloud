@@ -21,12 +21,13 @@ function makePart(id: string, messageId: string, text = ''): Part {
 function makeToolPart(
   id: string,
   status: 'running' | 'completed',
-  time: { start: number; end?: number }
+  time: { start: number; end?: number },
+  messageID = 'msg-1'
 ): Part {
   return {
     id,
     sessionID: 'ses-1',
-    messageID: 'msg-1',
+    messageID,
     type: 'tool',
     callID: `call-${id}`,
     tool: 'task',
@@ -44,6 +45,87 @@ describe('createMemoryStorage', () => {
     s = createMemoryStorage();
   });
 
+  describe('batch', () => {
+    test('defers notifications and still serves in-batch reads', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-1', messageCb);
+
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-1'));
+        s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+        expect(idsCb).not.toHaveBeenCalled();
+        expect(messageCb).not.toHaveBeenCalled();
+      });
+
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+    });
+
+    test('re-entrant batches flush partial writes on throw and reset depth', () => {
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-b', messageCb);
+      expect(() =>
+        s.batch!(() => {
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-a'));
+          });
+          expect(idsCb).not.toHaveBeenCalled();
+          s.upsertMessage(makeMsg('msg-b'));
+          throw new Error('boom');
+        })
+      ).toThrow('boom');
+
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b']);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+      s.batch!(() => {
+        s.upsertMessage(makeMsg('msg-c'));
+      });
+      expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b', 'msg-c']);
+    });
+
+    test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const calls: string[] = [];
+        const idsCb = jest.fn();
+        const partsCb = jest.fn();
+        s.subscribe('message:msg-1', () => {
+          calls.push('throwing');
+          throw new Error('subscriber failed');
+        });
+        s.subscribe('message:msg-1', () => {
+          calls.push('survivor');
+        });
+        s.subscribe('parts:msg-1', partsCb);
+        s.subscribe('messageIds', idsCb);
+
+        expect(() =>
+          s.batch!(() => {
+            s.upsertMessage(makeMsg('msg-1'));
+            s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+            throw new Error('batch failed');
+          })
+        ).toThrow('batch failed');
+
+        expect(calls).toEqual(['throwing', 'survivor']);
+        expect(partsCb).toHaveBeenCalledTimes(1);
+        expect(idsCb).toHaveBeenCalledTimes(1);
+        expect(s.getMessageIds()).toEqual(['msg-1']);
+        expect(s.getParts('msg-1')).toHaveLength(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+  });
+
   describe('upsertMessage', () => {
     test('new message is added to messageIds', () => {
       s.upsertMessage(makeMsg('msg-1'));
@@ -55,6 +137,19 @@ describe('createMemoryStorage', () => {
       s.upsertMessage(makeMsg('msg-1', 'assistant'));
       expect(s.getMessageIds()).toEqual(['msg-1']);
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
+    });
+
+    test('structurally identical message update publishes nothing', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
     });
 
     test('messages are sorted by ID', () => {
@@ -120,6 +215,18 @@ describe('createMemoryStorage', () => {
       expect(parts[0]).toEqual(expect.objectContaining({ id: 'prt-real', text: 'hello' }));
     });
 
+    test('structurally identical part update publishes nothing', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+      const before = s.getParts('msg-1');
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
+    });
+
     test('keeps a running tool part live when a stale terminal replays through the backend', () => {
       // The accepted update's ordering evidence lives in the backend's own
       // store, keyed by the part id: a running update ingested at t=200, a
@@ -146,6 +253,76 @@ describe('createMemoryStorage', () => {
       const parts = s.getParts('msg-1');
       const part = parts.find(p => p.id === 'p-1');
       expect(part?.type === 'tool' ? part.state.status : undefined).toBe('completed');
+    });
+
+    test('forgets ordering evidence under the message bucket when the part is deleted', () => {
+      // The bucket and the part's own label disagree. The backend records the
+      // ordering evidence under the bucket, so deleting the part from that
+      // bucket takes the evidence with it. Keyed by the label instead, the
+      // delete would miss it and the orphan would hold back this terminal.
+      s.upsertPart('msg-A', makeToolPart('p-1', 'running', { start: 1 }, 'msg-B'), 200);
+      s.deletePart('msg-A', 'p-1');
+      // A replay re-delivers the run with no event time, which records no new
+      // evidence.
+      s.upsertPart('msg-A', makeToolPart('p-1', 'running', { start: 1 }, 'msg-B'));
+      // The terminal postdates the run's start, so it applies: the deleted
+      // part's event time of 200 must no longer make it look stale.
+      s.upsertPart('msg-A', makeToolPart('p-1', 'completed', { start: 1, end: 150 }, 'msg-B'), 150);
+
+      const parts = s.getParts('msg-A');
+      const part = parts.find(p => p.id === 'p-1');
+      expect(part?.type === 'tool' ? part.state.status : undefined).toBe('completed');
+    });
+
+    test('a rejected stale lifecycle update publishes nothing', () => {
+      s.upsertPart('msg-1', makeToolPart('p-1', 'running', { start: 2000 }), 200);
+      const before = s.getParts('msg-1');
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      // A terminal whose event time predates the stored running update is
+      // dropped, so the parts channel and the cached snapshot must stay
+      // untouched.
+      s.upsertPart('msg-1', makeToolPart('p-1', 'completed', { start: 1000, end: 1500 }), 150);
+
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
+
+      // Control: an accepted update still notifies once and rebuilds.
+      s.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 300 }), 300);
+      expect(cb).toHaveBeenCalledTimes(1);
+      expect(s.getParts('msg-1')).not.toBe(before);
+    });
+
+    test('a bounded preview of a stored tool publishes nothing', () => {
+      s.upsertPart('msg-1', makeToolPart('p-1', 'completed', { start: 1, end: 2 }), 200);
+      const before = s.getParts('msg-1');
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      // The same settled call, carrying only a bounded preview marker. Its
+      // event time postdates the stored one, so only the preview guard can
+      // reject it, and a rejection must stay invisible to readers.
+      const preview = {
+        ...makeToolPart('p-1', 'completed', { start: 1, end: 2 }),
+        cloudDetail: {
+          version: 1,
+          revision: 1,
+          omitted: ['state.output'],
+          omittedCount: 1,
+          omittedBytes: 64,
+        },
+      } as unknown as Part;
+      s.upsertPart('msg-1', preview, 300);
+
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
+      expect(Reflect.get(s.getPart('msg-1', 'p-1') ?? {}, 'cloudDetail')).toBeUndefined();
+
+      // Control: an accepted update still notifies once and rebuilds.
+      s.upsertPart('msg-1', makeToolPart('p-2', 'running', { start: 300 }), 300);
+      expect(cb).toHaveBeenCalledTimes(1);
+      expect(s.getParts('msg-1')).not.toBe(before);
     });
   });
 
@@ -278,12 +455,74 @@ describe('createMemoryStorage', () => {
 
       expect(s.getParts('msg-1')[0]).toEqual(expect.objectContaining({ text: 'hello' }));
     });
+
+    test('rebuild after a delta reuses the views of unchanged parts', () => {
+      s.upsertPart('msg-1', makePart('a', 'msg-1', 'one'));
+      s.upsertPart('msg-1', makePart('b', 'msg-1', 'two'));
+      s.upsertPart('msg-1', makePart('c', 'msg-1', 'three'));
+
+      const before = s.getParts('msg-1');
+      s.applyPartDelta('msg-1', 'b', 'text', '!');
+      const after = s.getParts('msg-1');
+
+      expect(after[0]).toBe(before[0]);
+      expect(after[2]).toBe(before[2]);
+      expect(after[1]).not.toBe(before[1]);
+      expect(after[1]).toEqual(expect.objectContaining({ id: 'b', text: 'two!' }));
+    });
+
+    test('caches views per message', () => {
+      s.upsertPart('msg-1', makePart('a', 'msg-1', 'one'));
+      s.upsertPart('msg-1', makePart('b', 'msg-1', 'two'));
+      s.upsertPart('msg-2', makePart('a', 'msg-2', 'other'));
+
+      const oneBefore = s.getParts('msg-1');
+      const twoBefore = s.getParts('msg-2');
+
+      s.applyPartDelta('msg-1', 'a', 'text', '!');
+
+      const oneAfter = s.getParts('msg-1');
+      const twoAfter = s.getParts('msg-2');
+
+      expect(oneAfter[0]).not.toBe(oneBefore[0]);
+      expect(oneAfter[1]).toBe(oneBefore[1]);
+      expect(twoAfter[0]).toBe(twoBefore[0]);
+      expect(twoAfter[0]).toEqual(expect.objectContaining({ id: 'a', text: 'other' }));
+    });
+  });
+
+  describe('part lookups', () => {
+    test('hasPart reports stored parts only', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(s.hasPart?.('msg-1', 'p-1')).toBe(true);
+      expect(s.hasPart?.('msg-1', 'missing')).toBe(false);
+      expect(s.hasPart?.('other', 'p-1')).toBe(false);
+    });
+
+    test('getPart and getPartIds reflect accepted deltas', () => {
+      s.upsertPart('msg-1', makePart('p-2', 'msg-1', 'two'));
+      s.applyPartDelta('msg-1', 'p-1', 'text', 'one');
+      s.applyPartDelta('msg-1', 'p-2', 'text', '!');
+
+      expect(s.getPartIds('msg-1')).toEqual(['p-1', 'p-2']);
+      const part = s.getPart('msg-1', 'p-2');
+      expect((part as (Part & { text: string }) | undefined)?.text).toBe('two!');
+      expect(s.getPart('msg-1', 'missing')).toBeUndefined();
+    });
   });
 
   describe('subscribe', () => {
     test('messageIds subscription fires on new message insert', () => {
       const cb = jest.fn();
       s.subscribe('messageIds', cb);
+      s.upsertMessage(makeMsg('msg-1'));
+      expect(cb).toHaveBeenCalledTimes(1);
+    });
+
+    test('message:{id} subscription fires on new message insert', () => {
+      const cb = jest.fn();
+      s.subscribe('message:msg-1', cb);
       s.upsertMessage(makeMsg('msg-1'));
       expect(cb).toHaveBeenCalledTimes(1);
     });

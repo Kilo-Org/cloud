@@ -5,6 +5,8 @@ import {
   callRejectedEvent,
   classifyToolError,
   createMcpAnalytics,
+  extractSchemaLocationsFromError,
+  hashSessionId,
   oauthSignInEvent,
   queryShape,
   searchPerformedEvent,
@@ -100,6 +102,32 @@ describe('event builders: property allowlists', () => {
       'queryCharBucket',
       'limit',
     ]);
+
+    const detailed = buildCapturePayload(
+      searchPerformedEvent({
+        identity,
+        hitCount: 2,
+        empty: false,
+        queryTokenCount: 2,
+        queryCharBucket: '17-64',
+        limit: 10,
+        topPaths: ['organizations.list', 'credits.getBalance'],
+        usedSemantic: true,
+        sessionHash: '0123456789abcdef',
+      }),
+      API_KEY
+    );
+    expectExactKeys(detailed, [
+      ...BASE_AUTH,
+      'hitCount',
+      'empty',
+      'queryTokenCount',
+      'queryCharBucket',
+      'limit',
+      'topPaths',
+      'usedSemantic',
+      'sessionHash',
+    ]);
   });
 
   it('callRejectedEvent emits reason and path when present', () => {
@@ -160,6 +188,47 @@ describe('event builders: property allowlists', () => {
       API_KEY
     );
     expect(withoutDetail.properties['detail']).toBeUndefined();
+  });
+
+  it('oauthSignInEvent carries attribution as properties and stays anonymous', () => {
+    const verified = buildCapturePayload(
+      oauthSignInEvent({
+        identity: null,
+        phase: 'failed',
+        reason: 'invalid_grant',
+        detail: 'grant_not_found',
+        tokenUserId: 'user-7',
+      }),
+      API_KEY
+    );
+    expect(verified.distinct_id).toBe(ANONYMOUS_DISTINCT_ID);
+    expect(verified.properties['tokenUserId']).toBe('user-7');
+    expect(verified.properties['unverifiedTokenUserId']).toBeUndefined();
+    expect(verified.properties['userId']).toBeUndefined();
+    expect(verified.properties['$process_person_profile']).toBe(false);
+    expectExactKeys(verified, [...BASE_ANON, 'phase', 'reason', 'detail', 'tokenUserId']);
+
+    const unverified = buildCapturePayload(
+      oauthSignInEvent({
+        identity: null,
+        phase: 'failed',
+        reason: 'invalid_grant',
+        detail: 'grant_not_found',
+        unverifiedTokenUserId: 'user-9',
+      }),
+      API_KEY
+    );
+    expect(unverified.distinct_id).toBe(ANONYMOUS_DISTINCT_ID);
+    expect(unverified.properties['unverifiedTokenUserId']).toBe('user-9');
+    expect(unverified.properties['tokenUserId']).toBeUndefined();
+    expect(unverified.properties['$process_person_profile']).toBe(false);
+    expectExactKeys(unverified, [
+      ...BASE_ANON,
+      'phase',
+      'reason',
+      'detail',
+      'unverifiedTokenUserId',
+    ]);
   });
 });
 
@@ -611,5 +680,87 @@ describe('createMcpAnalytics transport and gating', () => {
     expect(properties['$lib']).toBe('kilo-mcp-worker');
     expect(properties['userId']).toBe(identity.kiloUserId);
     expect(properties['organizationId']).toBe(identity.organizationId);
+  });
+});
+
+describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError', () => {
+  it('hashes non-empty session ids into a stable 16-hex string and drops blank inputs', async () => {
+    expect(await hashSessionId(undefined)).toBeUndefined();
+    expect(await hashSessionId(null)).toBeUndefined();
+    expect(await hashSessionId('   ')).toBeUndefined();
+
+    const raw = 'mcp-session-secret-token-42';
+    const first = await hashSessionId(raw);
+    const second = await hashSessionId(`  ${raw}  `);
+    const other = await hashSessionId('mcp-session-other-99');
+
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(first).toBe(second);
+    expect(first).not.toBe(other);
+    expect(first).not.toContain(raw);
+  });
+
+  it('degrades to undefined instead of throwing when SubtleCrypto digest fails', async () => {
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new Error('subtle unavailable'));
+    try {
+      expect(await hashSessionId('mcp-session-1')).toBeUndefined();
+    } finally {
+      digestSpy.mockRestore();
+    }
+  });
+
+  it('extracts only allowlisted static schema pointers and caps at five unique entries', () => {
+    const error = new JsonRpcFailure(-32602, 'invalid', {
+      schemaLocations: [
+        '#/properties/query/type',
+        '#/properties/query/type',
+        '#/properties/alice@example.com',
+        'not-a-pointer',
+        '#/properties/a/type',
+        '#/properties/b/type',
+        '#/properties/c/type',
+        '#/properties/d/type',
+        '#/properties/e/type',
+      ],
+    });
+    expect(extractSchemaLocationsFromError(error)).toEqual([
+      '#/properties/query/type',
+      '#/properties/a/type',
+      '#/properties/b/type',
+      '#/properties/c/type',
+      '#/properties/d/type',
+    ]);
+    expect(extractSchemaLocationsFromError(new Error('plain'))).toBeUndefined();
+  });
+
+  it('sanitizes schemaLocations inside toolCalledEvent and callRejectedEvent', () => {
+    const toolPayload = buildCapturePayload(
+      toolCalledEvent({
+        identity,
+        tool: 'call',
+        path: 'teams.create',
+        success: false,
+        errorClass: 'schema_invalid',
+        latencyMs: 5,
+        schemaLocations: ['#/properties/name/minLength', '#/bad email@x.com'],
+        sessionHash: '0123456789abcdef',
+      }),
+      API_KEY
+    );
+    expect(toolPayload.properties['schemaLocations']).toEqual(['#/properties/name/minLength']);
+    expect(toolPayload.properties['sessionHash']).toBe('0123456789abcdef');
+
+    const rejectedPayload = buildCapturePayload(
+      callRejectedEvent({
+        identity,
+        reason: 'schema_invalid',
+        path: 'teams.create',
+        schemaLocations: ['#/bad space'],
+      }),
+      API_KEY
+    );
+    expect(rejectedPayload.properties['schemaLocations']).toBeUndefined();
   });
 });

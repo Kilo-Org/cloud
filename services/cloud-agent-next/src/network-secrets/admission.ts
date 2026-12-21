@@ -1,0 +1,344 @@
+import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  assertEncryptedEnvelope,
+  decryptEnvelopeDek,
+  decryptEnvelopeWithDek,
+  EncryptionConfigurationError,
+  EncryptionFormatError,
+  GcpKmsFormatError,
+  timingSafeEqual,
+  type EncryptedEnvelope,
+} from '@kilocode/encryption';
+import {
+  assertNetworkSecretDestinations,
+  isNetworkSecretAllowedTarget,
+  NetworkSecretDestinationError,
+} from '@kilocode/worker-utils/network-secrets';
+import { ZodError } from 'zod';
+import {
+  withCredentialAdmission,
+  type CredentialAuthority,
+  type CredentialAdmissionContext,
+  type CredentialAdmissionDependencies,
+} from '../sandbox-control/credential-admission.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
+import type { NetworkSecretGrant } from './grants.js';
+import { resolvedNetworkSecretSchema, type NetworkSecretResolution } from './contract.js';
+import { openStoredEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
+
+export type NetworkSecretAuthority = CredentialAuthority & {
+  networkSecrets?: NetworkSecretGrant[];
+  kilo?: Pick<SessionCredentialGrant['kilo'], 'targets'>;
+  scm?: SessionCredentialGrant['scm'];
+  additionalRepositories?: SessionCredentialGrant['additionalRepositories'];
+};
+
+type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-denied' }>;
+
+export const NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX = 8;
+export const NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX = 64;
+export const NETWORK_SECRET_DECRYPT_CACHE_TTL_MS = 5 * 60 * 1000;
+export const NETWORK_SECRET_KMS_VALUE_CACHE_MAX = 128;
+
+type CacheEntry<T> = { value: T; expiresAt: number };
+type CachedKey = CacheEntry<KeyObject>;
+type CachedDek = CacheEntry<Buffer>;
+
+const privateKeyCache = new Map<string, CachedKey>();
+const dekCache = new Map<string, CachedDek>();
+/**
+ * Opened KMS values, keyed by a digest of every envelope field and the AAD, so another row,
+ * AAD or key version always misses. Expiry is checked on read against the caller's clock: a
+ * Worker has no `unref()` timer to wipe an entry.
+ */
+const kmsValueCache = new Map<string, CacheEntry<string>>();
+
+function sweepExpired<T>(
+  cache: Map<string, CacheEntry<T>>,
+  now: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): void {
+  for (const [id, entry] of cache) {
+    if (entry.expiresAt > now) continue;
+    cache.delete(id);
+    onEvict?.(entry);
+  }
+}
+
+function takeCacheEntry<T>(
+  cache: Map<string, CacheEntry<T>>,
+  id: string,
+  now: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): CacheEntry<T> | undefined {
+  sweepExpired(cache, now, onEvict);
+  const entry = cache.get(id);
+  if (!entry) return undefined;
+  cache.delete(id);
+  cache.set(id, entry);
+  return entry;
+}
+
+function storeCacheEntry<T>(
+  cache: Map<string, CacheEntry<T>>,
+  id: string,
+  value: T,
+  now: number,
+  expiresAt: number,
+  maxEntries: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): void {
+  sweepExpired(cache, now, onEvict);
+  const existing = cache.get(id);
+  if (existing) {
+    cache.delete(id);
+    onEvict?.(existing);
+  }
+  cache.set(id, { value, expiresAt });
+  while (cache.size > maxEntries) {
+    const oldestId = cache.keys().next().value;
+    if (oldestId === undefined) break;
+    const oldest = cache.get(oldestId);
+    cache.delete(oldestId);
+    if (oldest) onEvict?.(oldest);
+  }
+}
+
+function zeroDek(entry: CachedDek): void {
+  entry.value.fill(0);
+}
+
+/** Clears the bounded decryption caches and zeroes any cached DEK buffers. */
+export function clearNetworkSecretDecryptCache(): void {
+  for (const entry of dekCache.values()) zeroDek(entry);
+  dekCache.clear();
+  privateKeyCache.clear();
+  kmsValueCache.clear();
+}
+
+type KmsGrantEnvelope = Extract<NetworkSecretGrantEnvelope, { scheme: string }>;
+type NetworkSecretGrantEnvelope = Extract<NetworkSecretGrant, { envelope: unknown }>['envelope'];
+
+function kmsValueCacheKey(envelope: KmsGrantEnvelope): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        envelope.scheme,
+        envelope.version,
+        envelope.kmsKeyVersionName,
+        envelope.wrappedDek,
+        envelope.iv,
+        envelope.tag,
+        envelope.ciphertext,
+        envelope.aad,
+      ])
+    )
+    .digest('hex');
+}
+
+/**
+ * Opens one network secret envelope. A legacy envelope uses the cached RSA key and DEK. A KMS
+ * envelope opens through Cloud KMS with its row AAD, and the opened value is kept for the cache
+ * TTL so repeated outbound requests make one KMS call. Run it outside a serial queue: a KMS call
+ * is a network round trip.
+ */
+export async function openNetworkSecretEnvelope(
+  envelope: NetworkSecretGrantEnvelope,
+  keys: EnvelopeKeys,
+  now: number
+): Promise<string> {
+  if (!('scheme' in envelope)) {
+    return openStoredEnvelope(envelope, keys, (legacy, privateKey) =>
+      decryptEnvelopeWithCache(legacy, privateKey, now)
+    );
+  }
+  const parsed = aadBoundGcpKmsEnvelopeSchema.safeParse(envelope);
+  if (!parsed.success) {
+    throw new GcpKmsFormatError('Invalid KMS network secret envelope');
+  }
+  const cacheKey = kmsValueCacheKey(parsed.data);
+  const cached = takeCacheEntry(kmsValueCache, cacheKey, now);
+  if (cached) return cached.value;
+  const value = await openStoredEnvelope(parsed.data, keys);
+  storeCacheEntry(
+    kmsValueCache,
+    cacheKey,
+    value,
+    now,
+    now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+    NETWORK_SECRET_KMS_VALUE_CACHE_MAX
+  );
+  return value;
+}
+
+function resolvedFrom(secret: NetworkSecretGrant, value: string): NetworkSecretResolution {
+  return resolvedNetworkSecretSchema.parse({
+    type: 'network',
+    key: secret.key,
+    allowedHosts: secret.allowedHosts,
+    locations: secret.locations,
+    value,
+  });
+}
+
+function decryptEnvelopeWithCache(
+  envelope: EncryptedEnvelope,
+  privateKeyPem: string,
+  now: number
+): string {
+  if (!privateKeyPem) {
+    throw new EncryptionConfigurationError('Private key parameter is required');
+  }
+  assertEncryptedEnvelope(envelope);
+  try {
+    const fingerprint = createHash('sha256').update(privateKeyPem).digest('hex');
+    let keyEntry = takeCacheEntry(privateKeyCache, fingerprint, now);
+    if (!keyEntry) {
+      const key = createPrivateKey(privateKeyPem);
+      storeCacheEntry(
+        privateKeyCache,
+        fingerprint,
+        key,
+        now,
+        now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+        NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX
+      );
+      keyEntry = privateKeyCache.get(fingerprint);
+      if (!keyEntry) throw new Error('Private key cache unavailable');
+    }
+
+    const dekId = `${fingerprint}:${envelope.encryptedDEK}`;
+    let dekEntry = takeCacheEntry(dekCache, dekId, now, zeroDek);
+    if (!dekEntry) {
+      const dek = decryptEnvelopeDek(envelope.encryptedDEK, keyEntry.value);
+      storeCacheEntry(
+        dekCache,
+        dekId,
+        dek,
+        now,
+        now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+        NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
+        zeroDek
+      );
+      dekEntry = dekCache.get(dekId);
+      if (!dekEntry) throw new Error('DEK cache unavailable');
+    }
+
+    return decryptEnvelopeWithDek(envelope, dekEntry.value);
+  } catch (error) {
+    if (error instanceof EncryptionFormatError) throw error;
+    if (error instanceof Error) {
+      throw new EncryptionConfigurationError(`Decryption failed: ${error.message}`, {
+        cause: error,
+      });
+    }
+    throw new EncryptionConfigurationError('Decryption failed with unknown error');
+  }
+}
+
+/**
+ * Finds the secret an alias names in the live grants and checks it for one target. Every provider
+ * calls this before it releases a value or a reference, so the host and destination rules have one
+ * owner. Returns null when no live grant holds the alias.
+ */
+export function matchNetworkSecret<G extends NetworkSecretAuthority>(
+  grants: readonly G[],
+  credential: string,
+  excludedUrls: readonly string[],
+  targetUrl: string
+): { grant: G; secret: NetworkSecretGrant } | NetworkSecretDenial | null {
+  for (const grant of grants) {
+    for (const secret of grant.networkSecrets ?? []) {
+      if (!timingSafeEqual(secret.alias, credential)) continue;
+      try {
+        assertNetworkSecretDestinations({ [secret.key]: secret }, [
+          ...excludedUrls,
+          ...Object.values(grant.kilo?.targets ?? {}),
+          ...(grant.scm?.gitlab ? [grant.scm.gitlab.instanceOrigin] : []),
+          ...(grant.additionalRepositories ?? []).flatMap(entry =>
+            entry.scm.gitlab ? [entry.scm.gitlab.instanceOrigin] : []
+          ),
+        ]);
+      } catch (error) {
+        if (error instanceof ZodError || error instanceof NetworkSecretDestinationError)
+          return { type: 'network-denied', key: secret.key, reason: 'policy_denied' };
+        throw error;
+      }
+      const target = new URL(targetUrl);
+      if (!isNetworkSecretAllowedTarget(target, secret.allowedHosts)) {
+        return { type: 'network-denied', key: secret.key, reason: 'host_mismatch' };
+      }
+      return { grant, secret };
+    }
+  }
+  return null;
+}
+
+/**
+ * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. Both
+ * legacy RSA and KMS envelopes open after the admission queue releases, then a second admission
+ * confirms the same live grant still holds the same envelope before the value is released.
+ */
+export async function admitNetworkSecretCredential<
+  G extends NetworkSecretAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  credential: string,
+  deps: CredentialAdmissionDependencies<G, C>,
+  keys: EnvelopeKeys,
+  excludedUrls: readonly string[],
+  targetUrl: string
+): Promise<NetworkSecretResolution | null> {
+  const alias = parseControlPlaneCredential(credential);
+  if (alias?.purpose !== 'secret') return null;
+  const now = deps.now ?? Date.now;
+  const matchLive = async (
+    context: C,
+    currentGrants: () => Promise<G[] | null>
+  ): Promise<{ secret: NetworkSecretGrant } | NetworkSecretDenial | null> => {
+    if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
+      return null;
+    const match = matchNetworkSecret(
+      (await currentGrants()) ?? [],
+      credential,
+      excludedUrls,
+      targetUrl
+    );
+    if (match === null || 'type' in match) return match;
+    return 'envelope' in match.secret ? { secret: match.secret } : null;
+  };
+  const first = await withCredentialAdmission(
+    deps,
+    async (
+      context,
+      currentGrants
+    ): Promise<NetworkSecretResolution | { pending: NetworkSecretGrant } | null> => {
+      const match = await matchLive(context, currentGrants);
+      if (match === null || 'type' in match) return match;
+      const { secret } = match;
+      if (!('envelope' in secret)) return null;
+      return { pending: secret };
+    }
+  );
+  if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
+
+  const pending = first.pending;
+  if (!('envelope' in pending)) return null;
+  const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
+  // The grant may have expired, been revoked or been replaced while the envelope opened.
+  const confirmed = await withCredentialAdmission(
+    deps,
+    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
+      const match = await matchLive(context, currentGrants);
+      if (match === null || 'type' in match) return match;
+      return 'envelope' in match.secret &&
+        match.secret.key === pending.key &&
+        JSON.stringify(match.secret.envelope) === JSON.stringify(pending.envelope)
+        ? resolvedFrom(match.secret, value)
+        : null;
+    }
+  );
+  return confirmed && 'type' in confirmed ? confirmed : null;
+}

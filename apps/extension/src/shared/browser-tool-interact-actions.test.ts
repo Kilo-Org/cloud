@@ -1,5 +1,7 @@
-/* eslint-disable id-length, jest/no-conditional-expect, jest/no-conditional-in-test, jest/prefer-strict-equal, max-lines, require-await, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/prefer-array-find, vitest/prefer-describe-function-title -- Fake CDP session records verbatim commands; assertions check conditional error branches. */
+// @vitest-environment jsdom
+/* eslint-disable id-length, jest/no-conditional-expect, jest/no-conditional-in-test, jest/prefer-strict-equal, max-lines, no-new-func, require-await, typescript/no-implied-eval, typescript/no-unsafe-call, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/prefer-array-find, vitest/prefer-describe-function-title -- Fake CDP session records verbatim commands and runs the page-side function strings against the jsdom document; assertions check conditional error branches. */
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   INTERACT_BROWSER_TOOL_NAMES,
   isInteractBrowserToolName,
@@ -7,6 +9,22 @@ import {
 } from './browser-tool-interact-actions';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolResolvedTarget } from './browser-tool-session';
+
+/** A field attached to the document: what a fresh snapshot ref resolves to. */
+const attachedField = (): HTMLInputElement => {
+  const field = document.createElement('input');
+  document.body.append(field);
+
+  return field;
+};
+
+/** Runs a `Runtime.callFunctionOn` declaration the way the page does: `this` is the node. */
+const callOnNode = (node: Element, declaration: string, args: unknown[]): unknown =>
+  (
+    new Function('ShadowRoot', `return (${declaration});`)(globalThis.ShadowRoot) as (
+      ...values: unknown[]
+    ) => unknown
+  ).apply(node, args);
 
 interface RecordedCommand {
   readonly method: string;
@@ -16,34 +34,28 @@ interface RecordedCommand {
 const REF_BOX = [10, 20, 30, 20, 30, 40, 10, 40];
 const END_BOX = [110, 220, 130, 220, 130, 240, 110, 240];
 
-interface FakePageHelperEnvelope {
-  readonly error?: string;
-  readonly ok: boolean;
-  readonly result?: unknown;
-}
-
 const createFakeSession = ({
   boxModelError,
   boxes = {},
-  nodeConnected = true,
-  pageHelper,
-  pushError,
+  node = attachedField(),
+  nodes,
   resolveNodeError,
   targets = {},
 }: {
   /** A CDP rejection, as when the ref's node was removed without a navigation. */
   boxModelError?: string;
   boxes?: Record<number, number[]>;
-  /** Whether `DOM.resolveNode` + `Runtime.callFunctionOn` report the node attached. */
-  nodeConnected?: boolean;
-  pageHelper?: FakePageHelperEnvelope | ((expression: string) => FakePageHelperEnvelope);
-  /** A CDP rejection while resolving the ref to a frontend node id. */
-  pushError?: string;
+  /** The node `DOM.resolveNode` hands back when no `nodes` map is given; `Runtime.callFunctionOn` runs on it. */
+  node?: Element;
+  /** Per-target nodes, keyed by backend node id or node id, for multi-field scenarios. */
+  nodes?: Record<string, Element>;
   /** A CDP rejection while resolving the ref's node to a remote object. */
   resolveNodeError?: string;
   targets?: Record<string, BrowserToolResolvedTarget>;
 } = {}): { commands: RecordedCommand[]; session: BrowserToolInteractSession } => {
   const commands: RecordedCommand[] = [];
+  const remoteNodes = new Map<string, Element>();
+  let nextObjectId = 0;
 
   const session: BrowserToolInteractSession = {
     resolveTarget: async (target: string) => targets[target],
@@ -66,11 +78,8 @@ const createFakeSession = ({
       }
 
       if (method === 'DOM.pushNodesByBackendIdsToFrontend') {
-        if (pushError !== undefined) {
-          throw new Error(pushError);
-        }
-
-        return { nodeIds: [77] };
+        // What Chrome answers in a session that never sent `DOM.getDocument`, which a snapshot never does.
+        throw new Error('Document needs to be requested first');
       }
 
       if (method === 'DOM.resolveNode') {
@@ -78,30 +87,50 @@ const createFakeSession = ({
           throw new Error(resolveNodeError);
         }
 
+        if (nodes !== undefined) {
+          const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+          const resolvedNode = nodes[key];
+
+          if (resolvedNode === undefined) {
+            return {};
+          }
+
+          nextObjectId += 1;
+          const objectId = `kilo-node-object-${String(nextObjectId)}`;
+
+          remoteNodes.set(objectId, resolvedNode);
+
+          return { object: { objectId } };
+        }
+
+        remoteNodes.set('kilo-node-object', node);
+
         return { object: { objectId: 'kilo-node-object' } };
       }
 
       if (method === 'Runtime.callFunctionOn') {
-        return { result: { value: nodeConnected } };
+        const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
+        const objectId = String(params?.['objectId'] ?? '');
+        const resolvedNode = remoteNodes.get(objectId);
+
+        if (resolvedNode === undefined && nodes !== undefined) {
+          throw new Error(`Unknown remote object: ${objectId}`);
+        }
+
+        const targetNode = resolvedNode ?? node;
+        const value = callOnNode(
+          targetNode,
+          String(params?.['functionDeclaration'] ?? ''),
+          args.map(arg => arg.value)
+        );
+
+        return { result: value === undefined ? {} : { value } };
       }
 
-      if (method === 'Runtime.evaluate') {
-        const expression = String(params?.['expression'] ?? '');
-        const envelope =
-          typeof pageHelper === 'function'
-            ? pageHelper(expression)
-            : (pageHelper ?? { ok: true, result: true });
+      if (method === 'Runtime.releaseObject') {
+        remoteNodes.delete(String(params?.['objectId'] ?? ''));
 
-        return {
-          result: {
-            value: {
-              dryRunActions: [],
-              ok: envelope.ok,
-              ...(envelope.error === undefined ? {} : { error: envelope.error }),
-              ...(envelope.ok ? { value: { done: true, result: envelope.result } } : {}),
-            },
-          },
-        };
+        return {};
       }
 
       return {};
@@ -109,6 +138,12 @@ const createFakeSession = ({
   };
 
   return { commands, session };
+};
+
+/** A ref error must name no tool: the side panel and the CLI call the snapshot tool by different names. */
+const expectFreshSnapshotHint = (error: string): void => {
+  expect(error).toContain('Take a new page snapshot and use a ref from it');
+  expect(error).not.toMatch(/kilo_browser_|browser_snapshot/u);
 };
 
 const ref = (backendNodeId: number): BrowserToolResolvedTarget => ({
@@ -214,7 +249,24 @@ describe('browser_click', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('stale or unknown');
-      expect(result.error).toContain('kilo_browser_snapshot');
+      expectFreshSnapshotHint(result.error);
+    }
+  });
+
+  it('reports a selector that matches several elements', async () => {
+    const { session } = createFakeSession({
+      targets: {
+        '#many': { kind: 'ambiguous', matches: 3, selector: '#many' },
+      },
+    });
+
+    const result = await runInteractBrowserTool('browser_click', { target: '#many' }, session);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain(
+        'The selector matches 3 elements. Use a snapshot ref or a selector that matches one element.'
+      );
     }
   });
 
@@ -229,7 +281,7 @@ describe('browser_click', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('stale or unknown');
-      expect(result.error).toContain('kilo_browser_snapshot');
+      expectFreshSnapshotHint(result.error);
     }
   });
 
@@ -311,54 +363,423 @@ describe('browser_drop', () => {
       items: [{ data: 'hello', mimeType: 'text/plain' }],
     });
   });
-});
 
-describe('browser_type', () => {
-  it('focuses the element and inserts the whole string by default', async () => {
+  it('refuses a path list whose entries name no file', async () => {
     const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
 
     const result = await runInteractBrowserTool(
-      'browser_type',
-      { target: 'e70', text: 'hello' },
+      'browser_drop',
+      { paths: [''], target: 'e70' },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('browser_drop: invalid arguments.');
+      expect(result.error).toContain('paths');
+      expect(result.error).not.toContain('At least one of');
+    }
+    expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+  });
+
+  it('still drops data alongside an empty paths list', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { data: { 'text/plain': 'hello' }, paths: [], target: 'e70' },
       session
     );
 
     expect(result.ok).toBe(true);
-    expect(commands.some(command => command.method === 'DOM.focus')).toBe(true);
-    const inserts = commands.filter(command => command.method === 'Input.insertText');
-    expect(inserts).toHaveLength(1);
-    expect(inserts[0]?.params).toEqual({ text: 'hello' });
+    const drags = commands.filter(command => command.method === 'Input.dispatchDragEvent');
+    expect(drags.map(command => command.params?.['type'])).toEqual([
+      'dragEnter',
+      'dragOver',
+      'drop',
+    ]);
   });
 
-  it('types one key event pair per character when slowly is set', async () => {
+  it('keeps the upstream wording for an empty paths list with no data', async () => {
     const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
 
-    await runInteractBrowserTool(
-      'browser_type',
-      { slowly: true, target: 'e70', text: 'ab' },
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { paths: [], target: 'e70' },
       session
     );
 
-    expect(commands.some(command => command.method === 'Input.insertText')).toBe(false);
-    const events = keyEvents(commands);
-    expect(events).toHaveLength(4);
-    expect(events[0]).toMatchObject({ key: 'a', text: 'a', type: 'keyDown' });
-    expect(events[1]).toMatchObject({ key: 'a', type: 'keyUp' });
+    expect(result).toEqual({
+      error: 'At least one of "paths" or "data" must be provided.',
+      ok: false,
+    });
+    expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+  });
+});
+
+interface DomTypingFixture {
+  readonly commands: RecordedCommand[];
+  readonly events: string[];
+  readonly field: (id: string) => HTMLElement;
+  readonly session: BrowserToolInteractSession;
+}
+
+const isEditableHost = (element: Element | null): element is HTMLElement =>
+  element instanceof HTMLElement &&
+  element.closest('[contenteditable]:not([contenteditable="false"])') !== null;
+
+/**
+ * Email and number inputs expose no selection offsets, so jsdom cannot report
+ * what `select()` covered; Chrome selects the whole value. The fake records it.
+ */
+const wholeValueSelected = new WeakSet<HTMLInputElement>();
+
+const recordWholeValueSelection = (input: HTMLInputElement): void => {
+  const select = input.select.bind(input);
+
+  input.select = () => {
+    select();
+    wholeValueSelected.add(input);
+  };
+  input.addEventListener('blur', () => wholeValueSelected.delete(input));
+};
+
+/** What a browser does with text that reaches the focused element: it replaces the selection. */
+const insertAtSelection = (text: string): void => {
+  const active = document.activeElement;
+
+  if (active instanceof HTMLInputElement && active.selectionStart === null) {
+    active.value = wholeValueSelected.has(active) ? text : `${active.value}${text}`;
+    wholeValueSelected.delete(active);
+    active.dispatchEvent(new Event('input', { bubbles: true }));
+
+    return;
+  }
+
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    active.setRangeText(text, active.selectionStart ?? 0, active.selectionEnd ?? 0, 'end');
+    active.dispatchEvent(new Event('input', { bubbles: true }));
+
+    return;
+  }
+
+  if (!isEditableHost(active)) {
+    return;
+  }
+
+  const selection = globalThis.getSelection();
+
+  if (selection === null) {
+    return;
+  }
+
+  if (selection.rangeCount === 0 || !active.contains(selection.getRangeAt(0).startContainer)) {
+    const caret = document.createRange();
+    caret.setStart(active, 0);
+    caret.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+  }
+
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  const node = document.createTextNode(text);
+  range.insertNode(node);
+  range.setStartAfter(node);
+  range.collapse(true);
+  active.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
+/**
+ * A tab whose CDP commands run against a real jsdom document: functions the
+ * tool calls on a node run with that element as `this`, and inserted text or
+ * typed keys land where the browser would put them.
+ */
+const createDomTypingSession = (html: string): DomTypingFixture => {
+  // The `isContentEditable` getter is missing from jsdom, which does implement contenteditable focus and selection.
+  Object.defineProperty(HTMLElement.prototype, 'isContentEditable', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isEditableHost(this);
+    },
+  });
+  document.body.innerHTML = html;
+  const commands: RecordedCommand[] = [];
+  const events: string[] = [];
+  const elements = [...document.body.querySelectorAll<HTMLElement>('[id]')];
+
+  for (const input of document.body.querySelectorAll('input')) {
+    recordWholeValueSelection(input);
+  }
+  const backendIdOf = (element: HTMLElement): number => 100 + elements.indexOf(element);
+  const elementOf = (params: Record<string, unknown> | undefined): HTMLElement | undefined => {
+    const objectId = params?.['objectId'];
+    const backendNodeId =
+      typeof objectId === 'string'
+        ? Number(objectId.replace('node-', ''))
+        : params?.['backendNodeId'];
+
+    return typeof backendNodeId === 'number' ? elements[backendNodeId - 100] : undefined;
+  };
+
+  for (const element of elements) {
+    for (const type of ['input', 'change', 'keydown']) {
+      element.addEventListener(type, event => {
+        const key = event instanceof KeyboardEvent ? `:${event.key}` : '';
+        events.push(`${element.id}:${type}${key}`);
+      });
+    }
+  }
+
+  const session: BrowserToolInteractSession = {
+    resolveTarget: async target => {
+      const element = document.querySelector<HTMLElement>(`#${target}`);
+
+      return element === null ? undefined : ref(backendIdOf(element));
+    },
+    send: async (method, params) => {
+      commands.push({ method, params });
+
+      switch (method) {
+        case 'DOM.getBoxModel': {
+          return { model: { content: REF_BOX } };
+        }
+        case 'DOM.focus': {
+          elementOf(params)?.focus();
+
+          return {};
+        }
+        case 'DOM.resolveNode': {
+          const element = elementOf(params);
+
+          return element === undefined
+            ? undefined
+            : { object: { objectId: `node-${String(backendIdOf(element))}` } };
+        }
+        case 'Runtime.callFunctionOn': {
+          const element = elementOf(params);
+          const declaration = String(params?.['functionDeclaration'] ?? '');
+          const callArguments = z
+            .array(z.object({ value: z.unknown() }))
+            .parse(params?.['arguments'] ?? []);
+          // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- runs the page function the way Runtime.callFunctionOn does
+          const declare = new Function(`return (${declaration});`) as () => (
+            ...values: unknown[]
+          ) => unknown;
+          const run = declare();
+
+          try {
+            return {
+              result: {
+                value: run.apply(
+                  element,
+                  callArguments.map(entry => entry.value)
+                ),
+              },
+            };
+          } catch (error) {
+            return { exceptionDetails: { exception: { description: String(error) } } };
+          }
+        }
+        case 'Input.insertText': {
+          insertAtSelection(String(params?.['text'] ?? ''));
+
+          return {};
+        }
+        case 'Input.dispatchKeyEvent': {
+          const key = String(params?.['key'] ?? '');
+
+          if (params?.['type'] === 'keyDown') {
+            document.activeElement?.dispatchEvent(
+              new KeyboardEvent('keydown', { bubbles: true, key })
+            );
+
+            if (key === 'Delete') {
+              insertAtSelection('');
+            } else if (key !== 'Enter' && typeof params['text'] === 'string') {
+              insertAtSelection(params['text']);
+            }
+          }
+
+          return {};
+        }
+        default: {
+          return {};
+        }
+      }
+    },
+  };
+
+  return {
+    commands,
+    events,
+    field: id => {
+      const element = document.querySelector<HTMLElement>(`#${id}`);
+
+      if (element === null) {
+        throw new Error(`no fixture element #${id}`);
+      }
+
+      return element;
+    },
+    session,
+  };
+};
+
+const valueOf = (element: HTMLElement): string =>
+  element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+    ? element.value
+    : (element.textContent ?? '');
+
+const typeInto = (
+  fixture: DomTypingFixture,
+  args: { slowly?: boolean; submit?: boolean; target: string; text: string }
+) => runInteractBrowserTool('browser_type', args, fixture.session);
+
+describe('browser_type', () => {
+  it.each([
+    ['an input', '<input id="field" value="draft">', ['c2', 'c6', 'c10']],
+    [
+      'an email input',
+      '<input id="field" type="email" value="draft@example.com">',
+      ['c2@example.com', 'c6@example.com', 'c10@example.com'],
+    ],
+    ['a number input', '<input id="field" type="number" value="42">', ['2', '6', '10']],
+    ['a textarea', '<textarea id="field">draft</textarea>', ['c2', 'c6', 'c10']],
+    [
+      'a contenteditable element',
+      '<div id="field" contenteditable="true">draft</div>',
+      ['c2', 'c6', 'c10'],
+    ],
+  ])('replaces what %s holds on every call, like Playwright fill', async (_label, html, texts) => {
+    const fixture = createDomTypingSession(html);
+
+    for (const text of texts) {
+      // eslint-disable-next-line no-await-in-loop -- each call types into the field the previous call left
+      const result = await typeInto(fixture, { target: 'field', text });
+
+      expect(result.ok).toBe(true);
+      expect(valueOf(fixture.field('field'))).toBe(text);
+    }
+
+    expect(fixture.events.filter(event => event === 'field:input')).toHaveLength(3);
+  });
+
+  it('clears the field when the text is empty', async () => {
+    const fixture = createDomTypingSession('<input id="field" value="draft">');
+
+    const result = await typeInto(fixture, { target: 'field', text: '' });
+
+    expect(result.ok).toBe(true);
+    expect(valueOf(fixture.field('field'))).toBe('');
+  });
+
+  it('sets a date input the way fill does, firing input and change', async () => {
+    const fixture = createDomTypingSession('<input id="when" type="date" value="2026-01-01">');
+
+    const result = await typeInto(fixture, { target: 'when', text: '2026-11-19' });
+
+    expect(result.ok).toBe(true);
+    expect(valueOf(fixture.field('when'))).toBe('2026-11-19');
+    expect(fixture.events).toStrictEqual(['when:input', 'when:change']);
+  });
+
+  it('fills the control a label names when the target is the label', async () => {
+    const fixture = createDomTypingSession(
+      '<label id="label">Email <input id="email" value="old@example.com"></label>'
+    );
+
+    await typeInto(fixture, { target: 'label', text: 'new@example.com' });
+
+    expect(valueOf(fixture.field('email'))).toBe('new@example.com');
+  });
+
+  it('fails instead of reporting typed text for an element that cannot take it, with or without slowly', async () => {
+    const fixture = createDomTypingSession(
+      '<p id="status">idle</p><input id="locked" value="kept" readonly><textarea id="off" disabled>kept</textarea>'
+    );
+
+    const outcomes = [];
+
+    for (const slowly of [false, true]) {
+      for (const target of ['status', 'locked', 'off']) {
+        // eslint-disable-next-line no-await-in-loop -- one call per target, each against an untouched page
+        outcomes.push(await typeInto(fixture, { slowly, target, text: 'x' }));
+      }
+    }
+
+    const notEditable = {
+      error: 'Element is not an <input>, <textarea> or [contenteditable] element',
+      ok: false,
+    };
+    const readOnly = {
+      error: 'The element is not editable: it is disabled or read-only.',
+      ok: false,
+    };
+
+    expect(outcomes).toStrictEqual([
+      notEditable,
+      readOnly,
+      readOnly,
+      notEditable,
+      readOnly,
+      readOnly,
+    ]);
+    expect(valueOf(fixture.field('status'))).toBe('idle');
+    expect(valueOf(fixture.field('locked'))).toBe('kept');
+    expect(valueOf(fixture.field('off'))).toBe('kept');
+    expect(keyEvents(fixture.commands)).toHaveLength(0);
+  });
+
+  it('refuses a number input text that is not a number, leaving its value', async () => {
+    const fixture = createDomTypingSession('<input id="count" type="number" value="42">');
+
+    const result = await typeInto(fixture, { target: 'count', text: 'many' });
+
+    expect(result).toStrictEqual({
+      error: 'Cannot type text into input[type=number]',
+      ok: false,
+    });
+    expect(valueOf(fixture.field('count'))).toBe('42');
+  });
+
+  it('presses Enter on the field after replacing its text when submit is set', async () => {
+    const fixture = createDomTypingSession('<input id="query" value="old">');
+
+    const result = await typeInto(fixture, { submit: true, target: 'query', text: 'new' });
+
+    expect(result.ok).toBe(true);
+    expect(valueOf(fixture.field('query'))).toBe('new');
+    expect(fixture.events.at(-1)).toBe('query:keydown:Enter');
+  });
+
+  it('types slowly at the caret a fresh focus gives, then keeps appending while focused', async () => {
+    const fixture = createDomTypingSession('<input id="other"><input id="field" value="abc">');
+    fixture.field('other').focus();
+
+    await typeInto(fixture, { slowly: true, target: 'field', text: 'x' });
+
+    // Playwright's pressSequentially puts the caret at the start of an input it focuses.
+    expect(valueOf(fixture.field('field'))).toBe('xabc');
+
+    await typeInto(fixture, { slowly: true, target: 'field', text: 'yz' });
+
+    expect(valueOf(fixture.field('field'))).toBe('xyzabc');
+    expect(fixture.events.filter(event => event.startsWith('field:keydown:'))).toStrictEqual([
+      'field:keydown:x',
+      'field:keydown:y',
+      'field:keydown:z',
+    ]);
   });
 
   it('types punctuation in slowly mode instead of dropping it', async () => {
-    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+    const fixture = createDomTypingSession('<input id="field">');
 
-    await runInteractBrowserTool(
-      'browser_type',
-      { slowly: true, target: 'e70', text: 'a.b' },
-      session
-    );
+    await typeInto(fixture, { slowly: true, target: 'field', text: 'a.b' });
 
-    expect(commands.some(command => command.method === 'Input.insertText')).toBe(false);
-    const events = keyEvents(commands);
-    expect(events.map(event => event['key'])).toEqual(['a', 'a', '.', '.', 'b', 'b']);
-    expect(events[2]).toMatchObject({
+    expect(valueOf(fixture.field('field'))).toBe('a.b');
+    expect(fixture.commands.some(command => command.method === 'Input.insertText')).toBe(false);
+    expect(keyEvents(fixture.commands)[2]).toMatchObject({
       code: 'Period',
       text: '.',
       type: 'keyDown',
@@ -367,31 +788,12 @@ describe('browser_type', () => {
   });
 
   it('inserts a character the US layout cannot type when slowly is set', async () => {
-    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+    const fixture = createDomTypingSession('<input id="field">');
 
-    await runInteractBrowserTool(
-      'browser_type',
-      { slowly: true, target: 'e70', text: 'é' },
-      session
-    );
+    await typeInto(fixture, { slowly: true, target: 'field', text: 'é' });
 
-    expect(keyEvents(commands)).toHaveLength(0);
-    const inserts = commands.filter(command => command.method === 'Input.insertText');
-    expect(inserts.map(command => command.params)).toEqual([{ text: 'é' }]);
-  });
-
-  it('presses Enter after typing when submit is set', async () => {
-    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
-
-    await runInteractBrowserTool(
-      'browser_type',
-      { submit: true, target: 'e70', text: 'x' },
-      session
-    );
-
-    const events = keyEvents(commands);
-    expect(events.at(-2)).toMatchObject({ key: 'Enter', type: 'keyDown' });
-    expect(events.at(-1)).toMatchObject({ key: 'Enter', type: 'keyUp' });
+    expect(keyEvents(fixture.commands)).toHaveLength(0);
+    expect(valueOf(fixture.field('field'))).toBe('é');
   });
 });
 
@@ -475,31 +877,67 @@ describe('browser_press_key', () => {
   });
 });
 
+const makeSelect = (labels: readonly string[], multiple = false): HTMLSelectElement => {
+  const select = document.createElement('select');
+
+  select.multiple = multiple;
+
+  for (const label of labels) {
+    const option = document.createElement('option');
+
+    option.value = label.toLowerCase();
+    option.textContent = label;
+    select.append(option);
+  }
+  document.body.append(select);
+
+  return select;
+};
+
+const recordEventsInParent = (element: Element): string[] => {
+  const parent = document.createElement('div');
+  const events: string[] = [];
+
+  parent.append(element);
+  parent.addEventListener('input', () => events.push('input'));
+  parent.addEventListener('change', () => events.push('change'));
+  document.body.append(parent);
+
+  return events;
+};
+
 describe('browser_select_option', () => {
-  it('selects a value through the page-helper layer', async () => {
+  it('selects a value directly on the resolved node and dispatches bubbling events', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const events = recordEventsInParent(select);
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: ['Tea'] },
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { target: '#drink', values: ['Tea'] },
+      { target: '#drink', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "#drink".' });
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('page.waitFor');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('#drink');
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
   });
 
-  it('surfaces the real options when nothing matches', async () => {
-    const { session } = createFakeSession({
-      pageHelper: {
-        error: 'No option matches "Cola". Available options: Tea, Coffee',
-        ok: false,
-      },
+  it('surfaces the real options when nothing matches without mutating the selection', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+
+    select.value = 'coffee';
+    const { commands, session } = createFakeSession({
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
@@ -511,32 +949,102 @@ describe('browser_select_option', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain('Available options: Tea, Coffee');
+      expect(result.error).toContain('No option matches "Cola". Available options: Tea, Coffee');
     }
+    expect(select.value).toBe('coffee');
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 
-  it('reports a stale ref when the ref node is gone before the DOM-side lookup', async () => {
+  it('selects multiple values case-insensitively and clears options that were not requested', async () => {
+    const select = makeSelect(['Tea', 'Coffee', 'Water'], true);
+
+    select.options[1]!.selected = true;
+    const events = recordEventsInParent(select);
     const { session } = createFakeSession({
-      pushError: 'Could not find node with given id',
-      targets: { e70: ref(70) },
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
     });
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { target: 'e70', values: ['Tea'] },
+      { target: '#drink', values: ['  tEa ', 'WATER'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect([...select.selectedOptions].map(option => option.textContent)).toEqual(['Tea', 'Water']);
+    expect(events).toEqual(['input', 'change']);
+  });
+
+  it('validates every requested value before mutating any selection', async () => {
+    const select = makeSelect(['Tea', 'Coffee', 'Water'], true);
+
+    select.value = 'water';
+    const { session } = createFakeSession({
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea', 'Cola'] },
       session
     );
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain('stale or unknown');
-      expect(result.error).toContain('kilo_browser_snapshot');
+      expect(result.error).toContain('No option matches "Cola"');
     }
+    expect([...select.selectedOptions].map(option => option.textContent)).toEqual(['Water']);
+  });
+
+  it('selects through a snapshot ref in a session that never requested the document', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const { commands, session } = createFakeSession({
+      nodes: { '70': select },
+      targets: { e70: ref(70) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { element: 'Drink', target: 'e70', values: ['Coffee'] },
+      session
+    );
+
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "Drink".' });
+    expect(commands).toContainEqual({
+      method: 'DOM.resolveNode',
+      params: { backendNodeId: 70 },
+    });
+    expect(select.value).toBe('coffee');
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+  });
+
+  it('works when the page disables Element.prototype.setAttribute', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+
+    select.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { session } = createFakeSession({
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Coffee'] },
+      session
+    );
+
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
   });
 
   it('reports a stale ref when the ref node is detached from the document', async () => {
     const { commands, session } = createFakeSession({
-      nodeConnected: false,
+      node: document.createElement('select'),
       targets: { e70: ref(70) },
     });
 
@@ -549,9 +1057,33 @@ describe('browser_select_option', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('stale or unknown');
-      expect(result.error).toContain('kilo_browser_snapshot');
+      expectFreshSnapshotHint(result.error);
     }
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reports a detached selector target with the detached-element hint', async () => {
+    const { session } = createFakeSession({
+      node: document.createElement('select'),
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('no longer in the page');
+      expect(result.error).not.toContain('stale or unknown');
+      expectFreshSnapshotHint(result.error);
+    }
   });
 
   it('reports a stale ref when the node cannot be resolved to a remote object', async () => {
@@ -569,16 +1101,58 @@ describe('browser_select_option', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain('stale or unknown');
-      expect(result.error).toContain('kilo_browser_snapshot');
+      expectFreshSnapshotHint(result.error);
+    }
+  });
+
+  it('rejects a target that is not a select element', async () => {
+    const { session } = createFakeSession({
+      node: attachedField(),
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('The target element is not a <select> element.');
+    }
+  });
+
+  it('reports a non-select built-in shadow part with guidance', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('div');
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Target the control itself with a CSS selector');
     }
   });
 });
 
 describe('browser_fill_form', () => {
   it('reports a per-field outcome for each descriptor', async () => {
+    const input = attachedField();
+    const checkbox = document.createElement('input');
+
+    checkbox.type = 'checkbox';
+    document.body.append(checkbox);
     const { commands, session } = createFakeSession({
-      pageHelper: expression =>
-        expression.includes('.checked') ? { ok: true, result: false } : { ok: true, result: true },
+      nodes: { '1': input, '2': checkbox },
       targets: { e1: ref(1), e2: ref(2) },
     });
 
@@ -598,30 +1172,153 @@ describe('browser_fill_form', () => {
       expect(result.value).toContain('Email: ok');
       expect(result.value).toContain('Agree: ok');
     }
+    expect(input.value).toBe('a@b.c');
     expect(commands.some(command => command.method === 'Input.dispatchMouseEvent')).toBe(true);
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 
-  it('releases the remote object it resolved to check the node', async () => {
+  it('fills a snapshot ref directly on the resolved node and dispatches bubbling events', async () => {
+    const input = attachedField();
+    const events = recordEventsInParent(input);
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      node: input,
       targets: { e1: ref(1) },
     });
 
-    await runInteractBrowserTool(
+    const result = await runInteractBrowserTool(
       'browser_fill_form',
       { fields: [{ name: 'Email', target: 'e1', type: 'textbox', value: 'a@b.c' }] },
       session
     );
 
-    expect(commands).toContainEqual({
-      method: 'Runtime.releaseObject',
-      params: { objectId: 'kilo-node-object' },
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
     });
+    expect(input.value).toBe('a@b.c');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect({
+      params: commands[2]?.params,
+      tagsNode: JSON.stringify(commands).includes('data-kilo-tool-target'),
+    }).toEqual({ params: { objectId: 'kilo-node-object' }, tagsNode: false });
+  });
+
+  it('fills combobox options by normalized option text and dispatches events', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const events = recordEventsInParent(select);
+    const { commands, session } = createFakeSession({
+      node: select,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: '  cOfFeE ' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(select.value).toBe('coffee');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('reports available options when a combobox value does not match', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const { session } = createFakeSession({
+      node: select,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: 'Cola' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Drink: failed');
+      expect(result.error).toContain('No option matches "Cola". Options: Tea, Coffee');
+    }
+  });
+
+  it('fills a slider input through the native value setter', async () => {
+    const slider = document.createElement('input');
+
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    document.body.append(slider);
+    const { session } = createFakeSession({
+      node: slider,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Volume', target: 'e1', type: 'slider', value: '42' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nVolume: ok — filled with "42"',
+    });
+    expect(slider.value).toBe('42');
+  });
+
+  it('fills a contenteditable element via its textContent', async () => {
+    const editor = document.createElement('div');
+
+    editor.setAttribute('contenteditable', 'true');
+    const events = recordEventsInParent(editor);
+    const { session } = createFakeSession({
+      node: editor,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Note', target: 'e1', type: 'textbox', value: 'Hello' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(editor.textContent).toBe('Hello');
+    expect(events).toEqual(['input', 'change']);
+  });
+
+  it('reports the non-fillable input error for a non-fillable element outside a shadow root', async () => {
+    const element = document.createElement('div');
+
+    document.body.append(element);
+    const { session } = createFakeSession({
+      node: element,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Note', target: 'e1', type: 'textbox', value: 'Hello' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('The matched element is not a fillable input');
+    }
   });
 
   it('reports every field while failing when one field cannot resolve', async () => {
+    const input = attachedField();
     const { session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      nodes: { '1': input },
       targets: { e1: ref(1) },
     });
 
@@ -641,11 +1338,12 @@ describe('browser_fill_form', () => {
       expect(result.error).toContain('Email: ok');
       expect(result.error).toContain('Missing: failed');
     }
+    expect(input.value).toBe('a@b.c');
   });
 
-  it('reports a detached ref as a field failure before running the page helper', async () => {
+  it('reports a detached ref as a field failure directly on the resolved node', async () => {
     const { commands, session } = createFakeSession({
-      nodeConnected: false,
+      node: document.createElement('input'),
       targets: { e1: ref(1) },
     });
 
@@ -660,6 +1358,331 @@ describe('browser_fill_form', () => {
       expect(result.error).toContain('Email: failed');
       expect(result.error).toContain('stale or unknown');
     }
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('fills a control on a page that disables setAttribute without marking the DOM', async () => {
+    const input = attachedField();
+
+    // A page can override the setter its own tree uses; filling must still work directly on the live node.
+    input.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { commands, session } = createFakeSession({
+      node: input,
+      targets: { e70: ref(70) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Email', target: 'e70', type: 'textbox', value: 'a@b.c' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+    });
+    expect(input.value).toBe('a@b.c');
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+  });
+
+  it('toggles an unchecked checkbox directly on the resolved node and releases it before clicking', async () => {
+    const node = attachedField();
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect({
+      evaluatesPage: commands.some(command => command.method === 'Runtime.evaluate'),
+      tagsNode: JSON.stringify(commands).includes('data-kilo-tool-target'),
+    }).toEqual({ evaluatesPage: false, tagsNode: false });
+    const resolve = commands.findIndex(command => command.method === 'DOM.resolveNode');
+    const read = commands.findIndex(command => command.method === 'Runtime.callFunctionOn');
+    const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
+    const click = commands.findIndex(command => command.method === 'Input.dispatchMouseEvent');
+    expect(commands[resolve]?.params).toEqual({ backendNodeId: 1 });
+    expect(String(commands[read]?.params?.['functionDeclaration'])).toContain('this.checked');
+    expect(release > read && click > release).toBe(true);
+  });
+
+  it('does not click a checkbox that is already in the desired state but still releases its remote object', async () => {
+    const node = attachedField();
+
+    (node as HTMLInputElement).checked = true;
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reads and toggles a radio selector target by nodeId without evaluating the page helper', async () => {
+    const node = attachedField();
+
+    node.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { commands, session } = createFakeSession({
+      node,
+      targets: { '#choice': selector(5, '#choice') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: '#choice', type: 'radio', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nChoice: ok — set to true',
+    });
+    expect(commands).toContainEqual({ method: 'DOM.resolveNode', params: { nodeId: 5 } });
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
+  });
+
+  it('fails a detached checkbox ref with the stale ref error, releases it, and continues to later fields', async () => {
+    const detached = document.createElement('input');
+    const email = attachedField();
+    const { commands, session } = createFakeSession({
+      nodes: { '1': detached, '6': email },
+      targets: { '#email': selector(6, '#email'), e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Gone', target: 'e1', type: 'checkbox', value: 'true' },
+          { name: 'Email', target: '#email', type: 'textbox', value: 'a@b.c' },
+        ],
+      },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Gone: failed');
+      expect(result.error).toMatch(/stale or unknown.*Email: ok/su);
+      expectFreshSnapshotHint(result.error);
+    }
+    expect(email.value).toBe('a@b.c');
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object-1' },
+    });
+  });
+
+  it('fails a detached checkbox selector with the detached-element hint and no click', async () => {
+    const detached = document.createElement('input');
+    const { commands, session } = createFakeSession({
+      node: detached,
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/Agree: failed.*no longer in the page/su);
+      expectFreshSnapshotHint(result.error);
+      expect(result.error).not.toContain('stale or unknown');
+    }
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('fails an unresolvable checkbox selector with the detached-element hint', async () => {
+    const { session } = createFakeSession({
+      resolveNodeError: 'Could not find node with given id',
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Agree: failed');
+      expect(result.error).toContain('no longer in the page');
+      expectFreshSnapshotHint(result.error);
+    }
+  });
+
+  it('toggles a checkbox inside a shadow root without tagging or page-helper evaluation', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
+  });
+
+  it('fills a control inside a shadow root directly on the resolved node', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nMonth: ok — filled with "05"',
+    });
+    expect(part.value).toBe('05');
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('composes input events so shadow-root fills reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
+  });
+
+  it('selects the matching option when options share the same value', async () => {
+    const select = document.createElement('select');
+    const placeholder = document.createElement('option');
+    const target = document.createElement('option');
+
+    placeholder.value = '';
+    placeholder.textContent = 'Choose';
+    target.value = '';
+    target.textContent = 'Other';
+    select.append(placeholder, target);
+    document.body.append(select);
+    const { session } = createFakeSession({ node: select, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: 'e1', type: 'combobox', value: 'Other' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(select.selectedOptions[0]).toBe(target);
+  });
+
+  it('composes input events so shadow-root selections reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = makeSelect(['Tea', 'Coffee']);
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Coffee'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
+  });
+
+  it('reports a non-fillable built-in shadow part at once with guidance', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('div');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Month: failed');
+      expect(result.error).toContain('Target the control itself with a CSS selector');
+    }
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 });

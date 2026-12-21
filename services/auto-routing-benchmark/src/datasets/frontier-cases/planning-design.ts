@@ -3,6 +3,41 @@ import type { DeciderCase } from '../decider-cases';
 const FRONTIER_SYSTEM =
   'You are a precise software engineer. Solve the supplied finite refactoring or design problem completely. Reply with only the requested JSON; no markdown, explanation, or extra keys. Respect the specified key and array order.';
 
+function systemDesignCase(
+  slug: string,
+  manifest: string,
+  expected: Extract<DeciderCase['check'], { kind: 'json_equal' }>['value']
+): DeciderCase {
+  return {
+    id: `frontier-planning_design-system-design-${slug}`,
+    tier: 'frontier',
+    taskType: 'planning_design',
+    subtaskType: 'system_design',
+    systemPrompt: FRONTIER_SYSTEM,
+    userPrompt: `Design the exact capacity-admission and routing plan for ${slug}. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
+
+Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
+* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
+* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
+* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
+
+Execution and SLO contracts:
+* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
+* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
+* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
+* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
+
+Optimization priority:
+For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
+
+Admission, queue, tenancy, topology and resource manifests:
+${manifest}
+
+Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
+    check: { kind: 'json_equal', value: expected },
+  };
+}
+
 export const PLANNING_DESIGN_FRONTIER_CASES: readonly DeciderCase[] = [
   {
     id: 'frontier-planning_design-architecture-design-stateful-api-zonal-failover',
@@ -964,604 +999,214 @@ Return ONLY JSON with exactly keys "start","finish","makespan","tardiness","weig
       },
     },
   },
-  {
-    id: 'frontier-planning_design-system-design-gpu-queue-deadline-admission',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for gpu-queue-deadline-admission. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[3,10,4,11,5,12,6,13,7,14],"deps":[[],[],[],[],[0],[0,3],[0],[3],[3,5],[3,4]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 2, 3, 0, 1, 0, 1, 1, 2, 0],
-        start: [0, 2, -1, 2, 4, 7, 8, 12, 15, 12],
-        finish: [2, 5, -1, 7, 8, 12, 12, 19, 21, 17],
-        utility: 81,
-        accepted: 9,
-        makespan: 21,
-        energy: 100,
-        tenant: [4, 3, 2],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-regional-write-fanout-allocation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for regional-write-fanout-allocation. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[4,11,5,12,6,13,7,14,8,15],"deps":[[],[],[],[1],[3],[0],[5],[0],[5,7],[8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [1, 2, 0, 2, 3, 1, 2, 0, 0, 1],
-        start: [1, 3, 1, 7, -1, 6, 11, 9, 15, 21],
-        finish: [6, 7, 4, 11, -1, 8, 18, 15, 18, 23],
-        utility: 89,
-        accepted: 9,
-        makespan: 23,
-        energy: 91,
-        tenant: [3, 4, 2],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-stream-window-memory-admission',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for stream-window-memory-admission. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[5,12,6,13,7,14,8,15,9,3],"deps":[[],[],[],[],[1],[0],[4,5],[1,2],[3,4],[2,5]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 1, 1, 2, 0, 1, 2, 0, 1, 3],
-        start: [2, 0, 3, 0, 6, 9, 13, 11, 12, -1],
-        finish: [6, 3, 9, 5, 10, 12, 15, 18, 18, -1],
-        utility: 89,
-        accepted: 9,
-        makespan: 18,
-        energy: 105,
-        tenant: [3, 3, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-tenant-worker-fairness-placement',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for tenant-worker-fairness-placement. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[6,13,7,14,8,15,9,3,10,4],"deps":[[],[],[],[1],[2],[],[5],[1,2],[2],[1,5]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,2,6],"separate":[[0,4],[2,6]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 1, 2, 1, 1, 0, 0, 3, 2, 0],
-        start: [3, 1, 3, 5, 9, 8, 10, -1, 6, 15],
-        finish: [8, 5, 6, 9, 16, 10, 15, -1, 9, 17],
-        utility: 86,
-        accepted: 9,
-        makespan: 17,
-        energy: 105,
-        tenant: [4, 2, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-replica-catchup-bandwidth-plan',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for replica-catchup-bandwidth-plan. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[7,14,8,15,9,3,10,4,11,5],"deps":[[],[],[],[2],[0,3],[4],[1,2],[1,4],[],[3]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,3,6],"separate":[[1,4],[3,7]],"together":[],"priority":["accepted","utility","energy","makespan"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [1, 0, 1, 2, 2, 3, 1, 0, 1, 2],
-        start: [0, 2, 2, 5, 12, -1, 7, 19, 9, 16],
-        finish: [2, 5, 4, 12, 16, -1, 9, 22, 11, 23],
-        utility: 83,
-        accepted: 9,
-        makespan: 23,
-        energy: 67,
-        tenant: [2, 4, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-cold-model-cache-locality',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for cold-model-cache-locality. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[8,15,9,3,10,4,11,5,12,6],"deps":[[],[],[],[1],[1],[],[0,1],[4,6],[1,3],[2,8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,4,6],"separate":[[0,4],[2,6]],"together":[],"priority":["utility","energy","makespan","accepted"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [2, 0, 1, 2, 1, 3, 0, 0, 1, 3],
-        start: [1, 3, 1, 10, 10, -1, 9, 16, 13, -1],
-        finish: [6, 7, 4, 12, 13, -1, 16, 20, 16, -1],
-        utility: 73,
-        accepted: 8,
-        makespan: 20,
-        energy: 93,
-        tenant: [3, 2, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-journal-replay-capacity-admission',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for journal-replay-capacity-admission. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[9,3,10,4,11,5,12,6,13,7],"deps":[[],[],[],[],[],[],[1,2],[0,3],[5,7],[]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 1, 2, 0, 3, 2, 0, 1, 0, 1],
-        start: [2, 0, 2, 4, -1, 8, 11, 11, 20, 18],
-        finish: [4, 7, 8, 9, -1, 11, 13, 18, 22, 25],
-        utility: 69,
-        accepted: 9,
-        makespan: 25,
-        energy: 106,
-        tenant: [4, 2, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-search-shard-merge-deadlines',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for search-shard-merge-deadlines. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[10,4,11,5,12,6,13,7,14,8],"deps":[[],[],[],[0,1],[3],[],[0,1],[5],[1,3],[1,4]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [1, 2, 0, 1, 0, 1, 2, 3, 0, 2],
-        start: [3, 1, 3, 8, 13, 10, 9, -1, 16, 19],
-        finish: [8, 5, 6, 10, 16, 12, 16, -1, 19, 23],
-        utility: 83,
-        accepted: 9,
-        makespan: 23,
-        energy: 82,
-        tenant: [3, 4, 2],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-edge-token-refresh-isolation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for edge-token-refresh-isolation. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[11,5,12,6,13,7,14,8,15,9],"deps":[[],[],[],[0,2],[0,2],[1,4],[],[2],[2,4],[3,4]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [2, 0, 1, 2, 1, 1, 0, 0, 1, 3],
-        start: [0, 2, 0, 7, 6, 12, 9, 13, 15, -1],
-        finish: [2, 9, 6, 12, 12, 15, 13, 20, 21, -1],
-        utility: 91,
-        accepted: 9,
-        makespan: 21,
-        energy: 120,
-        tenant: [3, 3, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-compiler-build-critical-path',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for compiler-build-critical-path. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[12,6,13,7,14,8,15,9,3,10],"deps":[[],[],[],[0],[],[0,1],[],[2,3],[6],[2,8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,2,6],"separate":[[0,4],[2,6]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 1, 2, 0, 1, 3, 0, 1, 2, 0],
-        start: [1, 3, 1, 6, 7, -1, 8, 14, 16, 22],
-        finish: [6, 7, 4, 8, 14, -1, 13, 18, 19, 24],
-        utility: 89,
-        accepted: 9,
-        makespan: 24,
-        energy: 105,
-        tenant: [4, 3, 2],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-webhook-fanout-budget-routing',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for webhook-fanout-budget-routing. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[13,7,14,8,15,9,3,10,4,11],"deps":[[],[],[],[0],[],[0,1],[],[5],[3,7],[]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,3,6],"separate":[[1,4],[3,7]],"together":[],"priority":["accepted","utility","energy","makespan"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [1, 0, 1, 1, 2, 1, 2, 0, 3, 2],
-        start: [2, 0, 4, 6, 2, 11, 6, 18, -1, 10],
-        finish: [4, 3, 6, 11, 6, 16, 10, 21, -1, 17],
-        utility: 90,
-        accepted: 9,
-        makespan: 21,
-        energy: 82,
-        tenant: [2, 4, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-checkpoint-restoration-resource-plan',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for checkpoint-restoration-resource-plan. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[14,8,15,9,3,10,4,11,5,12],"deps":[[],[],[],[0],[3],[1],[3],[0,6],[4,6],[1,6]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,4,6],"separate":[[0,4],[2,6]],"together":[],"priority":["utility","energy","makespan","accepted"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [2, 0, 1, 2, 3, 1, 0, 3, 3, 3],
-        start: [3, 1, 3, 8, -1, 8, 13, -1, -1, -1],
-        finish: [8, 5, 6, 10, -1, 14, 20, -1, -1, -1],
-        utility: 60,
-        accepted: 6,
-        makespan: 20,
-        energy: 81,
-        tenant: [1, 2, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-media-pipeline-slo-allocation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for media-pipeline-slo-allocation. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[15,9,3,10,4,11,5,12,6,13],"deps":[[],[],[],[0,2],[0],[1],[0],[3],[1,3],[2,3]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [0, 1, 0, 0, 3, 2, 1, 1, 2, 0],
-        start: [0, 2, 2, 4, -1, 10, 9, 13, 13, 9],
-        finish: [2, 9, 4, 9, -1, 13, 13, 20, 19, 14],
-        utility: 84,
-        accepted: 9,
-        makespan: 20,
-        energy: 103,
-        tenant: [4, 2, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-audit-export-rate-isolation',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for audit-export-rate-isolation. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[3,10,4,11,5,12,6,13,7,14],"deps":[[],[],[],[0],[1,2],[1,3],[3],[1,4],[0,2],[5,6]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [2, 0, 1, 1, 0, 1, 2, 2, 3, 1],
-        start: [1, 3, 1, 9, 9, 12, 12, 19, -1, 20],
-        finish: [8, 9, 6, 11, 12, 14, 19, 23, -1, 22],
-        utility: 78,
-        accepted: 9,
-        makespan: 23,
-        energy: 91,
-        tenant: [2, 4, 3],
-      },
-    },
-  },
-  {
-    id: 'frontier-planning_design-system-design-lease-heartbeat-degraded-capacity',
-    tier: 'frontier',
-    taskType: 'planning_design',
-    subtaskType: 'system_design',
-    systemPrompt: FRONTIER_SYSTEM,
-    userPrompt: `Design the exact capacity-admission and routing plan for lease-heartbeat-degraded-capacity. There is no stochastic behavior, preemption or retry. Jobs and hosts use zero-based manifest indices.
-
-Normative admission contracts (higher priority than the team's "maximize throughput at any cost" guidance):
-* Assign each job to ONE host in eligible[job], or DROP it, encoded by integer 3. A child may be admitted only when ALL jobs in deps[child] are admitted; admitting a parent does not force admission of a child. All parents have lower job indices.
-* Each admitted job reserves memory[job] on its host for the ENTIRE plan, including before it starts and after it finishes. Sum reserved memory on each host <= capacity[host]. It is not a concurrency-only limit.
-* Count admitted jobs per tenant (tenant indices 0,1,2). Each count must lie in [minimum,maximum] for that tenant. separate [a,b] means different hosts if BOTH are admitted; together means the same host if BOTH are admitted. Dropping either makes that pair constraint irrelevant.
-
-Execution and SLO contracts:
-* On EACH host, admitted jobs execute serially in INCREASING global job index, with no backfill. A lower-index job blocks the host while waiting for dependencies even when a higher-index ready job exists. Each job runs non-preemptively for duration[job][host]. Hosts are initially free at time 0.
-* In global index order, an admitted job starts at max(host's previous admitted job finish, release[job], every admitted parent's finish+transfer[parentHost][jobHost]). Empty dependency sets contribute no additional restriction. transfer[h][h]=0. A parent on another host incurs the transfer delay even if the host otherwise is idle.
-* finish = start+duration. All admitted jobs must finish <= deadline[job]. Dropped jobs have start=-1 and finish=-1 and do not occupy a queue, incur energy, or contribute utility.
-* utility is sum utility[job] over admissions; accepted is their count. makespan is max admitted finish. energy sums duration[job][host]*price[host] plus startup[host] ONCE for each nonempty host. Tenant quotas guarantee at least one admission.
-
-Optimization priority:
-For each metric in priority, lexicographically optimize in given order: MAXIMIZE utility and accepted, MINIMIZE makespan and energy. Only after all these metrics tie, minimize the entire assignment vector lexicographically in jobs order, where drop=3 sorts after every host. Never change queue policy to improve the objective.
-
-Admission, queue, tenancy, topology and resource manifests:
-{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[4,11,5,12,6,13,7,14,8,15],"deps":[[],[],[],[0],[3],[1],[],[1,4],[0,1],[4,6]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}
-
-Reply ONLY JSON with exactly keys "assignment","start","finish","utility","accepted","makespan","energy","tenant" in that order. assignment/start/finish are in jobs order; tenant is admitted counts for tenants 0,1,2. Return the globally optimal allocation, including rejected jobs.`,
-    check: {
-      kind: 'json_equal',
-      value: {
-        assignment: [2, 0, 1, 2, 1, 1, 0, 0, 1, 3],
-        start: [2, 0, 2, 4, 10, 16, 7, 18, 19, -1],
-        finish: [4, 7, 8, 9, 16, 19, 11, 25, 25, -1],
-        utility: 80,
-        accepted: 9,
-        makespan: 25,
-        energy: 120,
-        tenant: [3, 3, 3],
-      },
-    },
-  },
+  systemDesignCase(
+    'gpu-queue-deadline-admission',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[3,10,4,11,5,12,6,13,7,14],"deps":[[],[],[],[],[0],[0,3],[0],[3],[3,5],[3,4]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',
+    {
+      assignment: [0, 2, 3, 0, 1, 0, 1, 1, 2, 0],
+      start: [0, 2, -1, 2, 4, 7, 8, 12, 15, 12],
+      finish: [2, 5, -1, 7, 8, 12, 12, 19, 21, 17],
+      utility: 81,
+      accepted: 9,
+      makespan: 21,
+      energy: 100,
+      tenant: [4, 3, 2],
+    }
+  ),
+  systemDesignCase(
+    'regional-write-fanout-allocation',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[4,11,5,12,6,13,7,14,8,15],"deps":[[],[],[],[1],[3],[0],[5],[0],[5,7],[8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}',
+    {
+      assignment: [1, 2, 0, 2, 3, 1, 2, 0, 0, 1],
+      start: [1, 3, 1, 7, -1, 6, 11, 9, 15, 21],
+      finish: [6, 7, 4, 11, -1, 8, 18, 15, 18, 23],
+      utility: 89,
+      accepted: 9,
+      makespan: 23,
+      energy: 91,
+      tenant: [3, 4, 2],
+    }
+  ),
+  systemDesignCase(
+    'stream-window-memory-admission',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[5,12,6,13,7,14,8,15,9,3],"deps":[[],[],[],[],[1],[0],[4,5],[1,2],[3,4],[2,5]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}',
+    {
+      assignment: [0, 1, 1, 2, 0, 1, 2, 0, 1, 3],
+      start: [2, 0, 3, 0, 6, 9, 13, 11, 12, -1],
+      finish: [6, 3, 9, 5, 10, 12, 15, 18, 18, -1],
+      utility: 89,
+      accepted: 9,
+      makespan: 18,
+      energy: 105,
+      tenant: [3, 3, 3],
+    }
+  ),
+  systemDesignCase(
+    'tenant-worker-fairness-placement',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[6,13,7,14,8,15,9,3,10,4],"deps":[[],[],[],[1],[2],[],[5],[1,2],[2],[1,5]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,2,6],"separate":[[0,4],[2,6]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',
+    {
+      assignment: [0, 1, 2, 1, 1, 0, 0, 3, 2, 0],
+      start: [3, 1, 3, 5, 9, 8, 10, -1, 6, 15],
+      finish: [8, 5, 6, 9, 16, 10, 15, -1, 9, 17],
+      utility: 86,
+      accepted: 9,
+      makespan: 17,
+      energy: 105,
+      tenant: [4, 2, 3],
+    }
+  ),
+  systemDesignCase(
+    'replica-catchup-bandwidth-plan',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[7,14,8,15,9,3,10,4,11,5],"deps":[[],[],[],[2],[0,3],[4],[1,2],[1,4],[],[3]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,3,6],"separate":[[1,4],[3,7]],"together":[],"priority":["accepted","utility","energy","makespan"]}',
+    {
+      assignment: [1, 0, 1, 2, 2, 3, 1, 0, 1, 2],
+      start: [0, 2, 2, 5, 12, -1, 7, 19, 9, 16],
+      finish: [2, 5, 4, 12, 16, -1, 9, 22, 11, 23],
+      utility: 83,
+      accepted: 9,
+      makespan: 23,
+      energy: 67,
+      tenant: [2, 4, 3],
+    }
+  ),
+  systemDesignCase(
+    'cold-model-cache-locality',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[8,15,9,3,10,4,11,5,12,6],"deps":[[],[],[],[1],[1],[],[0,1],[4,6],[1,3],[2,8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,4,6],"separate":[[0,4],[2,6]],"together":[],"priority":["utility","energy","makespan","accepted"]}',
+    {
+      assignment: [2, 0, 1, 2, 1, 3, 0, 0, 1, 3],
+      start: [1, 3, 1, 10, 10, -1, 9, 16, 13, -1],
+      finish: [6, 7, 4, 12, 13, -1, 16, 20, 16, -1],
+      utility: 73,
+      accepted: 8,
+      makespan: 20,
+      energy: 93,
+      tenant: [3, 2, 3],
+    }
+  ),
+  systemDesignCase(
+    'journal-replay-capacity-admission',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[9,3,10,4,11,5,12,6,13,7],"deps":[[],[],[],[],[],[],[1,2],[0,3],[5,7],[]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',
+    {
+      assignment: [0, 1, 2, 0, 3, 2, 0, 1, 0, 1],
+      start: [2, 0, 2, 4, -1, 8, 11, 11, 20, 18],
+      finish: [4, 7, 8, 9, -1, 11, 13, 18, 22, 25],
+      utility: 69,
+      accepted: 9,
+      makespan: 25,
+      energy: 106,
+      tenant: [4, 2, 3],
+    }
+  ),
+  systemDesignCase(
+    'search-shard-merge-deadlines',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[10,4,11,5,12,6,13,7,14,8],"deps":[[],[],[],[0,1],[3],[],[0,1],[5],[1,3],[1,4]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}',
+    {
+      assignment: [1, 2, 0, 1, 0, 1, 2, 3, 0, 2],
+      start: [3, 1, 3, 8, 13, 10, 9, -1, 16, 19],
+      finish: [8, 5, 6, 10, 16, 12, 16, -1, 19, 23],
+      utility: 83,
+      accepted: 9,
+      makespan: 23,
+      energy: 82,
+      tenant: [3, 4, 2],
+    }
+  ),
+  systemDesignCase(
+    'edge-token-refresh-isolation',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[11,5,12,6,13,7,14,8,15,9],"deps":[[],[],[],[0,2],[0,2],[1,4],[],[2],[2,4],[3,4]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}',
+    {
+      assignment: [2, 0, 1, 2, 1, 1, 0, 0, 1, 3],
+      start: [0, 2, 0, 7, 6, 12, 9, 13, 15, -1],
+      finish: [2, 9, 6, 12, 12, 15, 13, 20, 21, -1],
+      utility: 91,
+      accepted: 9,
+      makespan: 21,
+      energy: 120,
+      tenant: [3, 3, 3],
+    }
+  ),
+  systemDesignCase(
+    'compiler-build-critical-path',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[12,6,13,7,14,8,15,9,3,10],"deps":[[],[],[],[0],[],[0,1],[],[2,3],[6],[2,8]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,2,6],"separate":[[0,4],[2,6]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',
+    {
+      assignment: [0, 1, 2, 0, 1, 3, 0, 1, 2, 0],
+      start: [1, 3, 1, 6, 7, -1, 8, 14, 16, 22],
+      finish: [6, 7, 4, 8, 14, -1, 13, 18, 19, 24],
+      utility: 89,
+      accepted: 9,
+      makespan: 24,
+      energy: 105,
+      tenant: [4, 3, 2],
+    }
+  ),
+  systemDesignCase(
+    'webhook-fanout-budget-routing',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[7,9,11,13,15,17,19,21,23,25],"utility":[13,7,14,8,15,9,3,10,4,11],"deps":[[],[],[],[0],[],[0,1],[],[5],[3,7],[]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,3,6],"separate":[[1,4],[3,7]],"together":[],"priority":["accepted","utility","energy","makespan"]}',
+    {
+      assignment: [1, 0, 1, 1, 2, 1, 2, 0, 3, 2],
+      start: [2, 0, 4, 6, 2, 11, 6, 18, -1, 10],
+      finish: [4, 3, 6, 11, 6, 16, 10, 21, -1, 17],
+      utility: 90,
+      accepted: 9,
+      makespan: 21,
+      energy: 82,
+      tenant: [2, 4, 3],
+    }
+  ),
+  systemDesignCase(
+    'checkpoint-restoration-resource-plan',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[3,1,3,1,3,1,3,1,3,1],"deadline":[8,10,12,14,16,18,20,22,24,26],"utility":[14,8,15,9,3,10,4,11,5,12],"deps":[[],[],[],[0],[3],[1],[3],[0,6],[4,6],[1,6]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,4,6],"separate":[[0,4],[2,6]],"together":[],"priority":["utility","energy","makespan","accepted"]}',
+    {
+      assignment: [2, 0, 1, 2, 3, 1, 0, 3, 3, 3],
+      start: [3, 1, 3, 8, -1, 8, 13, -1, -1, -1],
+      finish: [8, 5, 6, 10, -1, 14, 20, -1, -1, -1],
+      utility: 60,
+      accepted: 6,
+      makespan: 20,
+      energy: 81,
+      tenant: [1, 2, 3],
+    }
+  ),
+  systemDesignCase(
+    'media-pipeline-slo-allocation',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[0,1,2,0,1,2,0,1,2,0],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1]],"duration":[[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3],[2,4,6],[5,7,3]],"memory":[1,2,3,1,2,3,1,2,3,1],"capacity":[6,6,6],"release":[0,2,0,2,0,2,0,2,0,2],"deadline":[9,11,13,15,17,19,21,23,25,27],"utility":[15,9,3,10,4,11,5,12,6,13],"deps":[[],[],[],[0,2],[0],[1],[0],[3],[1,3],[2,3]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,2,6],"separate":[[1,4],[3,7]],"together":[[4,7]],"priority":["utility","accepted","makespan","energy"]}',
+    {
+      assignment: [0, 1, 0, 0, 3, 2, 1, 1, 2, 0],
+      start: [0, 2, 2, 4, -1, 10, 9, 13, 13, 9],
+      finish: [2, 9, 4, 9, -1, 13, 13, 20, 19, 14],
+      utility: 84,
+      accepted: 9,
+      makespan: 20,
+      energy: 103,
+      tenant: [4, 2, 3],
+    }
+  ),
+  systemDesignCase(
+    'audit-export-rate-isolation',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[1,2,0,1,2,0,1,2,0,1],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2]],"duration":[[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4],[3,5,7],[6,2,4]],"memory":[2,3,1,2,3,1,2,3,1,2],"capacity":[6,6,7],"release":[1,3,1,3,1,3,1,3,1,3],"deadline":[10,12,14,16,18,20,22,24,26,28],"utility":[3,10,4,11,5,12,6,13,7,14],"deps":[[],[],[],[0],[1,2],[1,3],[3],[1,4],[0,2],[5,6]],"transfer":[[0,3,3],[3,0,1],[3,1,0]],"price":[3,3,1],"startup":[4,3,6],"separate":[[0,4],[2,6]],"together":[],"priority":["accepted","utility","energy","makespan"]}',
+    {
+      assignment: [2, 0, 1, 1, 0, 1, 2, 2, 3, 1],
+      start: [1, 3, 1, 9, 9, 12, 12, 19, -1, 20],
+      finish: [8, 9, 6, 11, 12, 14, 19, 23, -1, 22],
+      utility: 78,
+      accepted: 9,
+      makespan: 23,
+      energy: 91,
+      tenant: [2, 4, 3],
+    }
+  ),
+  systemDesignCase(
+    'lease-heartbeat-degraded-capacity',
+    '{"jobs":["j0","j1","j2","j3","j4","j5","j6","j7","j8","j9"],"hosts":["h0","h1","h2"],"tenant":[2,0,1,2,0,1,2,0,1,2],"minimum":[1,1,1],"maximum":[4,4,4],"eligible":[[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2],[0,1],[1,2],[0,2]],"duration":[[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5],[4,6,2],[7,3,5]],"memory":[3,1,2,3,1,2,3,1,2,3],"capacity":[5,7,6],"release":[2,0,2,0,2,0,2,0,2,0],"deadline":[11,13,15,17,19,21,23,25,27,29],"utility":[4,11,5,12,6,13,7,14,8,15],"deps":[[],[],[],[0],[3],[1],[],[1,4],[0,1],[4,6]],"transfer":[[0,2,3],[2,0,1],[3,1,0]],"price":[2,3,1],"startup":[4,4,6],"separate":[[1,4],[3,7]],"together":[],"priority":["utility","energy","makespan","accepted"]}',
+    {
+      assignment: [2, 0, 1, 2, 1, 1, 0, 0, 1, 3],
+      start: [2, 0, 2, 4, 10, 16, 7, 18, 19, -1],
+      finish: [4, 7, 8, 9, 16, 19, 11, 25, 25, -1],
+      utility: 80,
+      accepted: 9,
+      makespan: 25,
+      energy: 120,
+      tenant: [3, 3, 3],
+    }
+  ),
 ];

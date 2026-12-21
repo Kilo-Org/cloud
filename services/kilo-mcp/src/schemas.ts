@@ -1,20 +1,15 @@
 /**
  * Zod schemas for every payload the kilo-mcp worker parses from an untrusted
- * caller: the JSON-RPC transport envelope, the MCP tool arguments, the
- * worker-owned OAuth helper query/form inputs, and the client headers this
- * worker forwards to apps/web.
+ * caller: the JSON-RPC transport envelope and the MCP tool arguments.
  *
  * Trusted data is deliberately NOT re-validated here: apps/web tRPC responses
  * and the committed `catalog.json` are trusted artifacts. The catalog tool
- * `input` stays validated by AJV against the published JSON Schema
- * (`src/call.ts`); zod covers the transport/envelope and the worker-owned
- * query and form inputs.
+ * `input` stays validated by `@cfworker/json-schema` against the published
+ * JSON Schema (`src/call.ts`); zod covers the transport/envelope and the tool
+ * arguments.
  */
 import { z } from 'zod';
 import { MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH } from './search';
-
-/** Maximum length of a forwarded client header value (defends the upstream trust boundary). */
-export const MAX_CLIENT_HEADER_LENGTH = 1024;
 
 /**
  * Whether `value` is longer than `maxLength` Unicode code points. JSON Schema's
@@ -134,77 +129,33 @@ export const submitOtpArgsSchema = z
   })
   .strict();
 
+/** Maximum length in Unicode code points for `send_feedback.feedback_text`. */
+export const MAX_FEEDBACK_TEXT_LENGTH = 4000;
+
+/** Closed set of feedback categories published by the `send_feedback` tool. */
+export const FEEDBACK_CATEGORIES = [
+  'bug',
+  'missing_endpoint',
+  'schema_issue',
+  'confusing_error',
+  'feature_request',
+  'other',
+] as const;
+
 /**
- * The RFC 7591 dynamic client registration metadata, read from the untrusted
- * registration body before the library stores the client. Only the fields this
- * worker inspects or rejects are typed; every other RFC 7591 member passes
- * through untouched so a valid client is never refused for an unknown field.
- * `redirect_uris` stays optional here because the library enforces its own
- * grant-specific requirements; this schema rejects only type confusion, and
- * `clientRegistrationCallback` rejects a `scope` this server does not issue.
+ * The `send_feedback` tool arguments: a required non-empty feedback message
+ * plus optional structured context (category, tool, catalog path). Unknown
+ * extra properties are accepted for MCP client compatibility and ignored before
+ * forwarding to `feedback.submit`.
  */
-export const clientRegistrationSchema = z
+export const sendFeedbackArgsSchema = z
   .object({
-    redirect_uris: z.array(z.string().min(1)).optional(),
-    token_endpoint_auth_method: z.string().optional(),
-    grant_types: z.array(z.string()).optional(),
-    response_types: z.array(z.string()).optional(),
-    scope: z.string().optional(),
-    client_name: z.string().optional(),
-    client_uri: z.string().optional(),
-    logo_uri: z.string().optional(),
-    contacts: z.array(z.string()).optional(),
-    tos_uri: z.string().optional(),
-    policy_uri: z.string().optional(),
-    jwks_uri: z.string().optional(),
-    software_id: z.string().optional(),
-    software_version: z.string().optional(),
+    feedback_text: nonWhitespaceString('feedback_text', MAX_FEEDBACK_TEXT_LENGTH),
+    category: z.enum(FEEDBACK_CATEGORIES).optional(),
+    tool: nonWhitespaceString('tool', 128).optional(),
+    path: nonWhitespaceString('path', 256).optional(),
   })
   .passthrough();
-
-/** The consent page's pairing-status query (`?code=`), read from the untrusted URL. */
-export const pairingStatusQuerySchema = z.object({
-  code: z.string().min(1),
-});
-
-/** The org picker's query (`?code=`), read from the untrusted URL. */
-export const orgPickerQuerySchema = z.object({
-  code: z.string().min(1),
-});
-
-/**
- * The org picker's POST body (form-encoded), read from the untrusted request.
- * `admin_enabled` is deliberately tolerant: the handler re-derives admin
- * eligibility from apps/web and treats only the literal `on` as checked, so a
- * junk value must never fail the whole form. `otp_code` is tolerant for the
- * same reason: the handler reads only a string, and an absent or junk value
- * must re-render the picker asking for a code rather than refuse the form.
- */
-export const orgPickerFormSchema = z.object({
-  organization_id: z.string().min(1),
-  admin_enabled: z.string().optional(),
-  otp_code: z.string().optional(),
-});
-
-/** A header value safe to forward upstream: bounded length, no CR/LF (header injection). */
-const forwardedHeaderValue = z
-  .string()
-  .max(MAX_CLIENT_HEADER_LENGTH)
-  .refine(value => !/[\r\n]/.test(value), 'header values must not contain CR or LF');
-
-/**
- * The client-identity headers forwarded to apps/web when opening a device-auth
- * pairing (see `src/oauth/kilo-pairing.ts`). A `Headers` instance is not a plain
- * object, so callers pass `Object.fromEntries(headers)`. The Fetch Headers
- * iterator lowercases names, so the keys below are lowercase — including
- * `cf-connecting-ip` — or the value would be silently stripped. Absent headers
- * are omitted rather than set to a default.
- */
-export const forwardedClientHeadersSchema = z.object({
-  'cf-connecting-ip': forwardedHeaderValue.optional(),
-  'x-forwarded-for': forwardedHeaderValue.optional(),
-  'user-agent': forwardedHeaderValue.optional(),
-});
 
 export type JsonRpcEnvelope = z.infer<typeof jsonRpcEnvelopeSchema>;
 export type InitializeParams = z.infer<typeof initializeParamsSchema>;
@@ -212,8 +163,4 @@ export type ToolsCallParams = z.infer<typeof toolsCallParamsSchema>;
 export type SearchArgs = z.infer<typeof searchArgsSchema>;
 export type CallArgs = z.infer<typeof callArgsSchema>;
 export type SubmitOtpArgs = z.infer<typeof submitOtpArgsSchema>;
-export type ClientRegistration = z.infer<typeof clientRegistrationSchema>;
-export type PairingStatusQuery = z.infer<typeof pairingStatusQuerySchema>;
-export type OrgPickerQuery = z.infer<typeof orgPickerQuerySchema>;
-export type OrgPickerForm = z.infer<typeof orgPickerFormSchema>;
-export type ForwardedClientHeaders = z.infer<typeof forwardedClientHeadersSchema>;
+export type SendFeedbackArgs = z.infer<typeof sendFeedbackArgsSchema>;

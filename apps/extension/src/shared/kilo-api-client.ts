@@ -1,5 +1,10 @@
+import {
+  getModelVariantKeys,
+  OpenRouterClientCatalogModelSchema,
+} from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
+import { modelNameWithRetirement } from './retirement-note';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,
@@ -22,6 +27,7 @@ export interface KiloGatewayModelOption {
   readonly isFree?: boolean;
   readonly isPreferred: boolean;
   readonly mayTrainOnYourPrompts?: boolean;
+  /** The catalog name with the English retirement note already composed in. */
   readonly name: string;
   readonly supportsImages?: boolean;
   readonly variants: string[];
@@ -56,30 +62,16 @@ interface ParsedGatewayModelOption {
   mayTrainOnYourPrompts?: boolean;
   name: string;
   preferredIndex?: number;
+  retires_on?: string;
   supportsImages?: boolean;
   variants: string[];
 }
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const nonEmptyStringSchema = z.string().min(1);
-const modelSchema = z.object({
-  architecture: z
-    .object({
-      input_modalities: z.array(z.string()).optional(),
-    })
-    .optional(),
-  context_length: z.number().nullable().optional(),
-  hasUserByokAvailable: z.boolean().optional(),
+const modelSchema = OpenRouterClientCatalogModelSchema.extend({
   id: nonEmptyStringSchema,
-  isFree: z.boolean().optional(),
-  mayTrainOnYourPrompts: z.boolean().optional(),
   name: nonEmptyStringSchema,
-  opencode: z
-    .object({
-      variants: z.record(z.string(), z.unknown()).optional(),
-    })
-    .optional(),
-  preferredIndex: z.number().optional(),
 });
 const gatewayModelsResponseSchema = z.object({
   data: z.array(z.unknown()),
@@ -107,9 +99,6 @@ const withOrganizationHeader = (
     ? headers
     : { ...headers, [organizationHeaderName]: organizationId };
 
-const getModelVariants = (model: z.infer<typeof modelSchema>): string[] =>
-  Object.keys(model.opencode?.variants ?? {});
-
 const compareModelOptions = (
   left: ParsedGatewayModelOption,
   right: ParsedGatewayModelOption
@@ -135,7 +124,7 @@ const compareModelOptions = (
 const toGatewayModelOption = (model: ParsedGatewayModelOption): KiloGatewayModelOption => ({
   id: model.id,
   isPreferred: model.isPreferred,
-  name: model.name,
+  name: modelNameWithRetirement(model),
   variants: model.variants,
   ...(model.contextLength === undefined ? {} : { contextLength: model.contextLength }),
   ...(model.hasUserByokAvailable === undefined
@@ -167,7 +156,8 @@ export const parseKiloGatewayModelsResponse = (value: unknown): KiloGatewayModel
         id: model.data.id,
         isPreferred: model.data.preferredIndex !== undefined,
         name: formatShortModelName(model.data.name),
-        variants: getModelVariants(model.data),
+        variants: getModelVariantKeys(model.data.opencode, model.data.id),
+        ...(model.data.retires_on === undefined ? {} : { retires_on: model.data.retires_on }),
         ...(model.data.context_length !== undefined &&
         model.data.context_length !== null &&
         model.data.context_length > 0

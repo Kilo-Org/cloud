@@ -7,9 +7,6 @@ import {
   BILLING_QUEUE_MAX_RETRIES,
   BILLING_SWEEP_ORDER,
   INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON,
-  TRIAL_INACTIVITY_DAILY_CRON,
-  TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP,
-  TRIAL_INACTIVITY_SWEEP,
   type BillingQueueMessage,
   type BillingSweepKind,
   type LifecycleQueueMessage,
@@ -21,12 +18,12 @@ import {
   processCreditRenewalItem,
   processOrganizationTrialExpiryPage,
   processTrialExpiryPage,
-  processTrialInactivityStopCandidate,
   recordCreditRenewalTerminalFailure,
   runSweep,
 } from './lifecycle.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import { bootstrapProvisionSubscription, resolveProvisionEntitlement } from './bootstrap.js';
+import { isNonRetryableSenderCredentialError } from './sender-auth.js';
 
 const BootstrapProvisionSubscriptionSchema = z.object({
   userId: z.string().min(1),
@@ -50,21 +47,6 @@ const StandaloneInstanceDestructionQueueMessageSchema = z.object({
   kind: z.literal('standalone_instance_destruction'),
   runId: z.string().uuid(),
   sweep: z.literal('instance_destruction'),
-});
-
-const TrialInactivityQueueMessageSchema = z.object({
-  kind: z.literal('trial_inactivity_stop'),
-  runId: z.string().uuid(),
-  sweep: z.literal(TRIAL_INACTIVITY_SWEEP),
-});
-
-const TrialInactivityStopCandidateQueueMessageSchema = z.object({
-  kind: z.literal('trial_inactivity_stop_candidate'),
-  runId: z.string().uuid(),
-  sweep: z.literal(TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP),
-  subscriptionId: z.string().uuid(),
-  userId: z.string().min(1),
-  instanceId: z.string().uuid(),
 });
 
 const CreditRenewalDiscoveryQueueMessageSchema = z.object({
@@ -186,8 +168,6 @@ const CreditRenewalTerminalFailureQueueMessageSchema = z.object({
 const BillingQueueMessageSchema = z.discriminatedUnion('kind', [
   LifecycleQueueMessageSchema,
   StandaloneInstanceDestructionQueueMessageSchema,
-  TrialInactivityQueueMessageSchema,
-  TrialInactivityStopCandidateQueueMessageSchema,
   CreditRenewalDiscoveryQueueMessageSchema,
   CreditRenewalDiscoveryContinuationQueueMessageSchema,
   CommitRetirementGuardPageQueueMessageSchema,
@@ -218,15 +198,6 @@ function log(level: 'info' | 'warn' | 'error', message: string, fields: BillingL
     return;
   }
   logger.withFields(fields).info(message);
-}
-
-function isEnvFlagEnabled(value: string | undefined): boolean {
-  if (!value) {
-    return false;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
 /**
@@ -362,46 +333,6 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
   async scheduled(controller, env) {
     const runId = crypto.randomUUID();
 
-    if (controller.cron === TRIAL_INACTIVITY_DAILY_CRON) {
-      const message = {
-        kind: 'trial_inactivity_stop',
-        runId,
-        sweep: TRIAL_INACTIVITY_SWEEP,
-      } satisfies BillingQueueMessage;
-
-      await withLogTags(
-        {
-          source: 'scheduled',
-          tags: {
-            billingFlow: BILLING_FLOW,
-            billingComponent: 'worker',
-            billingRunId: runId,
-            billingSweep: message.sweep,
-          },
-        },
-        async () => {
-          if (!isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_ENABLED)) {
-            log('info', 'Skipping daily trial inactivity kickoff because feature is disabled', {
-              event: 'run_skipped',
-              outcome: 'discarded',
-              cron: controller.cron,
-            });
-            return;
-          }
-
-          await env.TRIAL_INACTIVITY_QUEUE.send(message);
-
-          log('info', 'Enqueued daily trial inactivity kickoff', {
-            event: 'run_started',
-            outcome: 'started',
-            cron: controller.cron,
-            dryRun: isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_DRY_RUN),
-          });
-        }
-      );
-      return;
-    }
-
     if (controller.cron === INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON) {
       const message = {
         kind: 'standalone_instance_destruction',
@@ -481,7 +412,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
     );
   },
 
-  async queue(batch, env) {
+  async queue(batch, env, ctx) {
     for (const message of batch.messages) {
       const parsed = BillingQueueMessageSchema.safeParse(message.body);
       if (!parsed.success) {
@@ -520,20 +451,11 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
         },
         async () => {
           try {
-            if (parsed.data.kind === 'trial_inactivity_stop_candidate') {
-              await processTrialInactivityStopCandidate(env, parsed.data, message.attempts);
-              log('info', 'Completed trial inactivity stop candidate', {
-                event: 'run_completed',
-                outcome: 'completed',
-                subscriptionId: parsed.data.subscriptionId,
-                userId: parsed.data.userId,
-                instanceId: parsed.data.instanceId,
-              });
-            } else if (
+            if (
               parsed.data.kind === 'credit_renewal_discovery' ||
               parsed.data.kind === 'credit_renewal_discovery_continuation'
             ) {
-              await processCreditRenewalDiscovery(env, parsed.data, message.attempts);
+              await processCreditRenewalDiscovery(env, parsed.data, message.attempts, ctx);
               log('info', 'Completed credit-renewal discovery message', {
                 event: 'run_completed',
                 outcome: 'completed',
@@ -545,7 +467,8 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               const result = await processCommitRetirementGuardPage(
                 env,
                 parsed.data,
-                message.attempts
+                message.attempts,
+                ctx
               );
               if (!result.continuationEnqueued) {
                 const next = nextSweep('commit_retirement_guard');
@@ -567,7 +490,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               parsed.data.kind === 'trial_expiry_page' ||
               parsed.data.kind === 'trial_expiry_continuation'
             ) {
-              const result = await processTrialExpiryPage(env, parsed.data, message.attempts);
+              const result = await processTrialExpiryPage(env, parsed.data, message.attempts, ctx);
               if (!result.continuationEnqueued) {
                 const next = nextSweep('trial_expiry');
                 if (next) {
@@ -590,7 +513,8 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               const result = await processOrganizationTrialExpiryPage(
                 env,
                 parsed.data,
-                message.attempts
+                message.attempts,
+                ctx
               );
               if (!result.continuationEnqueued) {
                 const next = nextSweep('organization_trial_expiry');
@@ -609,7 +533,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                 summary: result.summary,
               });
             } else if (parsed.data.kind === 'credit_renewal_item') {
-              await processCreditRenewalItem(env, parsed.data, message.attempts);
+              await processCreditRenewalItem(env, parsed.data, message.attempts, ctx);
               log('info', 'Completed credit-renewal item message', {
                 event: 'run_completed',
                 outcome: 'completed',
@@ -625,7 +549,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                 renewalBoundary: parsed.data.renewalBoundary,
               });
             } else if (parsed.data.kind === 'standalone_instance_destruction') {
-              await runSweep(env, parsed.data, message.attempts);
+              await runSweep(env, parsed.data, message.attempts, ctx);
               log('info', 'Completed standalone instance destruction run', {
                 event: 'run_completed',
                 outcome: 'completed',
@@ -685,7 +609,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                 outcome: 'started',
               });
             } else {
-              await runSweep(env, parsed.data, message.attempts);
+              await runSweep(env, parsed.data, message.attempts, ctx);
 
               if (parsed.data.kind === 'lifecycle') {
                 const next = nextSweep(parsed.data.sweep);
@@ -712,7 +636,13 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
             message.ack();
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
+            const nonRetryable = isNonRetryableSenderCredentialError(error);
             const willGoToDlq = message.attempts >= BILLING_QUEUE_MAX_RETRIES;
+            const isCreditRenewalItem = parsed.data.kind === 'credit_renewal_item';
+            // A credit-renewal item must not early-ack on a non-retryable credential error:
+            // it retries until attempts are exhausted, then records its terminal failure, so
+            // auto-top-up replay survives a grant or deployment fix within the retry window.
+            const earlyAckNonRetryable = nonRetryable && !isCreditRenewalItem;
 
             log('error', 'Billing queue message failed', {
               event: 'queue_retry',
@@ -722,12 +652,12 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               error: errorMessage,
             });
 
-            if (willGoToDlq) {
+            if (willGoToDlq || earlyAckNonRetryable) {
               log('error', 'Billing lifecycle run failed before DLQ', {
                 event: 'run_failed',
                 outcome: 'failed',
                 attempts: message.attempts,
-                willGoToDlq: true,
+                willGoToDlq,
                 error: errorMessage,
               });
 
@@ -758,6 +688,13 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                   return;
                 }
 
+                message.ack();
+                return;
+              }
+
+              // A denied or misconfigured STS credential cannot succeed on a retry; the next
+              // scheduled sweep re-discovers the work once the grant or deployment is fixed.
+              if (nonRetryable) {
                 message.ack();
                 return;
               }

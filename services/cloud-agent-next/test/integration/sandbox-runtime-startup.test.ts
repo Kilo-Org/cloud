@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
+import { STARTUP_FAILURE_ATTEMPT_LIMIT } from '../../src/control-plane/sandbox/allocation.js';
 import { resolveControlPlaneTimers } from '../../src/shared/control-plane-timers.js';
 import {
   env,
@@ -21,7 +22,13 @@ import {
   readRepositoryLaunch,
   recordRepositoryLaunch,
 } from '../../src/control-plane/sandbox/repository-launch.js';
-import type { StartupFailureCode } from '../../src/sandbox-control/startup-failure.js';
+import {
+  registerStartupFailureRoute,
+  type StartupFailureCode,
+} from '../../src/sandbox-control/startup-failure.js';
+import { Hono } from 'hono';
+import type { HonoContext } from '../../src/hono-context.js';
+import type { Env } from '../../src/types.js';
 import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { downloadedStartup } from '../../src/sandbox-control/downloaded-startup.js';
 import { runtimeArtifactReleaseKey } from '../../src/sandbox-control/runtime-artifact-keys.js';
@@ -34,12 +41,14 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { waitFor } from './wait-for.js';
+import { setEnv } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const namespace = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
 const workerSecret = (env as unknown as { NEXTAUTH_SECRET: string }).NEXTAUTH_SECRET;
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
-const TARGET_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const TARGET_ORG = '22222222-2222-4222-8222-222222222222';
 const OTHER_ORG = '11111111-1111-4111-8111-111111111111';
 const scopedEnv = {
   NATIVE_RUNTIME_IMAGE: 'runtime-free',
@@ -181,9 +190,8 @@ function configureHarness(
     userId: 'user_123',
     kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
   }));
+  installFakeProvider(instance, provider.adapter);
   Object.assign(instance, {
-    provider: provider.adapter,
-    createProviderAdapter: () => provider.adapter,
     sessionPeerFor: (_owner: string, sessionId: string) => peer.forSession(sessionId),
   });
 }
@@ -222,7 +230,7 @@ async function requestPrepare(h: Harness, options: PrepareOptions = {}) {
       userId: 'user_123',
       kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
       kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-      orgId: options.orgId ?? 'org_123',
+      orgId: options.orgId,
       ...(options.createdOnPlatform === undefined
         ? {}
         : { createdOnPlatform: options.createdOnPlatform }),
@@ -258,6 +266,22 @@ async function release(h: Harness, index: number) {
     await new Promise(resolve => setTimeout(resolve, 20));
   });
 }
+/** Model isolate loss: a fresh object reads the same durable state. */
+async function reconstruct(h: Harness) {
+  await abortAllDurableObjects();
+  h.stub = namespace.getByName(h.id);
+  await runInDurableObject(h.stub, async instance => {
+    await instance.getAllocationState();
+    configureHarness(instance, h.provider, h.peer);
+  });
+}
+/** Fail when a provider launch appears inside the bounded settle window. */
+async function settleLaunches(h: Harness, expected: number) {
+  const end = Date.now() + 500;
+  while (Date.now() < end && h.provider.launches.length === expected)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  expect(h.provider.launches).toHaveLength(expected);
+}
 async function record(h: Harness) {
   return runInDurableObject(h.stub, (_instance, state) => readRepositoryLaunch(state.storage));
 }
@@ -292,6 +316,34 @@ describe('downloaded startup in the allocation owner', () => {
     });
     expect(await report(h, 0, 'artifact_invalid')).toBe(false);
   });
+  it.each(['environment_restore_unavailable', 'environment_restore_failed'] as const)(
+    'keeps the authenticated %s report through route failure and allocation fencing',
+    async code => {
+      const h = await setup(`sbx__restore_${code}`, { holdFirst: true });
+      await prepare(h);
+      const startup = h.provider.launches[0];
+      const app = new Hono<HonoContext>();
+      registerStartupFailureRoute(app);
+      const send = () =>
+        app.request(
+          `/sandbox-control/${h.id}/startup-failure`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${startup.env.SANDBOX_CONTROL_CREDENTIAL}` },
+            body: JSON.stringify({ allocationId: startup.env.CONTROL_PLANE_ALLOCATION_ID, code }),
+          },
+          env as unknown as Env
+        );
+      expect((await send()).status).toBe(204);
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+      expect(
+        h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed' && x.reason === code)
+      ).toBe(true);
+      expect((await send()).status).toBe(409);
+      await release(h, 0);
+      expect(h.provider.launches).toHaveLength(1);
+    }
+  );
   it('stops immediately without image fallback when a permanent report wins', async () => {
     const h = await setup('sbx__runtime_report_first', { holdFirst: true, snapshotFailed: true });
     await prepare(h);
@@ -324,6 +376,48 @@ describe('downloaded startup in the allocation owner', () => {
       expect(h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed')).toBe(false);
     }
   );
+  it('bounds retryable startup failures across allocations, stops and reconstruction', async () => {
+    const h = await setup('sbx__runtime_install_exhausted');
+    await prepare(h);
+    let windowUntil: number | undefined;
+    for (let attempt = 1; attempt < STARTUP_FAILURE_ATTEMPT_LIMIT; attempt += 1) {
+      expect(await report(h, attempt - 1, 'install_interrupted')).toBe(true);
+      // The confirmed stop reallocates the same preparing route.
+      await waitFor(() => expect(h.provider.launches.length).toBe(attempt + 1));
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
+      // Every attempt pays a fresh object: the budget must be durable, and the
+      // window must not slide when it is read back.
+      await reconstruct(h);
+      const state = await h.stub.getAllocationState();
+      windowUntil ??= state.startupFailureRetry?.until;
+      expect(windowUntil).toBeTypeOf('number');
+      expect(state).toMatchObject({
+        kind: 'starting',
+        startupFailureRetry: { attempts: attempt, until: windowUntil },
+      });
+    }
+    // The last report spends the budget: the route fails and nothing relaunches.
+    expect(await report(h, STARTUP_FAILURE_ATTEMPT_LIMIT - 1, 'install_interrupted')).toBe(true);
+    await waitFor(() =>
+      expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
+        expect.objectContaining({ state: 'failed', reason: 'runtime_startup_failed' })
+      )
+    );
+    await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+    // The create effect runs inside waitUntil, so settle before counting: a
+    // buggy fourth launch must appear here, not be hidden by the snapshot.
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
+    await reconstruct(h);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({
+      kind: 'stopped',
+      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT, until: windowUntil },
+    });
+  });
   it('recovers stopped retry work after reconstruction while the old launch remains unresolved', async () => {
     const h = await setup('sbx__runtime_retry_reconstructed', { holdFirst: true });
     try {
@@ -458,7 +552,7 @@ describe('downloaded startup in the allocation owner', () => {
     async function recreate(h: Harness, envChange: Record<string, string>) {
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
       await runInDurableObject(h.stub, instance => {
-        Object.assign(instance.env, envChange);
+        setEnv(instance, envChange);
       });
       expect(await report(h, 0, 'base_incompatible')).toBe(true);
       await waitFor(() => expect(h.provider.launches.length).toBe(2));
@@ -474,6 +568,20 @@ describe('downloaded startup in the allocation owner', () => {
       await recreate(h, { RUNTIME_KILO2_ORG_IDS: OTHER_ORG });
       expect(harnessOf(h, 1)).toBe('kilo2');
     });
+    it.each([undefined, OTHER_ORG])(
+      'starts v2 for a web account with organization %s when all accounts are enabled',
+      async orgId => {
+        const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' });
+        await prepare(h, { ...isolatedTarget, orgId });
+        expect(harnessOf(h, 0)).toBe('kilo2');
+        await runInDurableObject(h.stub, async (_instance, state) => {
+          const route = await readRoute(drizzle(state.storage), SESSION);
+          expect(route?.credentialSource).toMatchObject({ billingOrigin: 'cloud-agent-web' });
+          expect(route?.credentialSource?.orgId).toBe(orgId);
+          expect(await state.storage.get('runtime_harness')).toBe('kilo2');
+        });
+      }
+    );
     it('attributes a v2 run to kilo2 before its wrapper connects', async () => {
       const h = await setup(KILO2_SANDBOX, {}, kilo2Env);
       h.provider.adapter.describeRuntime = ref => ({
@@ -497,7 +605,7 @@ describe('downloaded startup in the allocation owner', () => {
     it.each(['cloud-agent', 'code-review', 'desktop', 'agent-manager', 'slack', undefined])(
       'starts v1 when a client claims web but the trusted origin is %s',
       async billingOrigin => {
-        const h = await setup(KILO2_SANDBOX, {}, kilo2Env);
+        const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' });
         await prepare(h, { ...isolatedTarget, billingOrigin });
         expect(harnessOf(h, 0)).toBe('kilo');
         await runInDurableObject(h.stub, async (_instance, state) => {
@@ -505,7 +613,56 @@ describe('downloaded startup in the allocation owner', () => {
         });
       }
     );
-    it('keeps an unlisted organization sandbox on v1 after the organization joins the list', async () => {
+    it.each(['cloud-agent', 'code-review', 'desktop', 'agent-manager', 'slack', undefined])(
+      'starts v2 from origin %s for an all-session organization',
+      async billingOrigin => {
+        const h = await setup(
+          KILO2_SANDBOX,
+          {},
+          {
+            ...kilo2Env,
+            RUNTIME_KILO2_ALL_SESSION_ORG_IDS: TARGET_ORG,
+          }
+        );
+        await prepare(h, { ...isolatedTarget, billingOrigin });
+        expect(harnessOf(h, 0)).toBe('kilo2');
+        await runInDurableObject(h.stub, async (_instance, state) => {
+          expect(await state.storage.get('runtime_harness')).toBe('kilo2');
+        });
+      }
+    );
+    it('starts v2 on the code-review native class for an all-session organization', async () => {
+      const h = await setup(
+        KILO2_SANDBOX,
+        {},
+        {
+          ...kilo2Env,
+          RUNTIME_KILO2_ALL_SESSION_ORG_IDS: TARGET_ORG,
+        }
+      );
+      await prepare(h, {
+        ...isolatedTarget,
+        sandboxKind: 'code-review',
+        billingOrigin: 'code-review',
+      });
+      expect(harnessOf(h, 0)).toBe('kilo2');
+    });
+    it('keeps a non-web origin on v1 outside the all-session scope', async () => {
+      const h = await setup(
+        KILO2_SANDBOX,
+        {},
+        {
+          ...kilo2Env,
+          RUNTIME_KILO2_ALL_SESSION_ORG_IDS: OTHER_ORG,
+        }
+      );
+      await prepare(h, { ...isolatedTarget, billingOrigin: 'code-review' });
+      expect(harnessOf(h, 0)).toBe('kilo');
+      await runInDurableObject(h.stub, async (_instance, state) => {
+        expect(await state.storage.get('runtime_harness')).toBe('kilo');
+      });
+    });
+    it('keeps an existing v1 sandbox on v1 after enabling all web accounts', async () => {
       const h = await setup(
         UNLISTED_KILO2_SANDBOX,
         {},
@@ -513,7 +670,7 @@ describe('downloaded startup in the allocation owner', () => {
       );
       await prepare(h, isolatedTarget);
       expect(harnessOf(h, 0)).toBe('kilo');
-      await recreate(h, { RUNTIME_KILO2_ORG_IDS: TARGET_ORG });
+      await recreate(h, { RUNTIME_KILO2_ORG_IDS: '*' });
       expect(harnessOf(h, 1)).toBe('kilo');
     });
     it('keeps a sandbox that allocated before the harness record on v1', async () => {
@@ -541,8 +698,7 @@ describe('downloaded startup in the allocation owner', () => {
         await runInDurableObject(h.stub, async (instance, state) => {
           expect(await state.storage.get('runtime_harness')).toBeUndefined();
           expect(await state.storage.get('wrapper_credential_hash')).toBeUndefined();
-          instance.env.RUNTIME_KILO2_ORG_IDS = '';
-          instance.env.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = '';
+          setEnv(instance, { RUNTIME_KILO2_ORG_IDS: '', RUNTIME_RELEASE_DESCRIPTOR_KILO2: '' });
         });
         await prepare(h, isolatedTarget);
         expect(harnessOf(h, 0)).toBe('kilo');
@@ -569,8 +725,10 @@ describe('downloaded startup in the allocation owner', () => {
       );
       expect(h.provider.calls.create).toBe(0);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_RELEASE_DESCRIPTOR = descriptor;
-        instance.env.RUNTIME_KILO2_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_KILO2_ORG_IDS: TARGET_ORG,
+        });
       });
       await prepare(h, isolatedTarget);
       expect(harnessOf(h, 0)).toBe('kilo2');
@@ -592,7 +750,6 @@ describe('downloaded startup in the allocation owner', () => {
     it.each([
       { name: 'preinstalled mode', env: { RUNTIME_STARTUP_MODE: 'preinstalled' } },
       { name: 'all-in-one image', env: { NATIVE_RUNTIME_IMAGE: 'all-in-one' } },
-      { name: 'retired cohort setting', env: { RUNTIME_INTERACTIVE_ORG_IDS: OTHER_ORG } },
     ])('rejects $name before allocating instead of rolling back', async ({ env }) => {
       const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, ...env });
       await requestPrepare(h, isolatedTarget);
@@ -611,7 +768,7 @@ describe('downloaded startup in the allocation owner', () => {
     async startupMode => {
       const h = await setup('sbx__runtime_existing');
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = undefined;
+        setEnv(instance, { RUNTIME_STARTUP_MODE: undefined });
       });
       await prepare(h);
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
@@ -623,9 +780,10 @@ describe('downloaded startup in the allocation owner', () => {
       const before = await h.stub.getAllocationState();
       expect((await record(h))?.startupMode).toBe(startupMode);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = 'preinstalled';
-        instance.env.NATIVE_RUNTIME_IMAGE = 'all-in-one';
-        instance.env.RUNTIME_INTERACTIVE_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_STARTUP_MODE: 'preinstalled',
+          NATIVE_RUNTIME_IMAGE: 'all-in-one',
+        });
       });
       const calls = { ...h.provider.calls };
       await evictAllDurableObjects();

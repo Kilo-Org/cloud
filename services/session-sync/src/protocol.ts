@@ -1,3 +1,9 @@
+import {
+  SESSION_SYNC_ID_MAX_CHARS,
+  sessionSyncTenantSchema,
+  sessionSyncUserIDSchema,
+  type SessionSyncTenant,
+} from '@kilocode/session-ingest-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
 
@@ -34,7 +40,7 @@ export const LIMITS = {
   /** Current entities for one session. */
   sessionEntities: 100_000,
   /** Characters of an entity ID or principal ID. */
-  idChars: 256,
+  idChars: SESSION_SYNC_ID_MAX_CHARS,
   /** Default and maximum entities in one page. */
   pageDefault: 50,
   pageItems: 100,
@@ -184,13 +190,10 @@ export const hashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const positionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 export const revisionSchema = positionSchema;
 
-export const userIDSchema = z.string().min(1).max(LIMITS.idChars);
+export const userIDSchema = sessionSyncUserIDSchema;
 
-export const tenantSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('user'), id: userIDSchema }),
-  z.strictObject({ type: z.literal('organization'), id: z.uuid() }),
-]);
-export type Tenant = z.infer<typeof tenantSchema>;
+export const tenantSchema = sessionSyncTenantSchema;
+export type Tenant = SessionSyncTenant;
 
 /** A personal tenant is always the authenticated user. */
 export const principalSchema = z
@@ -360,7 +363,8 @@ export const liveStateSchema = z.strictObject({
   tenant: tenantSchema,
   deleted: z.literal(false),
   creatorID: z.string(),
-  sourceID: uuidSchema,
+  /** Null before the first authenticated runner binds its capture lineage. */
+  sourceID: uuidSchema.nullable(),
   position: positionSchema,
   revision: revisionSchema,
   batches: z.number().int().min(0),
@@ -428,10 +432,14 @@ export const ERROR_STATUS = {
   invalid_request: 400,
   blob_hash_mismatch: 400,
   creator_mismatch: 403,
+  organization_access_denied: 403,
   not_found: 404,
   session_not_found: 404,
   blob_not_found: 404,
   source_conflict: 409,
+  epoch_conflict: 409,
+  producer_fenced: 409,
+  session_type_conflict: 409,
   batch_conflict: 409,
   batch_superseded: 409,
   position_conflict: 409,

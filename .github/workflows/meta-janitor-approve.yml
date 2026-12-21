@@ -18,16 +18,29 @@ jobs:
       github.event.comment.user.login == 'kilo-code-bot[bot]' &&
       github.event.comment.user.type == 'Bot' &&
       contains(github.event.comment.body, '<!-- meta-janitor-approve:v1 head=')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
+    # The STS policy pins this workflow file, refs/heads/main, this environment
+    # and the issue_comment event, and grants only a Kilo-Org/cloud pull_requests:
+    # write installation token.
+    environment: meta-janitor-approve
     permissions:
       contents: read
       issues: read
       checks: read
       statuses: read
-      pull-requests: write
+      pull-requests: read # the script only reads reviews; the App token writes the approve
+      id-token: write # request the GitHub OIDC token the STS policy verifies
     steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Validate signal and approve reviewed commit
+        id: validate
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
@@ -102,17 +115,17 @@ jobs:
               });
               if (inlineComments.length > 0 || reviews.some(review =>
                   review.state === 'CHANGES_REQUESTED' ||
-                  (review.user?.login !== 'github-actions[bot]' && review.submitted_at > signal.created_at))) {
+                  (review.user?.login !== 'kilo-maintainer[bot]' && review.submitted_at > signal.created_at))) {
                 return skip('inline feedback, requested changes, or a post-assessment review exists');
               }
               if (comments.some(comment => comment.user?.login !== 'github-actions[bot]' &&
                   comment.updated_at > signal.created_at)) {
                 return skip('new conversation feedback appeared after the safety assessment');
               }
-              const actionsReviews = reviews.filter(review => review.user?.login === 'github-actions[bot]');
-              const lastActionsReview = actionsReviews.at(-1);
-              if (lastActionsReview?.state === 'APPROVED' && lastActionsReview.commit_id === sha) {
-                return skip('GitHub Actions already approved this commit');
+              const approverReviews = reviews.filter(review => review.user?.login === 'kilo-maintainer[bot]');
+              const lastApproverReview = approverReviews.at(-1);
+              if (lastApproverReview?.state === 'APPROVED' && lastApproverReview.commit_id === sha) {
+                return skip('the Kilo Maintainer App already approved this commit');
               }
               return true;
             };
@@ -130,10 +143,42 @@ jobs:
             if (!validSignal(finalSignal) || !eligible(finalPr) || finalPr.base.sha !== pr.base.sha) {
               return skip('signal or PR changed during final validation');
             }
-            await github.rest.pulls.createReview({
-              ...params,
-              commit_id: sha,
-              event: 'APPROVE',
-              body: `Meta-janitor safety approval for ${sha}. Signal: ${signal.html_url}. GitHub auto-merge remains responsible for merging.`,
-            });
-            core.info(`Approved PR #${issue.number} at ${sha}; no merge command was issued.`);
+            // The approval is written by the next step with the App token: the
+            // repository refuses a GITHUB_TOKEN approve, and this job must not
+            // present GITHUB_TOKEN's identity as the approver. Nothing is written
+            // here.
+            core.setOutput('approve', 'true');
+            core.setOutput('sha', sha);
+            core.setOutput('signal', signal.html_url);
+            core.info(`Noted PR #${issue.number} at ${sha} for approval; no merge command was issued.`);
+
+      # Only a validated signal mints an approval token: a comment that fails
+      # eligibility never calls STS. The checkout above and every read in the
+      # script use GITHUB_TOKEN; no repository code runs here. Pull requests:
+      # write is the whole write scope: the approve posts one review.
+      - name: Mint the approval token
+        id: token
+        if: steps.validate.outputs.approve == 'true'
+        uses: ./.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            pull_requests: write
+      # The one write. gh sends it with the App token, so the approver is
+      # kilo-maintainer[bot], never the PR author (kilo-code-bot[bot]) and never
+      # github-actions[bot]; GitHub auto-merge remains responsible for merging.
+      - name: Approve the reviewed commit
+        if: steps.validate.outputs.approve == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SHA: ${{ steps.validate.outputs.sha }}
+          SIGNAL: ${{ steps.validate.outputs.signal }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+            -f commit_id="$SHA" \
+            -f event=APPROVE \
+            -f body="Meta-janitor safety approval for $SHA. Signal: $SIGNAL. GitHub auto-merge remains responsible for merging." \
+            | jq -e '.state == "APPROVED"' > /dev/null
+          echo "Approved PR #$PR at $SHA; no merge command was issued."

@@ -3,11 +3,10 @@ import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
 import type { PullRequestReviewPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
-  hasCloudAgentWorkspaceOnBranch,
-  markSessionsVerifyingPullRequest,
+  isPullRequestEligibleForCache,
+  resolveSameRepoPullRequest,
   type WebhookInstallationOwner,
 } from './upsert-cli-session-pull-requests';
 
@@ -44,16 +43,15 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
 
   // Only a PR whose base and head repositories are the same repository can be
   // a session's own PR.
-  const baseRepoRef = parseRepoReference(repository.full_name);
-  const headRepoRef = parseRepoReference(headRepo.clone_url);
-  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) {
+  const sameRepo = resolveSameRepoPullRequest(repository.full_name, headRepo.clone_url);
+  if (!sameRepo) {
     return 0;
   }
 
-  const gitUrl = baseRepoRef.url;
+  const gitUrl = sameRepo.gitUrl;
 
   try {
-    const gateResult = await markSessionsVerifyingPullRequest(
+    const eligible = await isPullRequestEligibleForCache(
       {
         gitUrl,
         prNumber: pull_request.number,
@@ -63,10 +61,7 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
       owner
     );
 
-    if (
-      gateResult.kind === 'no_session' &&
-      !(await hasCloudAgentWorkspaceOnBranch({ gitUrl, headRef: branch }, owner))
-    ) {
+    if (!eligible) {
       logExceptInTest('pull_request_review upsert: no verifying session or workspace, skipping', {
         pr_number: pull_request.number,
         repo: repository.full_name,

@@ -1,30 +1,58 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { z } from 'zod';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  existingBrowserSessionSetup,
+  isAppOriginSubmission,
+  mintFromRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
-export async function POST() {
-  if (process.env.NODE_ENV !== 'development') {
-    return NextResponse.json(
-      { error: 'This endpoint is only available in development mode' },
-      { status: 403 }
-    );
+const scope = 'session-sync:grants.exchange';
+const orgParamsSchema = z.array(z.uuid()).max(1);
+
+function failure(status: number, error: string) {
+  return NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function staleSession() {
+  return failure(401, 'A current UTS browser session is required');
+}
+
+function unavailable() {
+  return failure(503, 'Session Sync authorization is unavailable');
+}
+
+export async function POST(request: Request) {
+  if (process.env.NODE_ENV !== 'development' || request.headers.has('authorization')) {
+    return failure(403, 'Native Remote credentials are only available to the local preview');
   }
 
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-  if (authFailedResponse) return authFailedResponse;
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const credential = await signModernKiloToken({
-    userId: user.id,
-    pepper: user.api_token_pepper,
-    secret: NEXTAUTH_SECRET,
-    env: process.env.NODE_ENV,
-    audience: KILO_API_AUDIENCE,
-    tokenPurpose: 'human-api',
-    credentialExchange: false,
-    expiresInSeconds: 300,
+  const setup = existingBrowserSessionSetup();
+  if (setup?.environment !== 'development') return unavailable();
+  if (!isAppOriginSubmission(setup, request)) return failure(403, 'Invalid preview origin');
+  const orgParams = orgParamsSchema.safeParse(new URL(request.url).searchParams.getAll('org'));
+  if (!orgParams.success) return failure(400, 'Expected one organization ID');
+  const org = orgParams.data[0]?.toLowerCase();
+
+  const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders: request.headers });
+  if (!auth.user) {
+    if (auth.sessionCheckUnavailable) return unavailable();
+    return auth.authFailedResponse;
+  }
+  if (!auth.webSessionId) return staleSession();
+  const mint = await mintFromRequestSession({
+    session: auth.utsBrowserSession,
+    userId: auth.user.id,
+    webSessionId: auth.webSessionId,
+    target: { scope, org },
+    setup,
   });
-  return NextResponse.json(credential, { headers: { 'Cache-Control': 'no-store' } });
+  if (mint.kind === 'invalid_session') return staleSession();
+  if (mint.kind !== 'issued') {
+    return mint.kind === 'refused' && mint.reason === 'denied'
+      ? failure(403, 'Session Sync authorization was refused')
+      : unavailable();
+  }
+  return NextResponse.json({ token: mint.token }, { headers: { 'Cache-Control': 'no-store' } });
 }

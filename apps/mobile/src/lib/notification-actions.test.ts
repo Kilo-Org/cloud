@@ -17,29 +17,33 @@ import {
   setPendingDeepLink,
 } from './deep-link-launch';
 import {
-  _resetOpenedExternalPagesForTests,
   handleNeedsInputNotificationResponse,
   isNeedsInputActionIdentifier,
   registerNeedsInputCategories,
 } from './notification-actions';
-import { notificationIdentifierForSession } from './needs-input-notification';
+import {
+  notificationIdentifierForSession,
+  retireNeedsInputReplyResult,
+} from './needs-input-presentation';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
 
 const mocks = vi.hoisted(() => ({
   setNotificationCategoryAsync: vi.fn(),
   scheduleNotificationAsync: vi.fn(),
   dismissNotificationAsync: vi.fn(),
+  getPresentedNotificationsAsync: vi.fn(),
   clearLastNotificationResponse: vi.fn(),
   runNeedsInputInteraction: vi.fn(),
   refreshGlanceableSurfacesFromTray: vi.fn(),
+  rememberNeedsInputReplyDraft: vi.fn(),
   captureException: vi.fn(),
-  openExternalUrl: vi.fn(),
 }));
 
 vi.mock('expo-notifications', () => ({
   setNotificationCategoryAsync: mocks.setNotificationCategoryAsync,
   scheduleNotificationAsync: mocks.scheduleNotificationAsync,
   dismissNotificationAsync: mocks.dismissNotificationAsync,
+  getPresentedNotificationsAsync: mocks.getPresentedNotificationsAsync,
   clearLastNotificationResponse: mocks.clearLastNotificationResponse,
 }));
 
@@ -55,21 +59,19 @@ vi.mock('./glanceable/approve-front-agent', () => ({
   refreshGlanceableSurfacesFromTray: mocks.refreshGlanceableSurfacesFromTray,
 }));
 
+// The draft slot is process memory the composer reads on arrival; the suite
+// records the handoff and needs no real slot. Every export is listed so the
+// whole module graph resolves.
+vi.mock('@/lib/needs-input-reply-draft', () => ({
+  rememberNeedsInputReplyDraft: mocks.rememberNeedsInputReplyDraft,
+  takeNeedsInputReplyDraft: vi.fn(() => null),
+  clearNeedsInputReplyDraft: vi.fn(),
+  _resetNeedsInputReplyDraftForTests: vi.fn(),
+}));
+
 vi.mock('@sentry/react-native', () => ({
   captureException: mocks.captureException,
 }));
-
-// A KiloClaw tap opens the in-app browser; the suite asserts the URL instead of
-// mounting one. The web origin it opens on comes from the app build's config,
-// which the global setup stubs with no values.
-vi.mock('./external-link', () => ({ openExternalUrl: mocks.openExternalUrl }));
-vi.mock('@/lib/config', () => {
-  const values: Record<string, unknown> = { WEB_BASE_URL: 'https://app.example.com' };
-  return new Proxy(values, {
-    get: (target, key) => target[String(key)],
-    has: () => true,
-  });
-});
 
 type RaiseData = {
   type: 'cloud_agent_session';
@@ -78,6 +80,7 @@ type RaiseData = {
   attentionKind: 'permission' | 'question';
   prUrl?: string;
   organizationId?: string;
+  answerDraft?: string;
 };
 
 function raiseData(overrides: Partial<RaiseData> = {}): RaiseData {
@@ -127,7 +130,6 @@ function raiseResponse(input: ResponseInput = {}): Notifications.NotificationRes
 
 beforeEach(() => {
   _resetDeepLinkLaunchForTests();
-  _resetOpenedExternalPagesForTests();
   _setSecureStoreForTests({
     setItemAsync: vi.fn().mockResolvedValue(undefined),
     deleteItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -136,11 +138,14 @@ beforeEach(() => {
   mocks.setNotificationCategoryAsync.mockReset().mockResolvedValue(undefined);
   mocks.scheduleNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockReset().mockResolvedValue(undefined);
+  // The default models a tray with nothing presented; a suite that expects the
+  // OS to still show the acted-on notification sets its own list.
+  mocks.getPresentedNotificationsAsync.mockReset().mockResolvedValue([]);
   mocks.clearLastNotificationResponse.mockReset();
   mocks.runNeedsInputInteraction.mockReset();
   mocks.refreshGlanceableSurfacesFromTray.mockReset().mockResolvedValue(undefined);
+  mocks.rememberNeedsInputReplyDraft.mockReset();
   mocks.captureException.mockReset();
-  mocks.openExternalUrl.mockReset();
 });
 
 describe('registerNeedsInputCategories', () => {
@@ -272,6 +277,7 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
         title: 'Fix the bug',
         body: 'Request approved',
         data: raiseData(),
+        sound: false,
       },
       trigger: { channelId: 'needs-input' },
     });
@@ -315,6 +321,7 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
         title: 'Fix the bug',
         body: "Couldn't answer. Tap again to retry.",
         data: raiseData(),
+        sound: false,
         categoryIdentifier: 'kilo-needs-input:permission',
         interruptionLevel: 'timeSensitive',
       },
@@ -335,9 +342,137 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
         title: 'Fix the bug',
         body: 'This request is no longer waiting.',
         data: raiseData(),
+        sound: false,
       },
       trigger: { channelId: 'needs-input' },
     });
+  });
+
+  it('replaces with the empty-answer body and keeps the actions when nothing was sent', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('empty');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: '   ',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: 'Add an answer, then send.',
+        data: raiseData(),
+        sound: false,
+        categoryIdentifier: 'kilo-needs-input:permission',
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    // A non-answer must not break through Focus, and the raise is still open.
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('keeps the typed reply in the failed result payload and out of its body', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: "Couldn't answer. Tap again to retry.",
+        data: raiseData({ answerDraft: 'ship it' }),
+        sound: false,
+        categoryIdentifier: 'kilo-needs-input:permission',
+        interruptionLevel: 'timeSensitive',
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { body: string } },
+    ];
+    expect(request.content.body).not.toContain('ship it');
+  });
+
+  it('posts no reply draft for a failed approve', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: RaiseData } },
+    ];
+    expect(request.content.data).toEqual(raiseData());
+  });
+
+  // The failure result is the notification the next tap reads, so its payload
+  // carries the answer. A later result for the same raise must not inherit it:
+  // a sent answer, or a raise proven gone, would otherwise carry text nobody
+  // asked for into a card that has nothing to answer.
+  it("drops an earlier attempt's draft from a result that is not a failure", async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('unavailable');
+
+    const response = raiseResponse({
+      actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+      userText: 'ship it',
+    });
+    response.notification.request.content.data = raiseData({ answerDraft: 'an older answer' });
+
+    await handleNeedsInputNotificationResponse(response, {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: RaiseData } },
+    ];
+    expect(request.content.data).toEqual(raiseData());
+    expect('answerDraft' in request.content.data).toBe(false);
+  });
+
+  it('posts no reply draft once the answer was sent', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: RaiseData } },
+    ];
+    expect(request.content.data).toEqual(raiseData());
+  });
+
+  it('caps the reply draft at the length the payload admits', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+    const long = 'a'.repeat(2500);
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: long,
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: RaiseData } },
+    ];
+    expect(request.content.data.answerDraft).toBe('a'.repeat(2000));
   });
 
   it('resolves the runner through the lazy entry-point load when deps omit it', async () => {
@@ -458,6 +593,204 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     expect(mocks.dismissNotificationAsync).toHaveBeenCalledWith('fcm-remote-1');
   });
 
+  it('keeps the acted-on raise when an Approve result cannot be published', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+
+    const handled = await handleNeedsInputNotificationResponse(
+      raiseResponse({ identifier: 'fcm-remote-1' }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(handled).toBe(true);
+    // Approve targets the session identifier, so the only other name the
+    // replacement carries is the push the user just tapped: the new rule leaves
+    // both alone, and the raise stays the sole carrier of the outcome and its
+    // retry actions.
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+  });
+
+  it('dismisses only the session raise when an inline reply result cannot be published', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+    // Android keeps the replied notification on screen, so the push is the retry carrier.
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: 'fcm-remote-1' } },
+    ]);
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        identifier: 'fcm-remote-1',
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    // The result would have replaced the app-owned session raise under the
+    // push's identifier; with no result posted, the session notification is the
+    // duplicate that goes, while the replied push survives as the retry
+    // carrier the user acts on again.
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['needs-input:ses_1']]);
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+  });
+
+  it('does not record a reply result for an inline reply whose post failed', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+    // Android keeps the replied notification on screen, so the push is the retry carrier.
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: 'fcm-remote-1' } },
+    ]);
+    const report = vi.fn<(error: unknown) => void>();
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        identifier: 'fcm-remote-1',
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['needs-input:ses_1']]);
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+    // The reply-result record drives the session plan's retirement, and it
+    // describes a result that exists: a failed post must not leave the plan
+    // dismissing the push the user retries on.
+    await retireNeedsInputReplyResult('ses_1', report);
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['needs-input:ses_1']]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('keeps the session raise when the replied push is already gone, as iOS removes it', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+    // iOS removes a replied notification itself, so the session raise is all that is left.
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([]);
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        identifier: 'fcm-remote-1',
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    // Dismissing the session raise here would empty the tray with no result and
+    // no retry carrier to show for the failed post.
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+  });
+
+  it('keeps the session raise when the presented list cannot be read', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+    mocks.getPresentedNotificationsAsync.mockRejectedValue(new Error('tray unavailable'));
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        identifier: 'fcm-remote-1',
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    // The tray confirms nothing, so both notifications stay: one duplicate beats
+    // clearing the only carrier left.
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+  });
+
+  it('keeps the acted-on raise but still republishes when an answered raise fails to publish', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    mocks.scheduleNotificationAsync.mockRejectedValue(new Error('native scheduler unavailable'));
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    await handleNeedsInputNotificationResponse(raiseResponse({ identifier: 'fcm-remote-1' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      refreshGlanceableSurfaces,
+    });
+
+    // The post never landed, so the acted-on push is the only thing on screen.
+    expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+    // The raise was still answered, so the surfaces that count tray rows catch up.
+    expect(refreshGlanceableSurfaces).toHaveBeenCalledTimes(1);
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'needs_input_action_publish' }),
+      })
+    );
+  });
+
+  it('replaces an inline reply in place, because Android keeps it for the reply', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        identifier: 'fcm-remote-1',
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifier: 'fcm-remote-1',
+        content: expect.objectContaining({ body: 'Reply sent' }),
+      })
+    );
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['needs-input:ses_1']]);
+    // The result is outside the session's identifier, so the plan's retirement reaches it.
+    await retireNeedsInputReplyResult('ses_1', vi.fn<(error: unknown) => void>());
+    expect(mocks.dismissNotificationAsync).toHaveBeenLastCalledWith('fcm-remote-1');
+  });
+
+  it('keeps the session identifier for an Approve, and records no reply result', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    await handleNeedsInputNotificationResponse(raiseResponse({ identifier: 'fcm-remote-2' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ identifier: 'needs-input:ses_1' })
+    );
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['fcm-remote-2']]);
+    await retireNeedsInputReplyResult('ses_1', vi.fn<(error: unknown) => void>());
+    expect(mocks.dismissNotificationAsync.mock.calls).toEqual([['fcm-remote-2']]);
+  });
+
   it('uses the attention title when the response notification has no title', async () => {
     mocks.runNeedsInputInteraction.mockResolvedValue('ok');
 
@@ -520,7 +853,7 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
   it('dismisses an answer action whose notification carries no session', async () => {
     const handled = await handleNeedsInputNotificationResponse(
       raiseResponse({
-        data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
+        data: { type: 'agent_briefing', url: '/agent-briefing' },
       }),
       { runInteraction: mocks.runNeedsInputInteraction }
     );
@@ -545,7 +878,7 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     });
   });
 
-  it('falls back to retryable when the headless envelope is unparseable JSON', async () => {
+  it('dismisses an answer action whose headless envelope is unparseable JSON', async () => {
     await handleNeedsInputNotificationResponse(raiseResponse({ data: '{not json' }), {
       runInteraction: mocks.runNeedsInputInteraction,
     });
@@ -710,6 +1043,53 @@ describe('handleNeedsInputNotificationResponse — open PR and open session', ()
   });
 });
 
+describe('handleNeedsInputNotificationResponse — reply draft handoff', () => {
+  const drafted = raiseData({ answerDraft: 'Use the staging bucket.' });
+
+  it('hands the parked reply to the session when the body is tapped', async () => {
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        data: drafted,
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.rememberNeedsInputReplyDraft).toHaveBeenCalledWith(
+      'ses_1',
+      'Use the staging bucket.'
+    );
+    // The draft never replaces the navigation the tap stashes.
+    expect(getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+  });
+
+  it.each([NEEDS_INPUT_ACTION_IDS.openSession, NEEDS_INPUT_ACTION_IDS.openPr])(
+    'hands the parked reply to the session for %s',
+    async actionIdentifier => {
+      await handleNeedsInputNotificationResponse(
+        raiseResponse({ actionIdentifier, data: drafted }),
+        { runInteraction: mocks.runNeedsInputInteraction }
+      );
+
+      expect(mocks.rememberNeedsInputReplyDraft).toHaveBeenCalledWith(
+        'ses_1',
+        'Use the staging bucket.'
+      );
+    }
+  );
+
+  it('hands nothing when the notification carries no reply draft', async () => {
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.rememberNeedsInputReplyDraft).not.toHaveBeenCalled();
+  });
+});
+
 describe('handleNeedsInputNotificationResponse — session organization', () => {
   it('stashes the organization a cloud_agent_session tap carries', async () => {
     await handleNeedsInputNotificationResponse(
@@ -867,6 +1247,25 @@ describe('handleNeedsInputNotificationResponse — default action', () => {
     expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
   });
 
+  it('leaves the pending destination alone for a push kind this build does not route', async () => {
+    setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
+
+    // A kind the shared schema does not declare — a retired push, or one a
+    // newer server sends: the tap resolves no destination, so nothing opens and
+    // no route is stashed.
+    const handled = await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        data: { type: 'retired_kind' },
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(handled).toBe(false);
+    expect(getPendingDeepLinkSnapshot()).toBe('/(app)/(tabs)/(3_profile)');
+    expect(mocks.clearLastNotificationResponse).not.toHaveBeenCalled();
+  });
+
   it('leaves the pending destination alone for payload data with no destination', async () => {
     setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
 
@@ -883,154 +1282,6 @@ describe('handleNeedsInputNotificationResponse — default action', () => {
     expect(handled).toBe(false);
     expect(getPendingDeepLinkSnapshot()).toBe('/(app)/(tabs)/(3_profile)');
     expect(mocks.clearLastNotificationResponse).not.toHaveBeenCalled();
-    expect(mocks.openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [
-      { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-      'https://app.example.com/claw/chat/c1',
-    ],
-    [
-      { type: 'instance-lifecycle', event: 'ready', sandboxId: 's1' },
-      'https://app.example.com/claw',
-    ],
-    [
-      { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 's1' },
-      'https://app.example.com/claw',
-    ],
-  ] as const)('opens a KiloClaw $data.type tap on the web', async (data, url) => {
-    setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
-
-    const handled = await handleNeedsInputNotificationResponse(
-      raiseResponse({
-        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-        data,
-      }),
-      { runInteraction: mocks.runNeedsInputInteraction }
-    );
-
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledWith(url, { retryOnError: true });
-    });
-    expect(handled).toBe(false);
-    // The browser opens directly; no app route is stashed or consumed.
-    expect(getPendingDeepLinkSnapshot()).toBe('/(app)/(tabs)/(3_profile)');
-    expect(mocks.clearLastNotificationResponse).toHaveBeenCalled();
-  });
-
-  it('opens one KiloClaw page when a warm tap reaches both dispatchers', async () => {
-    // Two separately deserialized responses carrying one OS identity, which is
-    // what the JS listener and the registered background task each receive:
-    // distinct objects, same notification identifier and action.
-    const response = {
-      identifier: 'e2e-warm-double',
-      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-      data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-    } as const;
-    const fromListener = raiseResponse(response);
-    const fromBackgroundTask = raiseResponse(response);
-
-    const [first, second] = await Promise.all([
-      handleNeedsInputNotificationResponse(fromListener, {
-        runInteraction: mocks.runNeedsInputInteraction,
-      }),
-      handleNeedsInputNotificationResponse(fromBackgroundTask, {
-        runInteraction: mocks.runNeedsInputInteraction,
-      }),
-    ]);
-
-    expect(fromListener).not.toBe(fromBackgroundTask);
-    expect(first).toBe(false);
-    expect(second).toBe(false);
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('opens one KiloClaw page when the second delivery arrives after the first settled', async () => {
-    // The background task can deliver the same tap after the listener's
-    // dispatch resolved, when the in-flight map no longer holds the identity.
-    const sameTap = {
-      identifier: 'e2e-warm-sequential',
-      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-      data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-    } as const;
-
-    await handleNeedsInputNotificationResponse(raiseResponse(sameTap), {
-      runInteraction: mocks.runNeedsInputInteraction,
-    });
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
-    });
-
-    await handleNeedsInputNotificationResponse(raiseResponse(sameTap), {
-      runInteraction: mocks.runNeedsInputInteraction,
-    });
-
-    // The settled identity is remembered, so the second delivery opens nothing.
-    expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
-  });
-
-  it('opens again when the same notification is tapped after the delivery window', async () => {
-    // The memory covers the delivery race only, so a genuine second tap on the
-    // same notification — the page was closed, the row is still in the tray —
-    // opens it again once the window has passed.
-    const sameTap = {
-      identifier: 'e2e-warm-later',
-      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-      data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-    } as const;
-
-    await handleNeedsInputNotificationResponse(raiseResponse(sameTap), {
-      runInteraction: mocks.runNeedsInputInteraction,
-    });
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
-    });
-
-    // Fake the clock only: the open resolves through a dynamic import, so the
-    // assertion below still needs real microtasks (and `vi.waitFor` real timers).
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
-    try {
-      await handleNeedsInputNotificationResponse(raiseResponse(sameTap), {
-        runInteraction: mocks.runNeedsInputInteraction,
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it('opens again for a tap on a different notification', async () => {
-    await handleNeedsInputNotificationResponse(
-      raiseResponse({
-        identifier: 'e2e-warm-first',
-        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-        data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-      }),
-      { runInteraction: mocks.runNeedsInputInteraction }
-    );
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
-    });
-
-    // The dedupe is keyed by the OS identity, so another notification's tap is
-    // a new dispatch rather than a replay of the settled one.
-    await handleNeedsInputNotificationResponse(
-      raiseResponse({
-        identifier: 'e2e-warm-second',
-        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-        data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-      }),
-      { runInteraction: mocks.runNeedsInputInteraction }
-    );
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledTimes(2);
-    });
   });
 });
 
@@ -1097,5 +1348,86 @@ describe('handleNeedsInputNotificationResponse — one interaction per tap', () 
     // One interaction per action id: approve once, reply once; the two opens
     // never reach the runner.
     expect(mocks.runNeedsInputInteraction).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('handleNeedsInputNotificationResponse — finished report', () => {
+  const approveKey = `needs-input:ses_1:${NEEDS_INPUT_ACTION_IDS.approve}`;
+
+  it('reports the response finished once the answer and its result notification are done', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      finishHandlingResponse,
+    });
+
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(approveKey);
+    // iOS may suspend the app as soon as the report arrives, so the result
+    // notification must already be posted.
+    expect(mocks.scheduleNotificationAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      finishHandlingResponse.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+
+  it('reports the response finished after a failed interaction', async () => {
+    mocks.runNeedsInputInteraction.mockRejectedValue(new Error('network down'));
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      finishHandlingResponse,
+    });
+
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(approveKey);
+  });
+
+  it('reports the response finished when the dispatch itself throws', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    await expect(
+      handleNeedsInputNotificationResponse(raiseResponse(), {
+        runInteraction: mocks.runNeedsInputInteraction,
+        readPreviews: () => {
+          throw new Error('preferences unreadable');
+        },
+        finishHandlingResponse,
+      })
+    ).rejects.toThrow('preferences unreadable');
+
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(approveKey);
+  });
+
+  it('reports a response delivered twice once', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    await Promise.all([
+      handleNeedsInputNotificationResponse(raiseResponse(), {
+        runInteraction: mocks.runNeedsInputInteraction,
+        finishHandlingResponse,
+      }),
+      handleNeedsInputNotificationResponse(raiseResponse(), {
+        runInteraction: mocks.runNeedsInputInteraction,
+        finishHandlingResponse,
+      }),
+    ]);
+
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(approveKey);
+  });
+
+  it('reports a body tap finished under the mapped default action id', async () => {
+    const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT' }),
+      { finishHandlingResponse }
+    );
+
+    expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(
+      'needs-input:ses_1:expo.modules.notifications.actions.DEFAULT'
+    );
   });
 });

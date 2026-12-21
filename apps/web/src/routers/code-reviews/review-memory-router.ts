@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
@@ -7,13 +8,17 @@ import {
   baseProcedure,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
-import { runReviewMemoryAnalysis } from '@/lib/code-reviews/review-memory/aggregation';
+import {
+  REVIEW_MEMORY_PROPOSAL_LIMITS,
+  runReviewMemoryAnalysis,
+} from '@/lib/code-reviews/review-memory/aggregation';
 import {
   countActiveProposals,
   listProposals,
   listProposalsPage,
   listRepositoriesWithRecentFeedback,
   rejectProposal,
+  ReviewMemoryInvalidCursorError,
   ReviewMemoryProposalConflictError,
   updateProposal,
   type ReviewMemoryOwner,
@@ -46,7 +51,7 @@ const ProposalListInputSchema = PlatformOwnerInputSchema.extend({
 async function ownerFromInput(
   ctx: TRPCContext,
   input: { organizationId?: string },
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<ReviewMemoryOwner> {
   if (input.organizationId) {
     await ensureOrganizationAccess(ctx, input.organizationId, roles);
@@ -66,6 +71,7 @@ async function assertEnabled(owner: ReviewMemoryOwner, platform: 'github') {
 
 export const reviewMemoryRouter = createTRPCRouter({
   getDashboardSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(PlatformOwnerInputSchema)
     .query(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input);
@@ -92,20 +98,29 @@ export const reviewMemoryRouter = createTRPCRouter({
   // Compatibility: `listProposals` above keeps the deployed array shape for
   // the web panel and stale client bundles. The paginated shape is additive.
   listProposalsPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ProposalListInputSchema.extend({ cursor: z.string().optional() }))
     .query(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input);
-      return await listProposalsPage({
-        owner,
-        platform: input.platform,
-        repoFullName: input.repoFullName,
-        statuses: input.statuses,
-        limit: input.limit,
-        cursor: input.cursor,
-      });
+      try {
+        return await listProposalsPage({
+          owner,
+          platform: input.platform,
+          repoFullName: input.repoFullName,
+          statuses: input.statuses,
+          limit: input.limit,
+          cursor: input.cursor,
+        });
+      } catch (error) {
+        if (error instanceof ReviewMemoryInvalidCursorError) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        }
+        throw error;
+      }
     }),
 
   setEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ enabled: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -119,6 +134,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   triggerAnalysis: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ repoFullName: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -131,13 +147,17 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   updateProposal: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       OwnerInputSchema.extend({
         platform: z.enum(['github']),
         proposalId: z.uuid(),
-        title: z.string().min(1).max(140),
-        rationale: z.string().min(1).max(1_500),
-        proposedMarkdown: z.string().min(1).max(4_000),
+        title: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars),
+        rationale: z.string().min(1).max(REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars),
+        proposedMarkdown: z
+          .string()
+          .min(1)
+          .max(REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -168,6 +188,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   rejectProposal: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ proposalId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);
@@ -183,6 +204,7 @@ export const reviewMemoryRouter = createTRPCRouter({
     }),
 
   approveAndOpenChangeRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PlatformOwnerInputSchema.extend({ proposalId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       const owner = await ownerFromInput(ctx, input, ORGANIZATION_BILLING_ROLES);

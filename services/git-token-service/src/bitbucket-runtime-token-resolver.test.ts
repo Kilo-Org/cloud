@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketApiError, type BitbucketRepository } from './bitbucket-api.js';
 import {
   listBitbucketRepositories,
@@ -67,6 +68,22 @@ function tokenParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Bitbucket runtime token resolver', () => {
+  it('releases a grant-bearing workspace to internal callers without the fallback requirement', async () => {
+    const deps = dependencies();
+
+    await expect(
+      listBitbucketRepositories(
+        {} as CloudflareEnv,
+        { userId: 'member-1', orgId: organizationId },
+        deps
+      )
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(deps.authorizationService.getAuthorization).toHaveBeenCalledWith({
+      userId: 'member-1',
+      orgId: organizationId,
+    });
+  });
+
   it('requires an organization before static credential lookup', async () => {
     const deps = dependencies();
 
@@ -333,6 +350,19 @@ describe('selectCachedBitbucketRepository', () => {
         private: true,
         defaultBranch: 'main',
       },
+    });
+  });
+
+  it('checks the cached entry count before selecting a repository', () => {
+    const entries = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_value, index) => ({
+      id: `entry-${index}`,
+      name: `entry-${index}`,
+      full_name: `acme/entry-${index}`,
+      private: false,
+    }));
+
+    expect(selectCachedBitbucketRepository(entries, { workspaceUuid, repositoryUuid })).toEqual({
+      status: 'temporarily_unavailable',
     });
   });
 

@@ -2,6 +2,7 @@ import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types'
 import {
   deleteContextAllocation,
   deleteRepoAllocation,
+  selectAllocationCandidates,
   selectAllocationSettings,
   upsertContextAllocation,
   upsertRepoAllocation,
@@ -58,15 +59,23 @@ export async function getSandboxAllocationCandidates(
   owner: ProfileOwner,
   repository?: { platform: RepositoryPlatform; fullName: string }
 ): Promise<SandboxAllocationCandidates> {
-  const rows = await selectAllocationSettings(db, owner);
+  const canonicalFullName = repository ? canonicalRepoFullName(repository.fullName) : null;
+  const rows = await selectAllocationCandidates(
+    db,
+    owner,
+    repository && canonicalFullName !== null
+      ? { platform: repository.platform, fullName: canonicalFullName }
+      : undefined
+  );
   const context = rows.find(row => row.repositoryFullName === null);
-  const repositoryRow = repository
-    ? rows.find(
-        row =>
-          row.repositoryFullName === canonicalRepoFullName(repository.fullName) &&
-          row.repositoryPlatform === repository.platform
-      )
-    : undefined;
+  const repositoryRow =
+    repository && canonicalFullName !== null
+      ? rows.find(
+          row =>
+            row.repositoryFullName === canonicalFullName &&
+            row.repositoryPlatform === repository.platform
+        )
+      : undefined;
   return {
     ...(repositoryRow ? { repositoryAllocation: repositoryRow.allocation } : {}),
     ...(context ? { contextAllocation: context.allocation } : {}),

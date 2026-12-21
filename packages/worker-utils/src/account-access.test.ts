@@ -7,7 +7,9 @@ import {
   createEmailDomainBlacklistCache,
   emailDomainSuffixes,
   findBlacklistedDomains,
-  isApiTokenPepperCurrent,
+  findOrganizationMemberBalanceRow,
+  findOrganizationMemberDisplayBalanceRow,
+  findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
   requestOrganizationId,
@@ -20,13 +22,6 @@ describe('account access rules', () => {
     expect(requestOrganizationId('signed-org', 'header-org')).toBe('signed-org');
     expect(requestOrganizationId(undefined, 'header-org')).toBe('header-org');
     expect(requestOrganizationId(undefined, null)).toBeUndefined();
-  });
-
-  it('accepts any token for an account without a pepper and otherwise requires the current one', () => {
-    expect(isApiTokenPepperCurrent(null, undefined)).toBe(true);
-    expect(isApiTokenPepperCurrent('current', 'current')).toBe(true);
-    expect(isApiTokenPepperCurrent('current', 'rotated')).toBe(false);
-    expect(isApiTokenPepperCurrent('current', undefined)).toBe(false);
   });
 
   it('ignores member limits for seat-based organizations and unlimited members', () => {
@@ -71,6 +66,56 @@ describe('account access rules', () => {
     ).toEqual({ balanceMicrodollars: -200, limitedByUserAllowance: true });
   });
 
+  it('enforces daily and monthly limits for bot users even on seat-based organizations', () => {
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 500,
+        monthly_microdollar_limit: 3_000,
+        monthly_microdollar_usage: 2_500,
+      })
+    ).toEqual({ balanceMicrodollars: 500, limitedByUserAllowance: false });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: 1_500,
+        microdollar_usage: 1_500,
+        monthly_microdollar_limit: 10_000,
+        monthly_microdollar_usage: 1_500,
+      })
+    ).toEqual({ balanceMicrodollars: 0, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: 2_000,
+        monthly_microdollar_usage: 2_400,
+      })
+    ).toEqual({ balanceMicrodollars: -400, limitedByUserAllowance: true });
+
+    expect(
+      organizationMemberBalance({
+        ...organization,
+        require_seats: true,
+        is_bot: true,
+        microdollar_limit: null,
+        microdollar_usage: null,
+        monthly_microdollar_limit: null,
+        monthly_microdollar_usage: null,
+      })
+    ).toEqual({ balanceMicrodollars: 4_000, limitedByUserAllowance: false });
+  });
+
   it('requires a positive balance for paid usage', () => {
     expect(canSpendPaidUsage(0.000001)).toBe(true);
     expect(canSpendPaidUsage(0)).toBe(false);
@@ -112,6 +157,52 @@ describe('account access rules', () => {
 });
 
 const dialect = new PgDialect();
+
+// Captures the family lateral passed to `innerJoinLateral` by either payer-family reader.
+function familyQueryDb() {
+  const laterals: SQL[] = [];
+  const chain: Record<string, unknown> = {};
+  const returnChain = () => chain;
+  Object.assign(chain, {
+    from: returnChain,
+    $dynamic: returnChain,
+    innerJoinLateral: (lateral: SQL) => {
+      laterals.push(lateral);
+      return chain;
+    },
+    innerJoin: returnChain,
+    leftJoin: returnChain,
+    where: returnChain,
+    limit: async () => [],
+  });
+  return { db: { select: () => chain } as never, laterals };
+}
+
+async function expectCanonicalSsoDomainQuery(run: (db: never) => Promise<unknown>) {
+  const { db, laterals } = familyQueryDb();
+
+  await run(db);
+
+  expect(laterals).toHaveLength(1);
+  const rendered = dialect.sqlToQuery(laterals[0]!).sql;
+  expect(rendered).toContain('organization_sso_domains');
+  expect(rendered).toContain('min(sso.domain)');
+  expect(rendered).not.toContain('root.sso_domain');
+}
+
+describe('organization payer family query', () => {
+  it('findOrganizationPayerFamily reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationPayerFamily(db, 'org')));
+
+  it('findOrganizationMemberBalanceRow reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationMemberBalanceRow(db, 'org', 'user')));
+
+  it('findOrganizationMemberDisplayBalanceRow skips the payer family lateral', async () => {
+    const { db, laterals } = familyQueryDb();
+    await findOrganizationMemberDisplayBalanceRow(db, 'org', 'user');
+    expect(laterals).toHaveLength(0);
+  });
+});
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
 // recording each lookup's rendered SQL and domains.

@@ -1,0 +1,186 @@
+/**
+ * The parts of a cloud-agent error that every caller (web tRPC client, mobile
+ * app, internal REST fetchers) needs, read from whichever shape it arrived in.
+ *
+ * `@trpc/client@11.19.0` builds `TRPCClientError` with `data = shape.data`, so a
+ * real error carries both bags with the same values. Plain error-like objects
+ * and REST responses do not, which is why both are read rather than one.
+ *
+ * Precedence is `data` first, then `shape.data`, then `shape`: `data` is the
+ * documented tRPC error payload, `shape` is the raw transport error, and only
+ * `shape` carries the numeric JSON-RPC code. A code is the tRPC semantic string
+ * (`CONFLICT`), never that number, so numeric `code` values are ignored.
+ */
+export type CloudAgentErrorFields = {
+  /** The tRPC error code the server sent, when it sent a string one. */
+  code?: string;
+  /** The HTTP status the server reported alongside the code. */
+  httpStatus?: number;
+  /**
+   * True when the value carries the server's own error envelope in any of its
+   * three forms: a string code, an HTTP status, or the numeric JSON-RPC code.
+   * That means the request reached the server and this was its answer, which is
+   * a different question from what code it carries.
+   */
+  answeredByServer: boolean;
+};
+
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
+/**
+ * The organization subscription gate's sentence for a trial that passed its
+ * enforcement window without a replacing entitlement. The mobile app maps this
+ * exact text to the plan-refusal copy, and Cloud Agent automation returns it
+ * when it refuses to start a run for the access-blocked organization.
+ */
+export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+
+/**
+ * The Worker's answer for a Cloud Agent session it could not authorize because the
+ * secret that seals the runtime authorization could not be read from the secret store.
+ * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
+ * send the prepare again. The message names no secret.
+ */
+export const SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE = 'Authentication unavailable';
+
+/** Whether a Worker answer is the retryable authorization-unavailable prepare failure. */
+export function isRetryableSessionAuthorizationUnavailable(
+  code: string | undefined,
+  message: string
+): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE;
+}
+
+/**
+ * The worker's client error code for an Agent board or background activity read
+ * whose wrapper socket stayed lost after the single replay. The read answers a
+ * retryable 503, both readers retry with backoff, and the worker logs the loss
+ * in Axiom. The web Sentry initializer drops that expected outcome; every other
+ * worker failure keeps its report.
+ */
+export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
+/**
+ * The Worker's client error code for a management call whose target is the
+ * invoking workspace session. A workspace manages its direct children only, so
+ * the Worker refuses its own session by design. The code separates that
+ * expected refusal from a genuine cross-session target.
+ */
+export const CLOUD_AGENT_SELF_TARGET_ERROR_CODE = 'CLOUD_AGENT_SELF_TARGET';
+
+export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
+  'Initial session admission could not be confirmed';
+
+export function isUnconfirmedInitialAdmission(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
+}
+
+/**
+ * The Worker's answer when a session message send and its single replay both
+ * hit a confirmed platform failure. The message may already be queued, so the
+ * caller sees a retryable refusal, not an internal error.
+ */
+export const UNCONFIRMED_MESSAGE_SEND_MESSAGE = 'Message delivery could not be confirmed';
+
+export function isUnconfirmedMessageSend(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_MESSAGE_SEND_MESSAGE;
+}
+
+/**
+ * The Worker's refusal for a session it keeps no runtime state for. A caller
+ * that has already proved access from the database reads this as "not
+ * registered yet", not as a permanent absence.
+ */
+export const WORKER_SESSION_NOT_FOUND_MESSAGE = 'Session not found';
+
+export const SESSION_READ_UNAVAILABLE_MESSAGES = {
+  getMetadata: 'Session metadata is temporarily unavailable',
+  getSessionMetadataSummary: 'Session summary is temporarily unavailable',
+  getSession: 'Session state is temporarily unavailable',
+  getMessageResult: 'Message result is temporarily unavailable',
+  getRuntimeAuthorizationStatus: 'Session runtime authorization is temporarily unavailable',
+  getTurnResult: 'Turn result is temporarily unavailable',
+  getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
+  getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+  /**
+   * The artifacts reads are procedures, not Session DO reads: they read session
+   * metadata but answer their own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so both the
+   * list and the download answer this copy and the panel retries it.
+   */
+  workspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
+} as const;
+
+export function sessionReadUnavailableMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || readCloudAgentErrorFields(error).code !== 'SERVICE_UNAVAILABLE')
+    return undefined;
+  const message = error.message;
+  const messages: readonly string[] = Object.values(SESSION_READ_UNAVAILABLE_MESSAGES);
+  return messages.includes(message) ? message : undefined;
+}
+
+type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
+
+/** One field of a value that may be any error shape; `unknown` when absent. */
+function readField(source: unknown, key: ErrorField): unknown {
+  if (typeof source !== 'object' || source === null) return undefined;
+  return (source as Record<ErrorField, unknown>)[key];
+}
+
+function firstString(values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') return value;
+  }
+  return undefined;
+}
+
+function firstFiniteNumber(values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
+export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields {
+  const data = readField(error, 'data');
+  const shape = readField(error, 'shape');
+  const shapeData = readField(shape, 'data');
+
+  const dataCode = readField(data, 'code');
+  const shapeDataCode = readField(shapeData, 'code');
+  const shapeCode = readField(shape, 'code');
+  const dataHttpStatus = readField(data, 'httpStatus');
+  const shapeDataHttpStatus = readField(shapeData, 'httpStatus');
+
+  const code = firstString([dataCode, shapeDataCode, shapeCode]);
+  const httpStatus = firstFiniteNumber([dataHttpStatus, shapeDataHttpStatus]);
+
+  // `code` already folds the three string candidates, so the string half is that
+  // one check. The numeric tests stay explicit: they accept the numeric JSON-RPC
+  // `shape.code`, which is never returned as a code, and any numeric
+  // `httpStatus`, including a non-finite one that `firstFiniteNumber` rejects.
+  const answeredByServer =
+    code !== undefined ||
+    typeof shapeCode === 'number' ||
+    typeof dataHttpStatus === 'number' ||
+    typeof shapeDataHttpStatus === 'number';
+
+  const fields: CloudAgentErrorFields = { answeredByServer };
+  if (code !== undefined) fields.code = code;
+  if (httpStatus !== undefined) fields.httpStatus = httpStatus;
+  return fields;
+}
+
+export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
+
+export function workspaceStopRetryMessage(error: unknown): string | undefined {
+  if (
+    error instanceof Error &&
+    error.message === WORKSPACE_STOP_RETRY_MESSAGE &&
+    readCloudAgentErrorFields(error).code === 'CONFLICT'
+  ) {
+    return error.message;
+  }
+  return undefined;
+}

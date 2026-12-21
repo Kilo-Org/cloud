@@ -1,4 +1,8 @@
-import { needsPartTextRepair } from '@kilocode/session-ingest-contracts';
+import {
+  repairCompletedToolMetadata,
+  repairPartPatchFiles,
+  repairPartText,
+} from '@kilocode/session-ingest-contracts';
 import type { Part, FilePart, StepFinishPart, ToolPart, ToolState } from './types';
 
 function isFilePart(part: Part): part is FilePart {
@@ -10,19 +14,20 @@ function isToolPart(part: Part): part is ToolPart {
 }
 
 /**
- * A tool part's `state`, validated well enough to read. The wire and the
- * replay paths do not guarantee the field: the per-event schema checks the
- * part's identity, and a replay hands stored parts to the seam, so `state` can
- * be absent, null, a non-object, or carry a `status` that is not a string even
- * though the generated `ToolPart` declares a full `ToolState`. Returns `null`
- * for all of those, so callers skip a part they cannot read.
+ * A tool part's `state`, validated well enough to read. The live part-event
+ * and snapshot schemas require a `state` object with a non-empty string
+ * `status`, but a stored-page replay hands parts straight to the sink with no
+ * event schema in front of them, so `state` can be absent, null, a non-object,
+ * or carry a `status` that is not a string even though the generated `ToolPart`
+ * declares a full `ToolState`. Returns `null` for all of those, so callers skip
+ * a part they cannot read.
  *
  * The declared union cannot be recovered by narrowing (`in`/`typeof` give an
  * object with unknown members); it is then trusted only for the members each
  * reader validates for itself — `status`, `Array.isArray(attachments)`, and a
  * numeric `time.end`.
  */
-function toolStateOf(part: ToolPart): ToolState | null {
+export function toolStateOf(part: ToolPart): ToolState | null {
   const state: unknown = part.state;
   if (typeof state !== 'object' || state === null || Array.isArray(state)) {
     return null;
@@ -53,54 +58,17 @@ function isToolAttachment(attachment: unknown): attachment is ReadableToolAttach
 }
 
 /**
- * The stored form of one tool attachment: the bytes (`url`) and the source text
- * are dropped, the entry's other fields are kept.
+ * The stored form of one file part (top-level or a completed tool's
+ * attachment): the bytes (`url`) and the source text are blanked; every other
+ * field is kept, including the `synthetic` placeholder marker the storage
+ * merge reads to drop optimistic placeholders.
  *
- * The assertion restores the declared slot type: `ToolStateCompleted.attachments`
- * is `Array<FilePart>`, and the entry came from that list, while this seam
- * validates only the members the pipeline reads (`isToolAttachment`).
+ * A source without a readable `text` field (malformed wire data) gains an
+ * empty `text: { value: '' }` — one policy for top-level parts and
+ * attachments alike.
  */
-function stripToolAttachmentContent(attachment: ReadableToolAttachment): FilePart {
-  const stripped = { ...attachment, url: '' };
-  const source = stripped.source;
-  if (
-    typeof source === 'object' &&
-    source !== null &&
-    'text' in source &&
-    typeof source.text === 'object' &&
-    source.text !== null &&
-    'value' in source.text
-  ) {
-    stripped.source = { ...source, text: { ...source.text, value: '' } };
-  }
-  return stripped as FilePart;
-}
-
-/**
- * The attachments of a completed tool part that downstream consumers can use,
- * or an empty list. Empty for every other `state.status`, and for a part whose
- * `state` or `state.attachments` is not usable, so every consumer reads a plain
- * list of readable entries.
- */
-export function toolPartAttachments(part: Part): readonly ReadableToolAttachment[] {
-  if (!isToolPart(part)) return [];
-  const state = toolStateOf(part);
-  if (state === null || state.status !== 'completed' || !Array.isArray(state.attachments)) {
-    return [];
-  }
-  return state.attachments.filter(isToolAttachment);
-}
-
 function stripFilePartContent(part: FilePart): FilePart {
-  const stripped: FilePart = {
-    id: part.id,
-    sessionID: part.sessionID,
-    messageID: part.messageID,
-    type: 'file',
-    mime: part.mime,
-    ...(part.filename !== undefined ? { filename: part.filename } : {}),
-    url: '',
-  };
+  const stripped: FilePart = { ...part, url: '' };
   if (part.source) {
     stripped.source = {
       ...part.source,
@@ -113,6 +81,19 @@ function stripFilePartContent(part: FilePart): FilePart {
   return stripped;
 }
 
+/**
+ * The attachments of a completed tool part that downstream consumers can use,
+ * or an empty list.
+ */
+export function toolPartAttachments(part: Part): readonly ReadableToolAttachment[] {
+  if (!isToolPart(part)) return [];
+  const state = toolStateOf(part);
+  if (state === null || state.status !== 'completed' || !Array.isArray(state.attachments)) {
+    return [];
+  }
+  return state.attachments.filter(isToolAttachment);
+}
+
 export function stripPartContentIfFile(part: Part): Part {
   if (isFilePart(part)) {
     return stripFilePartContent(part);
@@ -122,7 +103,7 @@ export function stripPartContentIfFile(part: Part): Part {
     if (state !== null && state.status === 'completed' && Array.isArray(state.attachments)) {
       const strippedAttachments = state.attachments
         .filter(isToolAttachment)
-        .map(stripToolAttachmentContent);
+        .map(stripFilePartContent);
       return {
         ...part,
         state: {
@@ -146,16 +127,11 @@ export function stripPartContentIfFile(part: Part): Part {
  * Identity-preserving: when nothing needs fixing the SAME object is returned
  * so memoized stored messages keep their reference. Whitespace-only text is
  * left untouched; only absent or non-string text is filled with `''`. The rule
- * is declared once in `needsPartTextRepair` in
- * `@kilocode/session-ingest-contracts`.
+ * and repair live once in `@kilocode/session-ingest-contracts` (`repairPartText`),
+ * shared with schema preprocessing.
  */
 export function normalizeMissingPartText(part: Part): Part {
-  if (!needsPartTextRepair(part)) return part;
-  // A fresh object literal is excess-property-checked against every `Part`
-  // member, and the predicate does not narrow the union, so build the repaired
-  // value first and return it instead of the literal.
-  const repaired = { ...part, text: '' };
-  return repaired;
+  return repairPartText(part);
 }
 
 /**
@@ -170,8 +146,15 @@ export function normalizeMissingPartText(part: Part): Part {
  * (`services/cloud-agent-next/src/shared/ingest-frame.ts` `compactMessagePart`),
  * so a replayed terminal can arrive with no time. Either case carries no
  * ordering evidence.
+ *
+ * The caller's `part` is not guaranteed to be a part at all: a replay hands a
+ * stored page's rows to readers with no event schema in front of them, so a
+ * page can carry a null entry or a value with no `type`. Such a value carries
+ * no ordering evidence either. It is read defensively here, so the report that
+ * follows belongs to the replay's per-event boundary rather than escaping it.
  */
 export function partSettledAt(part: Part): number | undefined {
+  if (typeof part !== 'object' || part === null) return undefined;
   if (part.type !== 'tool') return undefined;
   const state = toolStateOf(part);
   if (state === null) return undefined;
@@ -196,23 +179,17 @@ export function partSettledAt(part: Part): number | undefined {
  * so memoized stored messages keep their reference.
  */
 export function normalizeMissingPatchFiles(part: Part): Part {
-  if (part.type !== 'patch') {
-    return part;
-  }
-  if (Array.isArray(part.files)) {
-    return part;
-  }
-  return { ...part, files: [] };
+  return repairPartPatchFiles(part);
 }
 
 /**
  * A tool part's `state` decides how every reader treats the part: the stored
  * lifecycle merge ranks `state.status`, the transcript renders the completed
- * output, and the attachment sink reads `state.attachments[].mime`. The wire
- * and the replay paths do not guarantee any of it (the per-event schema is
- * `.passthrough()`, and a replay hands stored parts to this seam), so a part
- * can arrive with no `state`, a null one, or a `state.status` that is not a
- * string.
+ * output, and the attachment sink reads `state.attachments[].mime`. The live
+ * event schemas require only a non-empty string `status`, and a stored-page
+ * replay runs no event schema at all, so a part can arrive with no `state`, a
+ * null one, or a `status` that is not a string; a reader must validate each
+ * member it uses instead of trusting the declared `ToolState`.
  *
  * Such a part is DROPPED (returns `null`): nothing renderable is lost, no state
  * is invented for it, and skipping the write leaves any previously stored good
@@ -234,18 +211,26 @@ export function normalizeToolPartState(part: Part): Part | null {
   if (state.status !== 'completed') {
     return part;
   }
-  const attachments = state.attachments;
+  // Repair absent/non-record metadata and unreadable attachments together so
+  // live rendering accepts the same malformed completed tool states the schema
+  // preprocessing does.
+  const repaired = repairCompletedToolMetadata(part);
+  const repairedState = toolStateOf(repaired);
+  if (repairedState === null || repairedState.status !== 'completed') {
+    return repaired;
+  }
+  const attachments = repairedState.attachments;
   if (attachments === undefined) {
-    return part;
+    return repaired;
   }
   if (!Array.isArray(attachments)) {
-    return { ...part, state: { ...state, attachments: [] } };
+    return { ...repaired, state: { ...repairedState, attachments: [] } };
   }
   const conforming = attachments.filter(isToolAttachment);
   if (conforming.length === attachments.length) {
-    return part;
+    return repaired;
   }
-  return { ...part, state: { ...state, attachments: conforming } };
+  return { ...repaired, state: { ...repairedState, attachments: conforming } };
 }
 
 /**

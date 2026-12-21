@@ -9,14 +9,13 @@
 
 import 'server-only';
 import type OpenAI from 'openai';
-import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import type { SecurityFindingTriage } from '../core/types';
-import { addBreadcrumb, captureException, startSpan } from '@sentry/nextjs';
+import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { emitApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { O11Y_KILO_GATEWAY_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { DEFAULT_SECURITY_AGENT_TRIAGE_MODEL } from '../core/constants';
+import { runStructuredOutputAnalysis } from './structured-output';
+import type { ChatMessage } from './structured-output';
 
 const log = sentryLogger('security-agent:triage', 'info');
 const logError = sentryLogger('security-agent:triage', 'error');
@@ -96,9 +95,6 @@ const SUBMIT_TRIAGE_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
-type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
-type ChatCompletionResponse = OpenAI.Chat.Completions.ChatCompletion;
-
 /**
  * Build the user prompt with finding details
  */
@@ -126,15 +122,6 @@ function buildTriagePrompt(finding: SecurityFinding): string {
 ${rawData ? `**Additional Context**: ${JSON.stringify(rawData, null, 2).slice(0, 1000)}` : ''}
 
 Please analyze this vulnerability and call the submit_triage_result tool with your assessment. If tool calls are unavailable, return only a JSON object matching the tool parameters, without markdown or prose.`;
-}
-
-function extractJsonContent(content: string | null): string | null {
-  const trimmed = content?.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
-
-  const fencedJson = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
-  return fencedJson?.[1]?.trim() || null;
 }
 
 /**
@@ -232,204 +219,103 @@ export async function triageSecurityFinding(options: {
     },
   ];
 
-  try {
-    const triageResult = await startSpan(
-      { name: 'security-agent.triage', op: 'ai.inference' },
-      async span => {
-        span.setAttribute('security_agent.model', model);
-        span.setAttribute('security_agent.finding_id', finding.id);
-        span.setAttribute('security_agent.correlation_id', correlationId);
-
-        const llmStart = performance.now();
-
-        const result = await sendProxiedChatCompletion<ChatCompletionResponse>({
-          authToken,
-          version: TRIAGE_SERVICE_VERSION,
-          userAgent: TRIAGE_SERVICE_USER_AGENT,
-          body: {
-            model,
-            messages,
-            tools: [SUBMIT_TRIAGE_TOOL],
-            tool_choice: 'auto',
-          },
-          organizationId,
-          feature: 'security-agent',
-        });
-
-        const durationMs = Math.round(performance.now() - llmStart);
-        span.setAttribute('security_agent.duration_ms', durationMs);
-
-        if (!result.ok) {
-          if (result.status === 402) {
-            logExceptInTest('Triage skipped due to insufficient credits', {
-              correlationId,
-              findingId: finding.id,
-              status: result.status,
-            });
-
-            span.setAttribute('security_agent.status', 'payment_required');
-            span.setAttribute('security_agent.is_fallback', true);
-
-            addBreadcrumb({
-              category: 'security-agent.triage',
-              message: 'Triage fallback used (insufficient credits)',
-              level: 'info',
-              data: {
-                correlationId,
-                findingId: finding.id,
-                status: result.status,
-                isFallback: true,
-              },
-            });
-
-            return createFallbackTriage('Insufficient credits for triage API');
-          }
-
-          logError('Triage API error', {
-            correlationId,
-            findingId: finding.id,
-            status: result.status,
-            model,
-          });
-
-          // Provider-side errors we expect when users pick models that are
-          // delisted (404), rate-limited (408/429), or when the provider is
-          // down (5xx). These are not actionable on our side.
-          // All other statuses (e.g. 400/401/403) may indicate bugs in our
-          // request or auth path and should still reach Sentry.
-          const isProviderError =
-            result.status === 404 ||
-            result.status === 408 ||
-            result.status === 429 ||
-            result.status >= 500;
-
-          if (!isProviderError) {
-            captureException(new Error(`Triage API error: ${result.status}`), {
-              tags: { operation: 'triageSecurityFinding' },
-              extra: {
-                findingId: finding.id,
-                status: result.status,
-                error: result.error,
-                model,
-                correlationId,
-              },
-            });
-          }
-
-          span.setAttribute('security_agent.status', 'error');
-          span.setAttribute('security_agent.is_fallback', true);
-
-          addBreadcrumb({
-            category: 'security-agent.triage',
-            message: `Triage fallback used (model=${model}, status=${result.status})`,
-            level: 'warning',
-            data: { correlationId, findingId: finding.id, model, isFallback: true },
-          });
-
-          return createFallbackTriage(`API error: ${result.status}`);
-        }
-
-        const usage = result.data.usage;
-        if (usage) {
-          span.setAttribute('security_agent.input_tokens', usage.prompt_tokens);
-          span.setAttribute('security_agent.output_tokens', usage.completion_tokens);
-        }
-
-        if (usage && userId && O11Y_KILO_GATEWAY_CLIENT_SECRET) {
-          const responseToolCalls = result.data.choices?.[0]?.message?.tool_calls ?? [];
-          const toolsUsed = responseToolCalls
-            .filter(tc => tc.type === 'function')
-            .map(tc => `function:${tc.function.name}`);
-
-          emitApiMetrics({
-            kiloUserId: userId,
-            organizationId,
-            isAnonymous: false,
-            isStreaming: false,
-            userByok: false,
-            mode: 'security-agent-triage',
-            provider: 'anthropic',
-            requestedModel: model,
-            resolvedModel: model,
-            toolsAvailable: ['function:submit_triage_result'],
-            toolsUsed,
-            ttfbMs: durationMs,
-            completeRequestMs: durationMs,
-            statusCode: 200,
-            tokens: {
-              inputTokens: usage.prompt_tokens,
-              outputTokens: usage.completion_tokens,
-              totalTokens: usage.total_tokens,
-            },
-          });
-        }
-
-        const choice = result.data.choices?.[0];
-        if (!choice) {
-          logError('No choice in response', { correlationId, findingId: finding.id });
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackTriage('No response from LLM');
-        }
-
-        const message = choice.message;
-        const toolCall = message.tool_calls?.find(
-          candidate =>
-            candidate.type === 'function' && candidate.function.name === 'submit_triage_result'
-        );
-        const toolArguments =
-          toolCall?.type === 'function' ? toolCall.function.arguments : undefined;
-        const structuredJson =
-          toolArguments ??
-          extractJsonContent(typeof message.content === 'string' ? message.content : null);
-
-        if (!structuredJson) {
-          logError('No structured result in response', {
-            correlationId,
-            findingId: finding.id,
-          });
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackTriage('LLM did not return a structured triage result');
-        }
-
-        const parsed = parseTriageResult(structuredJson);
-        if (!parsed) {
-          span.setAttribute('security_agent.is_fallback', true);
-          return createFallbackTriage('Failed to parse triage result');
-        }
-
-        span.setAttribute('security_agent.status', 'success');
-        span.setAttribute('security_agent.suggested_action', parsed.suggestedAction);
-        span.setAttribute('security_agent.confidence', parsed.confidence);
-        span.setAttribute('security_agent.is_fallback', false);
-
-        log('Triage complete', {
+  return runStructuredOutputAnalysis<SecurityFindingTriage>({
+    authToken,
+    version: TRIAGE_SERVICE_VERSION,
+    userAgent: TRIAGE_SERVICE_USER_AGENT,
+    organizationId,
+    model,
+    correlationId,
+    userId,
+    findingId: finding.id,
+    messages,
+    tool: SUBMIT_TRIAGE_TOOL,
+    toolName: 'submit_triage_result',
+    metricsMode: 'security-agent-triage',
+    spanName: 'security-agent.triage',
+    operation: 'triageSecurityFinding',
+    category: 'security-agent.triage',
+    parse: parseTriageResult,
+    createFallback: createFallbackTriage,
+    logError,
+    noStructuredReason: 'LLM did not return a structured triage result',
+    parseFailureReason: 'Failed to parse triage result',
+    catchErrorLogMessage: 'Error during triage',
+    catchFallbackBreadcrumb: 'Triage fallback used',
+    handleApiError: ({ status, error, model, correlationId, findingId, span, fallback }) => {
+      if (status === 402) {
+        logExceptInTest('Triage skipped due to insufficient credits', {
           correlationId,
-          findingId: finding.id,
-          suggestedAction: parsed.suggestedAction,
-          confidence: parsed.confidence,
-          needsSandboxAnalysis: parsed.needsSandboxAnalysis,
+          findingId,
+          status,
         });
 
-        return parsed;
+        span.setAttribute('security_agent.status', 'payment_required');
+
+        addBreadcrumb({
+          category: 'security-agent.triage',
+          message: 'Triage fallback used (insufficient credits)',
+          level: 'info',
+          data: {
+            correlationId,
+            findingId,
+            status,
+            isFallback: true,
+          },
+        });
+
+        return fallback('Insufficient credits for triage API');
       }
-    );
 
-    return triageResult;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logError('Error during triage', { correlationId, findingId: finding.id, error: errorMessage });
-    captureException(error, {
-      tags: { operation: 'triageSecurityFinding' },
-      extra: { findingId: finding.id, correlationId },
-    });
+      logError('Triage API error', {
+        correlationId,
+        findingId,
+        status,
+        model,
+      });
 
-    addBreadcrumb({
-      category: 'security-agent.triage',
-      message: 'Triage fallback used',
-      level: 'warning',
-      data: { correlationId, findingId: finding.id, isFallback: true },
-    });
+      // Provider-side errors we expect when users pick models that are
+      // delisted (404), rate-limited (408/429), or when the provider is
+      // down (5xx). These are not actionable on our side.
+      // All other statuses (e.g. 400/401/403) may indicate bugs in our
+      // request or auth path and should still reach Sentry.
+      const isProviderError = status === 404 || status === 408 || status === 429 || status >= 500;
 
-    return createFallbackTriage(errorMessage);
-  }
+      if (!isProviderError) {
+        captureException(new Error(`Triage API error: ${status}`), {
+          tags: { operation: 'triageSecurityFinding' },
+          extra: {
+            findingId,
+            status,
+            error,
+            model,
+            correlationId,
+          },
+        });
+      }
+
+      span.setAttribute('security_agent.status', 'error');
+
+      addBreadcrumb({
+        category: 'security-agent.triage',
+        message: `Triage fallback used (model=${model}, status=${status})`,
+        level: 'warning',
+        data: { correlationId, findingId, model, isFallback: true },
+      });
+
+      return fallback(`API error: ${status}`);
+    },
+    onSuccess: (parsed, { correlationId, findingId, span }) => {
+      span.setAttribute('security_agent.suggested_action', parsed.suggestedAction);
+      span.setAttribute('security_agent.confidence', parsed.confidence);
+
+      log('Triage complete', {
+        correlationId,
+        findingId,
+        suggestedAction: parsed.suggestedAction,
+        confidence: parsed.confidence,
+        needsSandboxAnalysis: parsed.needsSandboxAnalysis,
+      });
+    },
+  });
 }

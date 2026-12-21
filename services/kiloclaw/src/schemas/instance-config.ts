@@ -1,40 +1,59 @@
 import { z } from 'zod';
+import { gcpKmsEnvelopeSchema } from '@kilocode/encryption';
+import { KiloClawProvider } from '@kilocode/db/schema-types';
 import { KiloclawDestroyReasonSchema, KiloclawStartReasonSchema } from '@kilocode/worker-utils';
 import {
   ALL_SECRET_FIELD_KEYS,
   isValidCustomSecretKey,
   isValidConfigPath,
 } from '@kilocode/kiloclaw-secret-catalog';
-import { InstanceTierKeySchema, InstanceTypeSchema } from '@kilocode/kiloclaw-instance-tiers';
+import {
+  InstanceTierKeySchema,
+  InstanceTypeSchema,
+  MachineSizeSchema,
+  type MachineSize,
+} from '@kilocode/kiloclaw-instance-tiers';
 import { IMAGE_TAG_RE, IMAGE_TAG_MAX_LENGTH } from '../lib/image-tag-validation';
+import { RESERVED_ENV_VAR_NAMES } from '../utils/env-encryption';
 
-export const EncryptedEnvelopeSchema = z.object({
+const MAX_ENVELOPE_CIPHERTEXT_CHARS = 65536;
+
+/** Legacy RSA-OAEP + AES-256-GCM envelope (`AGENT_ENV_VARS_PRIVATE_KEY`, no AAD). */
+export const LegacyRsaEnvelopeSchema = z.object({
   // AES-256-GCM ciphertext: 16-byte IV + ciphertext + 16-byte tag, base64-encoded.
-  // 64 KiB headroom for larger payloads like gog config tarballs.
-  encryptedData: z.string().max(65536),
+  encryptedData: z.string().max(MAX_ENVELOPE_CIPHERTEXT_CHARS),
   // RSA-2048 OAEP ciphertext of the 32-byte DEK, base64-encoded (~344 chars).
   encryptedDEK: z.string().max(1024),
   algorithm: z.literal('rsa-aes-256-gcm'),
   version: z.literal(1),
 });
 
-export const MachineSizeSchema = z.object({
-  cpus: z.number().int().min(1).max(8),
-  memory_mb: z.number().int().min(256).max(16384),
-  cpu_kind: z.enum(['shared', 'performance']).optional(),
-});
+/**
+ * Every stored KiloClaw secret envelope: legacy RSA or GCP KMS
+ * (`gcp-kms-aes-256-gcm`, bound to the canonical AAD in `kms-envelope.ts`).
+ */
+export const EncryptedEnvelopeSchema = z.union([
+  LegacyRsaEnvelopeSchema,
+  gcpKmsEnvelopeSchema.refine(
+    envelope => envelope.ciphertext.length <= MAX_ENVELOPE_CIPHERTEXT_CHARS,
+    { message: `ciphertext must be at most ${MAX_ENVELOPE_CIPHERTEXT_CHARS} characters` }
+  ),
+]);
 
-export type MachineSize = z.infer<typeof MachineSizeSchema>;
+export { MachineSizeSchema, type MachineSize };
 
 /**
  * Valid env var name: must be a valid shell identifier and must not use
  * the reserved KILOCLAW_ prefix (used for encryption, feature flags,
- * and other internal system vars).
+ * and other internal system vars) or a reserved platform name.
  */
 const envVarNameSchema = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Must be a valid shell identifier')
-  .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)');
+  .refine(s => !s.startsWith('KILOCLAW_'), 'Uses reserved prefix (KILOCLAW_*)')
+  .refine(s => !RESERVED_ENV_VAR_NAMES.includes(s), 'Uses a reserved platform env var name');
+
+export const GOOGLE_CREDENTIALS_TARGET_CHANGED = 'Google credentials target sandbox changed';
 
 export const GoogleCredentialsSchema = z.object({
   gogConfigTarball: EncryptedEnvelopeSchema, // base64 tar.gz of ~/.config/gogcli/
@@ -70,8 +89,7 @@ export const CustomSecretMetaSchema = z.object({
 
 export type CustomSecretMeta = z.infer<typeof CustomSecretMetaSchema>;
 
-// Keep in sync with apps/web/src/lib/kiloclaw/types.ts KiloClawProviderId.
-export const ProviderIdSchema = z.enum(['fly', 'docker-local', 'northflank']);
+export const ProviderIdSchema = z.enum(KiloClawProvider);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
 export const FlyProviderStateSchema = z.object({
@@ -186,6 +204,7 @@ export const InstanceConfigSchema = z.object({
 
 export type InstanceConfig = z.infer<typeof InstanceConfigSchema>;
 export type EncryptedEnvelope = z.infer<typeof EncryptedEnvelopeSchema>;
+export type LegacyRsaEnvelope = z.infer<typeof LegacyRsaEnvelopeSchema>;
 export type EncryptedChannelTokens = NonNullable<InstanceConfig['channels']>;
 
 /**
@@ -443,14 +462,10 @@ export const PersistedStateSchema = z.object({
   // Snapshot restore: volume ID created by the queue worker during restore.
   // Used for idempotency on retry — if set, the worker reuses this volume instead of creating another.
   pendingRestoreVolumeId: z.string().nullable().default(null),
-  // Tracks whether the "instance ready" notifications (email + mobile push)
-  // have been dispatched for this provision lifecycle. Set to true on first
-  // low-load checkin; reset on DO wipe (destroy + re-provision).
+  // Tracks whether the "instance ready" email has been dispatched for this
+  // provision lifecycle. Set to true on first low-load checkin; reset on DO
+  // wipe (destroy + re-provision).
   instanceReadyEmailSent: z.boolean().default(false),
-  // Tracks whether a "start failed" mobile push has been dispatched for the
-  // current starting attempt. Re-armed at the top of startAsync() so each
-  // retry can emit its own notification.
-  startFailurePushSentForAttempt: z.boolean().default(false),
   // Metadata for custom (non-catalog) secrets: env var name → { configPath? }.
   // configPath is a JSON dot-notation path for patching into openclaw.json at boot.
   customSecretMeta: z.record(z.string(), CustomSecretMetaSchema).nullable().default(null),

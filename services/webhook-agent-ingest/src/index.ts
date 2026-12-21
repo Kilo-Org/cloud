@@ -8,8 +8,10 @@ import { api } from './routes/api';
 import { callbacks } from './routes/callbacks';
 import { handleWebhookDeliveryBatch } from './queue-consumer';
 import type { WebhookDeliveryMessage } from './util/queue';
+import { DISCOVERY_SCOPES, internalReceiver } from './util/auth';
 
 export { TriggerDO };
+export { WebhookRuntimeAdmission } from './automation-runtime-admission';
 
 export type HonoContext = {
   Bindings: Env;
@@ -34,6 +36,15 @@ app.get('/health', c => {
   );
 });
 
+app.get('/.well-known/oauth-protected-resource', c => {
+  // The development control API keeps its legacy key.
+  const scopes = c.env.ENVIRONMENT === 'development' ? [DISCOVERY_SCOPES[1]] : DISCOVERY_SCOPES;
+  return (
+    internalReceiver.stsProtectedResourceMetadata(c.env, { scopes }) ??
+    c.json(resError('Not found'), 404)
+  );
+});
+
 app.route('/inbound', inbound);
 app.route('/api', api);
 app.route('/api/callbacks', callbacks);
@@ -52,7 +63,11 @@ app.onError((err, c) => {
 
 export default {
   fetch: app.fetch,
-  async queue(batch: MessageBatch<WebhookDeliveryMessage>, env: Env): Promise<void> {
-    await handleWebhookDeliveryBatch(batch, env);
+  async queue(
+    batch: MessageBatch<WebhookDeliveryMessage>,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    await handleWebhookDeliveryBatch(batch, env, ctx);
   },
 };

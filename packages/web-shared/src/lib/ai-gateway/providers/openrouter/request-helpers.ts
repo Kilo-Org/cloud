@@ -1,7 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
-import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -10,37 +10,27 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
-export function getMaxTokens(request: GatewayRequest) {
-  if (request.kind === 'responses') {
-    return request.body.max_output_tokens ?? null;
-  }
-  if (request.kind === 'messages') {
-    return request.body.max_tokens ?? null;
-  }
-  return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
-}
+export { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
-export function getReasoningEffort(request: GatewayRequest) {
-  if (request.kind === 'messages') {
-    return request.body.output_config?.effort ?? null;
+export function getMaxTokens(request: GatewayRequest) {
+  switch (request.kind) {
+    case 'responses':
+      return request.body.max_output_tokens ?? null;
+    case 'messages':
+      return request.body.max_tokens ?? null;
+    case 'generate_content': {
+      const maxOutputTokens: unknown = request.body.generationConfig?.maxOutputTokens;
+      return typeof maxOutputTokens === 'number' ? maxOutputTokens : null;
+    }
+    case 'chat_completions':
+      return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
   }
-  if (request.kind === 'responses') {
-    return request.body.reasoning?.effort ?? null;
-  }
-  return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
 }
 
 export function getReasoningEffortTimeoutSuggestion(effort: string | null): string {
   return effort === 'xhigh' || effort === 'max'
     ? ` Try lowering the reasoning effort from "${effort}" to "high" or lower to reduce the chance of timeouts.`
     : '';
-}
-
-export function hasMiddleOutTransform(request: GatewayRequest) {
-  return (
-    (request.kind === 'chat_completions' && request.body.transforms?.includes('middle-out')) ||
-    false
-  );
 }
 
 function findEnvironmentDetailsCacheTargetIndex(
@@ -55,6 +45,30 @@ function findEnvironmentDetailsCacheTargetIndex(
   return environmentDetailsIndex > 0 ? environmentDetailsIndex - 1 : undefined;
 }
 
+/**
+ * The content index a cache breakpoint should land on for a message in `role`:
+ * the block just before the user's `<environment_details>` text. Undefined when
+ * the role has no such target.
+ */
+function environmentDetailsCacheTargetIndex(
+  content: ReadonlyArray<{ type: string; text?: string }>,
+  role: string
+): number | undefined {
+  return role === 'user' ? findEnvironmentDetailsCacheTargetIndex(content) : undefined;
+}
+
+function findCacheTargetBlock<T extends { type: string; text?: string }>(
+  content: ReadonlyArray<T>,
+  role: string
+) {
+  const cacheTargetIndex = environmentDetailsCacheTargetIndex(content, role);
+  if (cacheTargetIndex !== undefined) {
+    return content[cacheTargetIndex];
+  }
+  const lastBlock = content.at(-1);
+  return lastBlock;
+}
+
 function setCacheControlOnChatCompletionsMessage(message: OpenAI.ChatCompletionMessageParam) {
   if (typeof message.content === 'string') {
     message.content = [
@@ -66,10 +80,10 @@ function setCacheControlOnChatCompletionsMessage(message: OpenAI.ChatCompletionM
       },
     ];
   } else if (Array.isArray(message.content)) {
-    const cacheTargetIndex =
-      message.role === 'user' ? findEnvironmentDetailsCacheTargetIndex(message.content) : undefined;
-    const cacheTarget =
-      cacheTargetIndex === undefined ? message.content.at(-1) : message.content[cacheTargetIndex];
+    const content: Array<
+      OpenAI.ChatCompletionContentPart | OpenAI.ChatCompletionContentPartRefusal
+    > = message.content;
+    const cacheTarget = findCacheTargetBlock(content, message.role);
     if (cacheTarget) {
       // @ts-expect-error non-standard extension
       cacheTarget.cache_control = { type: 'ephemeral' };
@@ -102,12 +116,7 @@ function setPromptCacheBreakpointOnResponsesMessage(message: OpenAI.Responses.Re
         },
       ];
     } else if (Array.isArray(message.content)) {
-      const cacheTargetIndex =
-        message.role === 'user'
-          ? findEnvironmentDetailsCacheTargetIndex(message.content)
-          : undefined;
-      const cacheTarget =
-        cacheTargetIndex === undefined ? message.content.at(-1) : message.content[cacheTargetIndex];
+      const cacheTarget = findCacheTargetBlock(message.content, message.role);
       if (cacheTarget) {
         cacheTarget.prompt_cache_breakpoint = RESPONSES_PROMPT_CACHE_BREAKPOINT;
       }
@@ -143,17 +152,20 @@ function setCacheControlOnMessagesMessage(
       },
     ];
   } else {
-    const environmentDetailsCacheTargetIndex =
-      message.role === 'user' ? findEnvironmentDetailsCacheTargetIndex(message.content) : undefined;
+    const content: Anthropic.ContentBlockParam[] = message.content;
+    const environmentDetailsTargetIndex = environmentDetailsCacheTargetIndex(content, message.role);
     const environmentDetailsCacheTarget =
-      environmentDetailsCacheTargetIndex === undefined
+      environmentDetailsTargetIndex === undefined
         ? undefined
-        : message.content[environmentDetailsCacheTargetIndex];
+        : content[environmentDetailsTargetIndex];
+    // The environment-details block is preferred, but a `thinking` or `redacted_thinking`
+    // block cannot hold it: a Messages breakpoint must not land on reasoning output.
+    const lastCacheableBlock = content.findLast(isCacheableMessagesContentBlock);
     const cacheTarget =
       environmentDetailsCacheTarget &&
       isCacheableMessagesContentBlock(environmentDetailsCacheTarget)
         ? environmentDetailsCacheTarget
-        : message.content.findLast(isCacheableMessagesContentBlock);
+        : lastCacheableBlock;
     if (cacheTarget) {
       cacheTarget.cache_control = cacheControl;
     }
@@ -174,13 +186,29 @@ function setCacheControlOnMessagesSystem(
   return system;
 }
 
-function isCacheableMessagesContentBlock(
+/**
+ * The two Messages content block types that carry reasoning output: `thinking` and
+ * `redacted_thinking`. One predicate owns that set, so every reader agrees on which blocks
+ * are reasoning.
+ */
+export function isThinkingContentBlock(
+  item: Anthropic.ContentBlockParam
+): item is Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam {
+  return item.type === 'thinking' || item.type === 'redacted_thinking';
+}
+
+/**
+ * A Messages content block may carry a cache breakpoint, except a `thinking`
+ * or `redacted_thinking` block: those are reasoning output, and a breakpoint
+ * belongs on content the model was asked to read.
+ */
+export function isCacheableMessagesContentBlock(
   item: Anthropic.ContentBlockParam
 ): item is Exclude<
   Anthropic.ContentBlockParam,
   Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam
 > {
-  return item.type !== 'thinking' && item.type !== 'redacted_thinking';
+  return !isThinkingContentBlock(item);
 }
 
 function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
@@ -189,36 +217,52 @@ function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
     : message.content.some(isCacheableMessagesContentBlock);
 }
 
-const CACHE_CONTROL_NODE_BUDGET = 100_000;
+/** Bounds the cache-control traversal of a client-supplied request payload. */
+export const CACHE_CONTROL_NODE_BUDGET = 100_000;
 
 function containsCacheControl(value: unknown): boolean {
-  const pending: unknown[] = [value];
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const pending: object[] = [value];
   let visited = 0;
-  while (pending.length > 0) {
-    if (visited >= CACHE_CONTROL_NODE_BUDGET) {
-      return true;
-    }
-    const current = pending.pop();
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     visited += 1;
-    let children: readonly unknown[];
     if (Array.isArray(current)) {
-      children = current;
-    } else if (isRecord(current)) {
+      const items = current as readonly unknown[];
+      // Bounds the queued frontier and, through it, the total visited work. An over-budget
+      // payload returns `true` so the caller skips the transformation.
+      if (visited + pending.length + items.length > CACHE_CONTROL_NODE_BUDGET) {
+        return true;
+      }
+      for (const child of items) {
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
+    } else {
+      const record = current as Record<string, unknown>;
       if (
-        Object.hasOwn(current, 'cache_control') ||
-        Object.hasOwn(current, 'prompt_cache_breakpoint')
+        Object.hasOwn(record, 'cache_control') ||
+        Object.hasOwn(record, 'prompt_cache_breakpoint')
       ) {
         return true;
       }
-      children = Object.values(current);
-    } else {
-      continue;
-    }
-    if (visited + pending.length + children.length > CACHE_CONTROL_NODE_BUDGET) {
-      return true;
-    }
-    for (const child of children) {
-      pending.push(child);
+      // Single-pass enumeration bounds per-object work as well as the queued frontier.
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        if (visited + pending.length >= CACHE_CONTROL_NODE_BUDGET) {
+          return true;
+        }
+        const child = record[key];
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
     }
   }
   return false;
@@ -295,33 +339,20 @@ export function fixResponsesRequest(request: GatewayResponsesRequest) {
   if (!Array.isArray(request.input)) {
     return;
   }
+  let patchedMessages = 0;
   for (const msg of request.input) {
     const outputMsg = msg as Partial<OpenAI.Responses.ResponseOutputMessage>;
-    if (outputMsg.role !== 'assistant') {
+    if (outputMsg.role !== 'assistant' || (outputMsg.type && outputMsg.status)) {
       continue;
     }
-    if (!outputMsg.type) {
-      outputMsg.type = 'message';
-    }
-    if (!outputMsg.status) {
-      outputMsg.status = 'completed';
-    }
+    outputMsg.type ||= 'message';
+    outputMsg.status ||= 'completed';
+    patchedMessages++;
   }
-}
-
-export function removeChatCompletionsToolNames(request: OpenRouterChatCompletionRequest) {
-  for (const message of request.messages) {
-    if (message.role === 'tool' && 'name' in message) {
-      delete message.name;
-    }
-  }
-}
-
-export function removeChatCompletionsMessageNames(request: OpenRouterChatCompletionRequest) {
-  for (const message of request.messages) {
-    if ('name' in message) {
-      delete message.name;
-    }
+  if (patchedMessages > 0) {
+    console.debug('[fixResponsesRequest] filled missing assistant message fields', {
+      patchedMessages,
+    });
   }
 }
 
@@ -387,51 +418,11 @@ export function mapReasoningDetailsToReasoning(request: OpenRouterChatCompletion
 }
 
 export function scrubOpenCodeSpecificProperties(request: OpenRouterChatCompletionRequest) {
-  const body = request as OpenCodeSpecificProperties;
-  delete body.description;
-  delete body.usage;
-  delete body.reasoningEffort;
-}
-
-export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
-  if (request.kind === 'messages') {
-    return request.body.thinking?.type === 'disabled';
-  }
-  if (request.kind === 'responses') {
-    return request.body.reasoning?.effort === 'none';
-  }
-  if (request.body.reasoning?.enabled === true) {
-    return false;
-  }
-  return (
-    (request.body.reasoning?.effort ?? request.body.reasoning_effort) === 'none' ||
-    request.body.enable_thinking === false || // Alibaba
-    request.body.thinking?.type === 'disabled' // Bytedance
+  removeUnsupportedFields(
+    request as OpenCodeSpecificProperties,
+    ['description', 'usage', 'reasoningEffort'],
+    'scrubOpenCodeSpecificProperties'
   );
-}
-
-/**
- * Strict OpenAI-compatible upstreams reject OpenRouter's top-level `reasoning`
- * object as an unknown parameter, so its effort is carried over as the
- * standard `reasoning_effort` instead. `reasoning: { enabled: false }` maps to
- * `reasoning_effort: 'none'` only for upstreams that accept that value; others,
- * such as Chutes, reject it.
- */
-export function replaceReasoningObjectWithReasoningEffort(
-  request: GatewayRequest,
-  { disableWithNoneEffort = false }: { disableWithNoneEffort?: boolean } = {}
-) {
-  if (request.kind !== 'chat_completions') {
-    return;
-  }
-  const reasoning = request.body.reasoning;
-  const reasoningEffort =
-    reasoning?.effort ??
-    (disableWithNoneEffort && reasoning?.enabled === false ? 'none' : undefined);
-  if (reasoningEffort) {
-    request.body.reasoning_effort ??= reasoningEffort;
-  }
-  delete request.body.reasoning;
 }
 
 export function enableReasoningSummaries(request: GatewayRequest) {
@@ -442,10 +433,12 @@ export function enableReasoningSummaries(request: GatewayRequest) {
     !request.body.thinking.display
   ) {
     request.body.thinking.display = 'summarized';
+    console.debug('[enableReasoningSummaries] enabled Messages thinking summaries');
   }
   if (request.kind === 'responses' && !request.body.reasoning?.summary) {
     // Requested even without a reasoning object: Vercel omits summaries otherwise,
     // although models with mandatory reasoning (e.g. Muse Spark) still reason.
     request.body.reasoning = { ...request.body.reasoning, summary: 'auto' };
+    console.debug('[enableReasoningSummaries] enabled Responses reasoning summaries');
   }
 }

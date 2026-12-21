@@ -1,32 +1,23 @@
+import { CONTROL_PLANE_BRANCH_MODES } from './branch-selection.js';
+import { sessionIdSchema } from './kilo-session-id.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
+import {
+  MAX_MCP_COMMAND_ARGS,
+  MAX_MCP_COMMAND_ARG_LENGTH,
+  MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
+  MAX_MCP_ENV_OR_HEADERS_PER_SERVER,
+  MAX_MCP_PLAINTEXT_BYTES,
+  MAX_MCP_REMOTE_URL_LENGTH,
+  MAX_MCP_SECRET_VALUE_LENGTH,
+  MAX_MCP_SERVERS,
+  MAX_MCP_SERVER_NAME_LENGTH,
+} from './prepare-session-limits.js';
+import {
+  findReservedEnvVarName,
+  MAX_ATTACH_ENV_KEYS,
+  RESERVED_ENV_VARS_MESSAGE,
+} from './runtime-environment.js';
 import { z } from 'zod';
-
-export {
-  MAX_WORKTREE_CHANGES_BYTES,
-  MAX_WORKTREE_CHANGES_FILES,
-  WORKTREE_FILE_SCHEMA_VERSION,
-  MAX_WORKTREE_FILE_BYTES,
-  MAX_WORKTREE_SNAPSHOT_BYTES,
-  MAX_WORKTREE_PATCH_LINES,
-  MAX_WORKTREE_CONTENT_BYTES,
-  MAX_WORKTREE_CONTENT_LINES,
-  worktreeChangesFileSchema,
-  worktreeFileOmissionReasonSchema,
-  worktreeFileRecordSchema,
-  worktreeSnapshotCaptureSchema,
-  sessionGitSummaryPayloadSchema,
-  sessionGitSummaryResultSchema,
-  sessionGitSnapshotPayloadSchema,
-  sessionGitSnapshotResultSchema,
-  type WorktreeChangesFile,
-  type WorktreeFileOmissionReason,
-  type WorktreeFileRecord,
-  type WorktreeSnapshotCapture,
-  type SessionGitSummaryPayload,
-  type SessionGitSummaryResult,
-  type SessionGitSnapshotPayload,
-  type SessionGitSnapshotResult,
-} from './worktree-changes-wire.js';
 
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
 
@@ -104,21 +95,21 @@ export const worktreeDeletePayloadSchema = z
   .object({
     worktreeId: z.templateLiteral(['worktree_', z.uuid()]),
     directory: z.string().min(1).max(1024),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreePrepareDeletionResultSchema = z
   .object({
     prepared: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
 export const worktreeDeleteResultSchema = z
   .object({
     deleted: z.literal(true),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
+    sessionIds: z.array(sessionIdSchema),
   })
   .strict();
 
@@ -132,17 +123,17 @@ export const gitAuthorSchema = z
   })
   .strict();
 
-const sessionAttachMcpValueSchema = z.string().max(8192);
+const sessionAttachMcpValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
 const sessionAttachMcpValuesSchema = z
-  .record(z.string().min(1).max(256), sessionAttachMcpValueSchema)
-  .refine(values => Object.keys(values).length <= 50, {
-    message: 'An MCP server can have at most 50 environment variables or headers',
+  .record(z.string().min(1).max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH), sessionAttachMcpValueSchema)
+  .refine(values => Object.keys(values).length <= MAX_MCP_ENV_OR_HEADERS_PER_SERVER, {
+    message: `An MCP server can have at most ${MAX_MCP_ENV_OR_HEADERS_PER_SERVER} environment variables or headers`,
   });
 const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('local'),
-      command: z.array(z.string().max(8192)).min(1).max(50),
+      command: z.array(z.string().max(MAX_MCP_COMMAND_ARG_LENGTH)).min(1).max(MAX_MCP_COMMAND_ARGS),
       environment: sessionAttachMcpValuesSchema.optional(),
       enabled: z.boolean().optional(),
       timeout: z.number().int().positive().max(3_600_000).optional(),
@@ -151,7 +142,7 @@ const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('remote'),
-      url: z.string().url().max(4096),
+      url: z.string().url().max(MAX_MCP_REMOTE_URL_LENGTH),
       headers: sessionAttachMcpValuesSchema.optional(),
       enabled: z.boolean().optional(),
       timeout: z.number().int().positive().max(3_600_000).optional(),
@@ -159,25 +150,58 @@ const sessionAttachMcpServerSchema = z.discriminatedUnion('type', [
     .strict(),
 ]);
 export const sessionAttachMcpServersSchema = z
-  .record(z.string().min(1).max(100), sessionAttachMcpServerSchema)
-  .refine(servers => Object.keys(servers).length <= 20, {
-    message: 'A session can have at most 20 MCP servers',
+  .record(z.string().min(1).max(MAX_MCP_SERVER_NAME_LENGTH), sessionAttachMcpServerSchema)
+  .refine(servers => Object.keys(servers).length <= MAX_MCP_SERVERS, {
+    message: `A session can have at most ${MAX_MCP_SERVERS} MCP servers`,
   })
-  .refine(servers => new TextEncoder().encode(JSON.stringify(servers)).byteLength <= 80 * 1024, {
-    message: 'Serialized MCP configuration exceeds the 80 KiB limit',
+  .refine(
+    servers =>
+      new TextEncoder().encode(JSON.stringify(servers)).byteLength <= MAX_MCP_PLAINTEXT_BYTES,
+    { message: 'Serialized MCP configuration exceeds the 80 KiB limit' }
+  );
+
+/**
+ * The attach env starts from the stored profile env and carries the credential
+ * names the preparation adds, so the cap is the profile cap plus those names.
+ * Reserved names are the platform's: the workspace path, session home and pnpm
+ * store are computed from them.
+ */
+const sessionAttachEnvSchema = z
+  .record(z.string().max(256), z.string().max(8192))
+  .refine(obj => Object.keys(obj).length <= MAX_ATTACH_ENV_KEYS, {
+    message: `Maximum ${MAX_ATTACH_ENV_KEYS} environment variables allowed`,
+  })
+  .refine(obj => findReservedEnvVarName(Object.keys(obj)) === undefined, {
+    message: RESERVED_ENV_VARS_MESSAGE,
   });
+
+/**
+ * Branch selection shared by the route spec, a workspace root and an attach
+ * payload. `branch` is absent when the session works on the repository default
+ * branch; `requestedBranch` keeps the branch asked for at admission, so the
+ * auto-commit main/master guard does not treat an observed switch as consent.
+ */
+export const branchSelectionFields = {
+  branch: z.string().min(1).max(256).optional(),
+  requestedBranch: z.string().min(1).max(256).optional(),
+  /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
+  branchMode: z.enum(CONTROL_PLANE_BRANCH_MODES).optional(),
+  /** Stacked workspace base branch, when the session starts from one. */
+  baseBranch: z.string().min(1).max(256).optional(),
+  baseSha: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
+};
 
 export const sessionAttachPayloadSchema = z
   .object({
     captureNativeRuntimeId: z.literal(true).optional(),
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base: the branch the working branch starts from. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The resolved commit the working branch starts from. */
-    baseSha: z
+    ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
@@ -209,7 +233,7 @@ export const sessionAttachPayloadSchema = z
       })
       .strict()
       .optional(),
-    env: z.record(z.string().max(256), z.string().max(8192)).optional(),
+    env: sessionAttachEnvSchema.optional(),
     mcp: sessionAttachMcpServersSchema.optional(),
     setupCommands: setupCommandsSchema.optional(),
     startCommands: setupCommandsSchema.optional(),

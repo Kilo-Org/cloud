@@ -36,7 +36,9 @@ export class MilvusIndexStorage {
     const filter = `organization_id == "${escapeFilterValue(params.organizationId)}" && project_id == "${escapeFilterValue(params.projectId)}" && git_branch == "${escapeFilterValue(params.gitBranch)}" && file_path == "${escapeFilterValue(params.filePath)}"`;
 
     const start = Date.now();
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
@@ -75,14 +77,12 @@ export class MilvusIndexStorage {
     const filter = filterParts.join(' && ');
 
     const start = Date.now();
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
-
-    console.log(
-      `[milvus] - deleted ${params.filePaths?.length || 0} files in ${Date.now() - start}ms`
-    );
 
     const manifestConditions = [
       params.organizationId
@@ -99,9 +99,23 @@ export class MilvusIndexStorage {
       manifestConditions.push(inArray(code_indexing_manifest.file_path, params.filePaths));
     }
 
-    await db.delete(code_indexing_manifest).where(and(...manifestConditions));
+    const result = await db.delete(code_indexing_manifest).where(and(...manifestConditions));
+    const deletedFiles = result.rowCount ?? 0;
+    console.log(`[milvus] - deleted ${deletedFiles} files in ${Date.now() - start}ms`);
 
-    return params.filePaths?.length || 0;
+    return deletedFiles;
+  }
+
+  /** Removes every vector point belonging to one code-index organization. */
+  async deleteOrganizationIndex(organizationId: string): Promise<void> {
+    const filter = `organization_id == "${escapeFilterValue(organizationId)}"`;
+
+    await (
+      await getMilvusClient()
+    ).delete({
+      collection_name: this.collectionName,
+      filter,
+    });
   }
 
   async deleteByOrganizationBeforeDate(params: {
@@ -112,7 +126,9 @@ export class MilvusIndexStorage {
     const beforeTimestamp = params.beforeDate.getTime();
     const filter = `organization_id == "${escapeFilterValue(params.organizationId)}" && created_at < ${beforeTimestamp}`;
 
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
@@ -154,7 +170,9 @@ export class MilvusIndexStorage {
     });
 
     const start = Date.now();
-    await getMilvusClient().upsert({
+    await (
+      await getMilvusClient()
+    ).upsert({
       collection_name: this.collectionName,
       data,
     });
@@ -184,7 +202,9 @@ export class MilvusIndexStorage {
 
     // Fetch more results than needed to allow for grouping by file_path
     const start = Date.now();
-    const searchResults = await getMilvusClient().search({
+    const searchResults = await (
+      await getMilvusClient()
+    ).search({
       collection_name: this.collectionName,
       data: [embedding],
       limit: 200,

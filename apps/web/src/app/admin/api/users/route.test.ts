@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { blacklisted_domains } from '@kilocode/db/schema';
+import { blacklisted_domains, user_admin_notes } from '@kilocode/db/schema';
 import type { UsersApiResponse } from '@/types/admin';
 import { GET } from './route';
 
@@ -38,5 +38,153 @@ describe('GET /admin/api/users', () => {
       [subdomain.id]: true,
       [lookalike.id]: false,
     });
+  });
+
+  it('omits credential and token columns from every returned user', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const appStoreAccountToken = crypto.randomUUID();
+    const target = await insertTestUser({
+      google_user_email: 'target@example.com',
+      api_token_pepper: 'route-test-api-pepper',
+      web_session_pepper: 'route-test-web-pepper',
+      app_store_account_token: appStoreAccountToken,
+    });
+
+    const response = await GET(new NextRequest('http://localhost:3000/admin/api/users?limit=100'));
+    const body = (await response.json()) as UsersApiResponse;
+
+    expect(response.status).toBe(200);
+    expect(body.users.map(user => user.id)).toContain(target.id);
+    for (const user of body.users) {
+      expect(user).not.toHaveProperty('api_token_pepper');
+      expect(user).not.toHaveProperty('web_session_pepper');
+      expect(user).not.toHaveProperty('app_store_account_token');
+    }
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain('route-test-api-pepper');
+    expect(serialized).not.toContain('route-test-web-pepper');
+    expect(serialized).not.toContain(appStoreAccountToken);
+  });
+
+  it('matches notesSearch on note_content and blocked_reason via EXISTS', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const noteOnly = await insertTestUser({ google_user_email: 'note@example.com' });
+    const blockedOnly = await insertTestUser({
+      google_user_email: 'blocked@example.com',
+      blocked_reason: 'Account flagged for Widget abuse',
+    });
+    const both = await insertTestUser({
+      google_user_email: 'both@example.com',
+      blocked_reason: 'Widget related block',
+    });
+    const unrelated = await insertTestUser({ google_user_email: 'other@example.com' });
+
+    await db.insert(user_admin_notes).values([
+      { kilo_user_id: noteOnly.id, note_content: 'Suspicious widget activity' },
+      { kilo_user_id: both.id, note_content: 'widget note one' },
+      { kilo_user_id: both.id, note_content: 'another WIDGET note' },
+    ]);
+
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?notesSearch=widget&limit=100')
+      );
+      const body = (await response.json()) as UsersApiResponse;
+
+      expect(response.status).toBe(200);
+      expect(body.users.map(user => user.id).sort()).toEqual(
+        [noteOnly.id, blockedOnly.id, both.id].sort()
+      );
+      expect(body.pagination.total).toBe(3);
+      expect(body.users.some(user => user.id === unrelated.id)).toBe(false);
+
+      const capturedSql = (querySpy.mock.calls as unknown as unknown[][]).map(call => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          return String((first as { text?: unknown }).text ?? '');
+        }
+        return '';
+      });
+      expect(
+        capturedSql.some(
+          sqlText => /select\s+distinct/i.test(sqlText) && /"?user_admin_notes"?/i.test(sqlText)
+        )
+      ).toBe(false);
+      const userQueries = capturedSql.filter(sqlText => /from\s+"?kilocode_users"?/i.test(sqlText));
+      expect(userQueries.length).toBeGreaterThanOrEqual(2);
+      expect(
+        userQueries.some(
+          sqlText => /exists\s*\(/i.test(sqlText) && /"?user_admin_notes"?/i.test(sqlText)
+        )
+      ).toBe(true);
+      expect(
+        userQueries.some(sqlText => /"?kilocode_users"?\."?id"?\s+in\s*\(/i.test(sqlText))
+      ).toBe(false);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('returns no users when notesSearch matches nothing', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const target = await insertTestUser({ google_user_email: 'target@example.com' });
+    await db
+      .insert(user_admin_notes)
+      .values({ kilo_user_id: target.id, note_content: 'ordinary note' });
+
+    const response = await GET(
+      new NextRequest('https://example.test/admin/api/users?notesSearch=no-such-term')
+    );
+    const body = (await response.json()) as UsersApiResponse;
+
+    expect(response.status).toBe(200);
+    expect(body.users).toEqual([]);
+    expect(body.pagination.total).toBe(0);
+  });
+
+  it('composes notesSearch with blockedStatus and pagination', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const unblockedMatch = await insertTestUser({ google_user_email: 'unblocked@example.com' });
+    const blockedMatch = await insertTestUser({
+      google_user_email: 'blocked@example.com',
+      blocked_reason: 'blocked for widget',
+    });
+    await db.insert(user_admin_notes).values([
+      { kilo_user_id: unblockedMatch.id, note_content: 'widget note' },
+      { kilo_user_id: blockedMatch.id, note_content: 'widget note' },
+    ]);
+
+    const url = new URL('https://example.test/admin/api/users');
+    url.search = new URLSearchParams({
+      notesSearch: 'widget',
+      blockedStatus: 'not_blocked',
+      page: '1',
+      limit: '1',
+    }).toString();
+    const response = await GET(new NextRequest(url));
+    const body = (await response.json()) as UsersApiResponse;
+
+    expect(response.status).toBe(200);
+    expect(body.users.map(user => user.id)).toEqual([unblockedMatch.id]);
+    expect(body.pagination).toMatchObject({ page: 1, limit: 1, total: 1, totalPages: 1 });
   });
 });

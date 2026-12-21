@@ -1,66 +1,40 @@
-import { z } from 'zod';
 import type { AgentConversationEvent } from './agent-conversation';
+import { isViewportScreenshotValue } from './agent-tool-output';
 
-type ToolCallEvent = Extract<AgentConversationEvent, { readonly type: 'tool-call' }>;
-type ToolResultEvent = Extract<AgentConversationEvent, { readonly type: 'tool-result' }>;
-
-const viewportScreenshotValueSchema = z.looseObject({
-  dataUrl: z.string().startsWith('data:image/'),
-  mediaType: z.string(),
-});
-
-// The persisted counterpart of a screenshot result: dataUrl stripped, mediaType + note kept.
-const persistedScreenshotStubSchema = z
-  .looseObject({
-    mediaType: z.string(),
-    note: z.string(),
-  })
-  .refine(value => !('dataUrl' in value));
-
-export const isViewportScreenshotValue = (
-  value: unknown
-): value is { readonly mediaType: string; readonly dataUrl: string } =>
-  viewportScreenshotValueSchema.safeParse(value).success;
-
-export const isPersistedScreenshotStub = (
-  value: unknown
-): value is { readonly mediaType: string; readonly note: string } =>
-  persistedScreenshotStubSchema.safeParse(value).success;
-
-const toPersistedToolResult = (
-  event: ToolResultEvent,
-  toolCall: ToolCallEvent | undefined
-): ToolResultEvent => {
-  if (
-    event.ok &&
-    toolCall?.name === 'kilo_browser_take_screenshot' &&
-    isViewportScreenshotValue(event.value)
-  ) {
-    return {
-      ...event,
-      value: {
-        mediaType: event.value.mediaType,
-        note: 'Viewport screenshot omitted from persisted history.',
-      },
-    };
-  }
-
-  return event;
-};
+export { isPersistedScreenshotStub, isViewportScreenshotValue } from './agent-tool-output';
 
 export const toPersistedConversationEvents = (
   events: AgentConversationEvent[]
 ): AgentConversationEvent[] => {
-  const toolCallsById = new Map<string, ToolCallEvent>();
+  let result: AgentConversationEvent[] | undefined = undefined;
+  let screenshotCallIds: Set<string> | undefined = undefined;
 
-  return events.map(event => {
+  for (const [index, event] of events.entries()) {
     if (event.type === 'tool-call') {
-      toolCallsById.set(event.id, event);
-      return event;
+      if (event.name === 'kilo_browser_take_screenshot') {
+        screenshotCallIds ??= new Set();
+        screenshotCallIds.add(event.id);
+      } else {
+        screenshotCallIds?.delete(event.id);
+      }
+    } else if (
+      event.type === 'tool-result' &&
+      event.ok &&
+      screenshotCallIds?.has(event.toolCallId) === true
+    ) {
+      const { value } = event;
+      if (isViewportScreenshotValue(value)) {
+        result ??= [...events];
+        result[index] = {
+          ...event,
+          value: {
+            mediaType: value.mediaType,
+            note: 'Viewport screenshot omitted from persisted history.',
+          },
+        };
+      }
     }
+  }
 
-    return event.type === 'tool-result'
-      ? toPersistedToolResult(event, toolCallsById.get(event.toolCallId))
-      : event;
-  });
+  return result ?? events;
 };

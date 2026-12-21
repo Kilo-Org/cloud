@@ -31,7 +31,7 @@ it.each([false, true])(
       throw Object.assign(new Error('synthetic-private-error-content'), { retryable });
     });
     await expect(publishNotification(testEnv, userID, event)).resolves.toBeUndefined();
-    expect(get).toHaveBeenCalledTimes(retryable ? 3 : 1);
+    expect(get).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith('Session sync notification delivery failed', {
       type: 'session.created',
       errorClass: 'Error',

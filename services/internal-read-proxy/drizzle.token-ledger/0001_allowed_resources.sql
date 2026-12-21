@@ -1,0 +1,1 @@
+ALTER TABLE `read_proxy_token` ADD `allowed_resources` text;

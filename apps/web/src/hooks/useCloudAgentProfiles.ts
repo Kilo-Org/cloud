@@ -2,131 +2,45 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AgentConfig } from '@kilocode/db/schema-types';
+import type {
+  CombinedProfilesResult as CanonicalCombinedProfilesResult,
+  ProfileAgentResponse,
+  ProfileCommandResponse,
+  ProfileInstructionResponse,
+  ProfileKiloCommandResponse,
+  ProfileMcpServerResponse,
+  ProfileOwnerType,
+  ProfileResponse,
+  ProfileSkillResponse,
+  ProfileSummary,
+  ProfileSummaryWithOwner,
+  ProfileVarResponse,
+} from '@kilocode/cloud-agent-profile';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useInvalidateCloudAgentSettings } from './useCloudAgentSettings';
 
-// Owner type for profiles
-export type ProfileOwnerType = 'organization' | 'user';
-
 // Types from the tRPC router outputs
-export type ProfileSummary = {
-  id: string;
-  name: string;
-  description: string | null;
-  isDefault: boolean;
-  createdAt: string;
-  updatedAt: string;
-  varCount: number;
-  commandCount: number;
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  kiloCommandCount: number;
-  instructionCount: number;
-};
+export type { ProfileOwnerType, ProfileSummary, ProfileSummaryWithOwner };
 
-// Profile summary with owner type for combined listings
-export type ProfileSummaryWithOwner = ProfileSummary & {
-  ownerType: ProfileOwnerType;
-};
+export type ProfileVar = ProfileVarResponse;
 
-export type ProfileVar = {
-  key: string;
-  value: string;
-  isSecret: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
+export type ProfileCommand = ProfileCommandResponse;
 
-export type ProfileCommand = {
-  sequence: number;
-  command: string;
-};
+export type ProfileMcpServer = ProfileMcpServerResponse;
 
-export type ProfileMcpServer = {
-  id: string;
-  name: string;
-  type: 'local' | 'remote';
-  enabled: boolean;
-  timeout: number | null;
-  /** env/header values are returned masked (never plaintext/ciphertext). */
-  config:
-    | { command: string[]; environment?: Record<string, string> }
-    | { url: string; headers?: Record<string, string> };
-  createdAt: string;
-  updatedAt: string;
-};
+export type ProfileSkill = ProfileSkillResponse;
 
-export type ProfileSkill = {
-  id: string;
-  name: string;
-  description: string | null;
-  sourceType: 'marketplace' | 'custom' | 'skills-sh';
-  sourceUrl: string | null;
-  rawMarkdown: string;
-  /** Companion files (excluding SKILL.md). Relative path → content. */
-  files: Record<string, string>;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
+export type ProfileAgent = ProfileAgentResponse;
 
-export type ProfileAgent = {
-  id: string;
-  slug: string;
-  name: string;
-  config: AgentConfig;
-  createdAt: string;
-  updatedAt: string;
-};
+export type ProfileKiloCommand = ProfileKiloCommandResponse;
 
-export type ProfileKiloCommand = {
-  id: string;
-  name: string;
-  description: string | null;
-  template: string;
-  agent: string | null;
-  model: string | null;
-  subtask: boolean;
-  enabled: boolean;
-  sortOrder: number;
-  createdAt: string;
-  updatedAt: string;
-};
+export type ProfileInstruction = ProfileInstructionResponse;
 
-export type ProfileInstruction = {
-  id: string;
-  name: string;
-  content: string;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type ProfileDetails = {
-  id: string;
-  name: string;
-  description: string | null;
-  isDefault: boolean;
-  createdAt: string;
-  updatedAt: string;
-  lastUsedAt: string | null;
-  vars: ProfileVar[];
-  commands: ProfileCommand[];
-  mcpServers: ProfileMcpServer[];
-  skills: ProfileSkill[];
-  agents: ProfileAgent[];
-  kiloCommands: ProfileKiloCommand[];
-  instructions: ProfileInstruction[];
-};
+export type ProfileDetails = ProfileResponse;
 
 // Combined profiles result for org context
-export type CombinedProfilesResult = {
-  orgProfiles: ProfileSummaryWithOwner[];
-  personalProfiles: ProfileSummaryWithOwner[];
-  effectiveDefaultId: string | null;
+export type CombinedProfilesResult = CanonicalCombinedProfilesResult & {
   /** Convenience: all profiles with org profiles first, then personal */
   allProfiles: ProfileSummaryWithOwner[];
 };

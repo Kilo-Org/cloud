@@ -8,7 +8,7 @@ import type {
   OpenRouterModel,
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-import type { OpenRouterModel as CatalogModel } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 const SONNET = 'anthropic/claude-sonnet-5';
@@ -49,8 +49,8 @@ function snapshotModel(
 function catalogModel(
   id: string,
   name: string,
-  pricing: CatalogModel['pricing'] = { prompt: '-1', completion: '-1' }
-): CatalogModel {
+  pricing: OpenRouterCatalogModel['pricing'] = { prompt: '-1', completion: '-1' }
+): OpenRouterCatalogModel {
   return {
     id,
     name,
@@ -77,6 +77,54 @@ function storedModel(id: string, aliasTarget?: string): GatewayModelWithEndpoint
 }
 
 describe('injectVirtualModels', () => {
+  test('keeps a free alias on the virtual provider when only the paid endpoint is listed', () => {
+    const alias = `${SONNET_LATEST}:free`;
+    const providerModelData = [{ provider: provider('paid'), models: [snapshotModel(SONNET)] }];
+    injectVirtualModels({
+      providerModelData,
+      catalogModels: [catalogModel(alias, 'Latest (free)', { prompt: '0', completion: '0' })],
+      storedModels: { [alias]: storedModel(alias, `${SONNET}:free`) },
+      unavailableModelIds: new Set(),
+    });
+    expect(providerModelData[0]?.models).toHaveLength(1);
+    expect(providerModelData[1]).toMatchObject({
+      provider: VIRTUAL_PROVIDER,
+      models: [{ slug: SONNET_LATEST, endpoint: { variant: 'free', is_free: true } }],
+    });
+  });
+
+  test.each(['free', 'tee'])(
+    'copies the exact :%s endpoint even alongside a standard alias',
+    variant => {
+      const alias = `${SONNET_LATEST}:${variant}`;
+      const endpoint = {
+        variant,
+        is_free: variant === 'free',
+        pricing: { prompt: '0', completion: '0' },
+      };
+      const standard = [snapshotModel(SONNET)];
+      const both = [snapshotModel(SONNET), snapshotModel(SONNET, endpoint)];
+      const variantOnly = [snapshotModel(SONNET, endpoint)];
+      injectVirtualModels({
+        providerModelData: [
+          { provider: provider('standard'), models: standard },
+          { provider: provider('both'), models: both },
+          { provider: provider('variant'), models: variantOnly },
+        ],
+        catalogModels: [catalogModel(SONNET_LATEST, 'Latest'), catalogModel(alias, 'Variant')],
+        storedModels: {
+          [SONNET_LATEST]: storedModel(SONNET_LATEST, SONNET),
+          [alias]: storedModel(alias, `${SONNET}:${variant}`),
+        },
+        unavailableModelIds: new Set(),
+      });
+      expect(standard.map(m => m.name)).toEqual([SONNET, 'Latest']);
+      expect(both.map(m => m.name)).toEqual([SONNET, SONNET, 'Latest', 'Variant']);
+      expect(variantOnly.at(-1)).toMatchObject({ slug: SONNET_LATEST, name: 'Variant', endpoint });
+      expect(both.at(-1)?.endpoint).not.toBe(both[1]?.endpoint);
+    }
+  );
+
   test('lists a latest alias under every provider that serves its standard target', () => {
     const providerModelData = [
       { provider: provider('anthropic'), models: [snapshotModel(SONNET)] },
@@ -150,6 +198,7 @@ describe('injectVirtualModels', () => {
         updated_at: new Date(1_790_000_000_000).toISOString(),
         endpoint: {
           provider_display_name: 'Virtual',
+          openrouter_required: true,
           is_free: false,
           pricing: { prompt: '-1', completion: '-1' },
         },
@@ -158,6 +207,7 @@ describe('injectVirtualModels', () => {
         slug: 'openrouter/free',
         endpoint: {
           provider_display_name: 'Virtual',
+          openrouter_required: true,
           is_free: true,
           pricing: { prompt: '0', completion: '0' },
           data_policy: { training: true, retainsPrompts: true },

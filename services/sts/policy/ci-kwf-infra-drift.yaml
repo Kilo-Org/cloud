@@ -1,0 +1,15 @@
+# Kilo-Org/kilo-workflow's infra-drift.yml on main, in the production GitHub environment.
+# The repository issues the immutable subject, so there is no legacySubject.
+workload: ci-kwf-infra-drift
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main]
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]

@@ -1,15 +1,18 @@
 import { z } from 'zod';
-import { backgroundActivityInventorySchema } from '@kilocode/session-ingest-contracts';
+import {
+  agentBoardSchema,
+  backgroundActivityInventorySchema,
+} from '@kilocode/session-ingest-contracts';
 import type {
   ControlPlaneControlResult,
   ControlPlaneNativeOperation,
 } from '../shared/control-plane-protocol.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   projectPublicStructuredPaths,
+  PUBLIC_STRUCTURED_PATH_KEYS,
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 
@@ -21,13 +24,14 @@ import {
  */
 
 const MAX_PUBLIC_NATIVE_JSON_BYTES = 8 * 1024 * 1024;
+const textEncoder = new TextEncoder();
 const MAX_NATIVE_MESSAGE_WINDOW = 100;
 const MAX_NATIVE_STATUSES = 1_000;
 /**
  * Keys that name a private workspace location. They are dropped rather than
  * rewritten: no public response should point at a sandbox path it cannot use.
  */
-const PRIVATE_PATH_KEYS = new Set(['path', 'cwd', 'root', 'directory', 'worktree']);
+const PRIVATE_PATH_KEYS = PUBLIC_STRUCTURED_PATH_KEYS;
 
 const todoSchema = z
   .object({
@@ -64,7 +68,7 @@ const nativePartSchema = z.object({ sessionID: z.string().min(1) }).passthrough(
 const nativePartsSchema = z.array(nativePartSchema);
 
 export type NativeReadOutcome =
-  | { kind: 'ok'; body: unknown }
+  | { kind: 'ok'; body: unknown; encodedBody: Uint8Array<ArrayBuffer> }
   | { kind: 'too_large' }
   | { kind: 'not_ready'; message: string }
   | { kind: 'failed'; code: string; message: string; retryable: boolean };
@@ -104,9 +108,9 @@ function withoutPrivatePaths(value: unknown): unknown {
 }
 
 function bounded(publicValue: unknown): NativeReadOutcome {
-  const bytes = new TextEncoder().encode(JSON.stringify(publicValue)).length;
-  if (bytes > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
-  return { kind: 'ok', body: publicValue };
+  const encodedBody = textEncoder.encode(JSON.stringify(publicValue)) as Uint8Array<ArrayBuffer>;
+  if (encodedBody.byteLength > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
+  return { kind: 'ok', body: publicValue, encodedBody };
 }
 
 /** A collection read answers an empty list when the runtime reports nothing. */
@@ -160,6 +164,12 @@ function parseNativeResult(
         ? bounded(parsed.data)
         : invalidNativeResult();
     }
+    case 'session.board': {
+      const parsed = agentBoardSchema.safeParse(value);
+      return parsed.success && parsed.data.ownerSessionID === kiloSessionId
+        ? bounded(parsed.data)
+        : invalidNativeResult();
+    }
     case 'session.get':
       return sessionPublicShape(value, kiloSessionId);
     case 'session.messages':
@@ -208,11 +218,7 @@ export type DefaultNativeLiveReaderDeps = {
 /** Production reader: one allowlisted read on the Session DO; never wakes compute. */
 export function defaultNativeLiveReader(deps: DefaultNativeLiveReaderDeps): NativeLiveReader {
   return operation =>
-    withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneControlResult>(
-      () => getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId),
-      stub => stub.kiloRequest(operation),
-      'kiloRequest'
-    );
+    getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId).kiloRequest(operation);
 }
 
 /**
@@ -242,7 +248,11 @@ export async function readNativeLiveOperation(
     };
   }
   if (!result.ok) {
-    if (result.error.code === 'not_ready' || result.error.code === 'not_found') {
+    if (
+      result.error.code === 'not_ready' ||
+      result.error.code === 'not_found' ||
+      result.error.code === 'runtime_offline'
+    ) {
       return { kind: 'not_ready', message: result.error.message };
     }
     if (result.error.code === 'too_large') return { kind: 'too_large' };

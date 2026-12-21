@@ -7,7 +7,7 @@ set -uo pipefail
 #
 # Services:
 #   1. Root (Next.js)           — port 3000
-#   2. Session Worker           — port 8800  (inspector 9230)
+#   2. Session Worker           — port 8821  (inspector 9230)
 #   3. Review Worker            — port 8789  (inspector 9231)
 #   4. Agent Next Worker        — port 8794  (inspector 9232)
 #
@@ -110,7 +110,7 @@ if [ "$SKIP_ROOT" = false ]; then
 fi
 
 start_service "$CLOUD_DIR/services/session-ingest" "session" "$YELLOW" \
-  pnpm exec wrangler dev --inspector-port 9230
+  pnpm run dev --inspector-port 9230
 
 start_service "$CLOUD_DIR/services/code-review-infra" "review" "$BLUE" \
   pnpm exec wrangler dev --inspector-port 9231

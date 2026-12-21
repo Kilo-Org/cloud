@@ -152,7 +152,7 @@ export function CouncilSpecialistPicker({
                         })
                       }
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger className="min-h-11 w-full focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

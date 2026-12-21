@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- a mounted case per card state: every option shape, the custom answer's selection, the keyboard and geometry rules, and the remembered answer the notification hands over */
 import { createElement } from 'react';
 import { MockTextInput } from '@/test/native-input.test-helpers';
 import { act, TestRenderer } from '@/test/renderer';
@@ -26,9 +27,6 @@ vi.mock('expo-haptics', () => ({
   impactAsync: vi.fn(),
   ImpactFeedbackStyle: { Light: 'light' },
 }));
-vi.mock('@/components/ui/icons', () => ({
-  Check: 'Check',
-}));
 vi.mock('@/components/ui/button', () => ({
   Button: 'Button',
 }));
@@ -36,16 +34,14 @@ vi.mock('@/components/ui/text', () => ({
   Text: 'Text',
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useMutedDisabledInk: () => '#fff',
   useThemeColors: () => ({ primaryForeground: '#ffffff', mutedForeground: '#6F6A61' }),
 }));
 vi.mock('@/lib/a11y/announce', () => a11yMocks);
 
-// Custom answer selection contract (final cumulative r7):
-// - Multiple choice: the custom choice is a checkbox. Re-activating it
-//   unchecks it, and clearing its text also unchecks it so it never reads as
-//   selected with no content.
-// - Single choice: the custom choice is a radio that stays selected on
-//   re-activation, and picking a preset option deselects it.
+// Custom answer contract: the field is the custom option. Typing chooses it and
+// clearing the text drops it; a single-choice preset press replaces it. The
+// field states its choice in its accessible name, as the preset options do.
 
 type Question = {
   question: string;
@@ -55,13 +51,15 @@ type Question = {
   custom?: boolean;
 };
 
-function makeQuestion(overrides: { multiple?: boolean; custom?: boolean } = {}): Question[] {
+function makeQuestion(
+  overrides: { multiple?: boolean; custom?: boolean; description?: string } = {}
+): Question[] {
   return [
     {
       question: 'How should the agent proceed?',
       header: 'Agent needs input',
       options: [
-        { label: 'Continue', description: '' },
+        { label: 'Continue', description: overrides.description ?? '' },
         { label: 'Stop', description: '' },
       ],
       multiple: overrides.multiple ?? false,
@@ -70,20 +68,25 @@ function makeQuestion(overrides: { multiple?: boolean; custom?: boolean } = {}):
   ];
 }
 
+const DESCRIBED = makeQuestion({ description: 'Deploy to production' });
+
 type Renderer = TestRenderer.ReactTestRenderer;
 
-async function renderCard(questions: Question[]): Promise<Renderer> {
+type CardProps = {
+  questions: Question[];
+  onAnswer: (answers: string[][]) => void;
+  initialAnswer?: string | null;
+};
+
+async function renderCard(
+  questions: Question[],
+  onAnswer: (answers: string[][]) => void = () => undefined,
+  initialAnswer: string | null = null
+): Promise<Renderer> {
   const holder: { current?: Renderer } = {};
   await act(async () => {
     await Promise.resolve();
-    holder.current = TestRenderer.create(
-      createElement(QuestionCard, {
-        questions,
-        onAnswer: () => undefined,
-        onReject: () => undefined,
-        requestId: 'question-req-1',
-      })
-    );
+    holder.current = TestRenderer.create(cardElement({ questions, onAnswer, initialAnswer }));
   });
   const renderer = holder.current;
   if (renderer === undefined) {
@@ -92,16 +95,23 @@ async function renderCard(questions: Question[]): Promise<Renderer> {
   return renderer;
 }
 
-function customChoice(
-  root: TestRenderer.ReactTestInstance
-): TestRenderer.ReactTestInstance | undefined {
-  return root.findAll(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === 'Pressable' &&
-      node.props.accessibilityLabel === 'Type your own answer'
-  )[0];
+function cardElement({ questions, onAnswer, initialAnswer }: CardProps) {
+  return createElement(QuestionCard, {
+    questions,
+    onAnswer,
+    onReject: () => undefined,
+    requestId: 'question-req-1',
+    initialAnswer,
+  });
 }
+
+function updateCard(renderer: Renderer, props: CardProps): void {
+  act(() => {
+    renderer.update(cardElement(props));
+  });
+}
+
+const CUSTOM_OPTION = 'Type your own answer';
 
 function customInput(
   root: TestRenderer.ReactTestInstance
@@ -139,12 +149,11 @@ function press(node: TestRenderer.ReactTestInstance | undefined): void {
 }
 
 function customChoiceChecked(root: TestRenderer.ReactTestInstance): boolean {
-  const choice = customChoice(root);
-  if (!choice) {
-    throw new Error('custom choice not found');
+  const label = customInput(root)?.props.accessibilityLabel;
+  if (label !== CUSTOM_OPTION && label !== `${CUSTOM_OPTION}, selected`) {
+    throw new Error(`custom field has an unexpected name: ${String(label)}`);
   }
-  const props = choice.props as { accessibilityState?: { checked?: boolean } };
-  return props.accessibilityState?.checked === true;
+  return label === `${CUSTOM_OPTION}, selected`;
 }
 
 function typeCustomText(root: TestRenderer.ReactTestInstance, text: string): void {
@@ -155,6 +164,21 @@ function typeCustomText(root: TestRenderer.ReactTestInstance, text: string): voi
   act(() => {
     (input.props.onChangeText as (text: string) => void)(text);
   });
+}
+
+/** The card's submit CTA, the button that submits the answers. */
+function submitAction(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance {
+  return root.find(
+    node =>
+      typeof node.type === 'string' &&
+      (node.type as string) === 'Button' &&
+      node.findAll(
+        child =>
+          typeof child.type === 'string' &&
+          (child.type as string) === 'Text' &&
+          child.children.includes('Send answers')
+      ).length > 0
+  );
 }
 
 /** The row of text lines rendered inside one preset option button. */
@@ -181,58 +205,87 @@ describe('QuestionCard custom answer selection', () => {
     vi.useRealTimers();
   });
 
-  it('unchecks the custom answer when re-activated for multiple choice', async () => {
+  it('chooses a multi-choice custom answer while its field holds text', async () => {
     const renderer = await renderCard(makeQuestion({ multiple: true }));
-
-    press(customChoice(renderer.root));
-    expect(customChoiceChecked(renderer.root)).toBe(true);
-
-    press(customChoice(renderer.root));
     expect(customChoiceChecked(renderer.root)).toBe(false);
-  });
-
-  it('unchecks the custom answer when its text is cleared for multiple choice', async () => {
-    const renderer = await renderCard(makeQuestion({ multiple: true }));
 
     typeCustomText(renderer.root, 'Manual input');
     expect(customChoiceChecked(renderer.root)).toBe(true);
-
     typeCustomText(renderer.root, '');
     expect(customChoiceChecked(renderer.root)).toBe(false);
   });
 
-  it('keeps the custom answer selected when re-activated for single choice', async () => {
-    const renderer = await renderCard(makeQuestion({ multiple: false }));
+  it('renders the custom answer as one field, with no second control that repeats it', async () => {
+    const renderer = await renderCard(makeQuestion());
 
-    press(customChoice(renderer.root));
-    expect(customChoiceChecked(renderer.root)).toBe(true);
-
-    press(customChoice(renderer.root));
-    expect(customChoiceChecked(renderer.root)).toBe(true);
+    expect(renderer.root.findAll(node => node.props.accessibilityRole === 'radio')).toHaveLength(0);
+    const named = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        typeof node.props.accessibilityLabel === 'string' &&
+        (node.props.accessibilityLabel as string).startsWith(CUSTOM_OPTION)
+    );
+    expect(named).toHaveLength(1);
+    expect(named[0]).toBe(customInput(renderer.root));
+    expect(customInput(renderer.root)?.props.placeholder).toBe('Type your own answer…');
   });
 
-  it('deselects the custom answer when a single-choice preset option is picked', async () => {
-    const renderer = await renderCard(makeQuestion({ multiple: false }));
+  it('pressing a preset after typing replaces the custom field instead of leaving text the card will not send', async () => {
+    // Regression: the preset press left the typed text the payload dropped.
+    let submitted: string[][] = [];
+    const renderer = await renderCard(makeQuestion({ multiple: false }), answers => {
+      submitted = answers;
+    });
+    const inputBefore = customInput(renderer.root);
 
-    press(customChoice(renderer.root));
+    typeCustomText(renderer.root, 'deploy staging');
     expect(customChoiceChecked(renderer.root)).toBe(true);
 
     press(optionButton(renderer.root, 'Continue'));
     expect(customChoiceChecked(renderer.root)).toBe(false);
+
+    // A new field instance starts from its empty default.
+    const inputAfter = customInput(renderer.root);
+    expect(inputAfter).not.toBe(inputBefore);
+    expect(inputAfter?.props.defaultValue).toBe('');
+
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['Continue']]);
+  });
+
+  it('submits the typed single-choice answer', async () => {
+    let submitted: string[][] = [];
+    const renderer = await renderCard(makeQuestion({ multiple: false }), answers => {
+      submitted = answers;
+    });
+
+    typeCustomText(renderer.root, 'deploy staging');
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['deploy staging']]);
+  });
+
+  it('keeps a chosen preset when the custom field is emptied', async () => {
+    // Regression: empty custom text cleared the whole answer, so a space removed
+    // the preset the card would have submitted.
+    let submitted: string[][] = [];
+    const renderer = await renderCard(makeQuestion({ multiple: false }), answers => {
+      submitted = answers;
+    });
+
+    press(optionButton(renderer.root, 'Continue'));
+    typeCustomText(renderer.root, ' ');
+
+    press(submitAction(renderer.root));
+    expect({ checked: customChoiceChecked(renderer.root), submitted }).toEqual({
+      checked: false,
+      submitted: [['Continue']],
+    });
   });
 
   it('renders an option description as a subtitle under its label', async () => {
-    const renderer = await renderCard([
-      {
-        question: 'How should the agent proceed?',
-        header: 'Agent needs input',
-        options: [
-          { label: 'Continue', description: 'Deploy to production' },
-          { label: 'Stop', description: '' },
-        ],
-        custom: true,
-      },
-    ]);
+    const renderer = await renderCard(DESCRIBED);
 
     expect(optionTextLines(renderer.root, 'Continue')).toEqual([
       'Continue',
@@ -243,25 +296,13 @@ describe('QuestionCard custom answer selection', () => {
   });
 
   it('announces an option description in its accessible name, never only as a hint', async () => {
-    const renderer = await renderCard([
-      {
-        question: 'How should the agent proceed?',
-        header: 'Agent needs input',
-        options: [
-          { label: 'Continue', description: 'Deploy to production' },
-          { label: 'Stop', description: '' },
-        ],
-        custom: true,
-      },
-    ]);
+    const renderer = await renderCard(DESCRIBED);
 
-    // TalkBack reads a node's hint text, not the tooltip React Native fills
-    // from `accessibilityHint`, so the subtitle has to be part of the name.
+    // TalkBack reads a node's hint, not the tooltip `accessibilityHint` fills.
     const described = optionButton(renderer.root, 'Continue');
     expect(described?.props.accessibilityLabel).toBe('Continue, Deploy to production');
     expect(described?.props.accessibilityHint).toBeUndefined();
 
-    // An option without a description keeps its bare label and no hint.
     expect(optionButton(renderer.root, 'Stop')?.props.accessibilityLabel).toBe('Stop');
     expect(optionButton(renderer.root, 'Stop')?.props.accessibilityHint).toBeUndefined();
   });
@@ -307,19 +348,98 @@ describe('QuestionCard custom answer selection', () => {
   });
 });
 
-describe('QuestionCard custom answer placeholder contrast', () => {
-  // The custom answer field swaps its fill to `bg-primary` once its radio or
-  // checkbox is active. A placeholder painted for the plain background
-  // (`mutedForeground`, near-black) is invisible on that fill, so the field's
-  // purpose cannot be read (ios session-answer-kb-up finding). The placeholder
-  // colour must follow the fill, the same way the typed text does.
-  it('paints the placeholder with the fill foreground once the custom answer is active', async () => {
+describe('QuestionCard custom answer box', () => {
+  // The field is drawn as one more option: the outlined box of an unchosen
+  // option, and the filled box of a chosen one once it holds text.
+  it('wears the option outline until text chooses it, then the chosen fill', async () => {
     const renderer = await renderCard(makeQuestion());
+    const className = () => String(customInput(renderer.root)?.props.className);
 
-    expect(customInput(renderer.root)?.props.placeholderTextColor).toBe('#6F6A61');
+    expect(className()).toContain('border-input');
+    expect(className()).not.toContain('bg-primary');
 
-    press(customChoice(renderer.root));
+    typeCustomText(renderer.root, 'deploy staging');
 
-    expect(customInput(renderer.root)?.props.placeholderTextColor).toBe('#ffffff');
+    expect(className()).toContain('border-primary bg-primary');
+  });
+});
+
+describe('QuestionCard remembered reply answer', () => {
+  // An answer typed into a notification reply arrives as the first question's
+  // custom answer: the card offers it the way typing does, so the person can
+  // send it without retyping.
+  it('shows the remembered answer as the chosen custom answer and sends it', async () => {
+    let submitted: string[][] = [];
+    const renderer = await renderCard(
+      makeQuestion(),
+      answers => {
+        submitted = answers;
+      },
+      'ship it'
+    );
+
+    expect(customInput(renderer.root)?.props.defaultValue).toBe('ship it');
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+    expect(submitAction(renderer.root).props.disabled).toBe(false);
+
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['ship it']]);
+  });
+
+  it('marks the custom answer chosen for a multi-choice question too', async () => {
+    const renderer = await renderCard(makeQuestion({ multiple: true }), undefined, 'ship it');
+
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+  });
+
+  it('leaves the field empty when the screen offers no answer', async () => {
+    const renderer = await renderCard(makeQuestion(), undefined, null);
+
+    expect(customInput(renderer.root)?.props.defaultValue).toBe('');
+    expect(customChoiceChecked(renderer.root)).toBe(false);
+  });
+
+  it('applies an answer that arrives after an empty field mounted', async () => {
+    const questions = makeQuestion();
+    const onAnswer = () => undefined;
+    const renderer = await renderCard(questions, onAnswer);
+    expect(customInput(renderer.root)?.props.defaultValue).toBe('');
+
+    updateCard(renderer, { questions, onAnswer, initialAnswer: 'ship it' });
+
+    expect(customInput(renderer.root)?.props.defaultValue).toBe('ship it');
+    expect(customChoiceChecked(renderer.root)).toBe(true);
+  });
+
+  it('never overrides the text the person typed before an answer arrives', async () => {
+    let submitted: string[][] = [];
+    const questions = makeQuestion();
+    const onAnswer = (answers: string[][]) => {
+      submitted = answers;
+    };
+    const renderer = await renderCard(questions, onAnswer);
+
+    typeCustomText(renderer.root, 'deploy staging');
+    updateCard(renderer, { questions, onAnswer, initialAnswer: 'ship it' });
+
+    expect(customInput(renderer.root)?.props.defaultValue).toBe('');
+    press(submitAction(renderer.root));
+    expect(submitted).toEqual([['deploy staging']]);
+  });
+
+  it('does not seed a question that takes no custom answer', async () => {
+    let submitted: string[][] = [];
+    const renderer = await renderCard(
+      makeQuestion({ custom: false }),
+      answers => {
+        submitted = answers;
+      },
+      'ship it'
+    );
+
+    expect(customInput(renderer.root)).toBeUndefined();
+    // Nothing is answered by the seed, so the card's submit stays disabled.
+    expect(submitAction(renderer.root).props.disabled).toBe(true);
+    expect(submitted).toEqual([]);
   });
 });

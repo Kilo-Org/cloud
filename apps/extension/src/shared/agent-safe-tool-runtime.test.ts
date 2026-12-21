@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BROWSER_TOOL_MESSAGE } from './tab-debugger';
-import { createSafeToolCall, createToolCall } from './agent-conversation';
+import { createSafeToolCall } from './agent-conversation';
 import type { AgentMemory } from './agent-memories';
 
 const mocks = vi.hoisted(() => ({
@@ -184,56 +183,5 @@ describe('safe tool runtime memory tools', () => {
     });
     expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
-  });
-});
-
-describe('safe tool runtime browser dispatch', () => {
-  it('forwards a kilo_browser_ call to the background with its arguments verbatim', async () => {
-    mocks.sendMessage.mockReset();
-    mocks.loadAgentMemories.mockReset();
-    mocks.sendMessage.mockResolvedValueOnce({
-      ok: true,
-      result: { ok: true, value: { snapshot: 'page' } },
-      type: BROWSER_TOOL_MESSAGE,
-    });
-
-    const toolCall = createToolCall({
-      arguments: { target: 'e5' },
-      name: 'kilo_browser_click',
-      tabId: 7,
-    });
-
-    await expect(executeSafeToolCall(toolCall)).resolves.toStrictEqual({
-      ok: true,
-      value: { snapshot: 'page' },
-    });
-    expect(mocks.sendMessage).toHaveBeenCalledWith({
-      arguments: { target: 'e5' },
-      tabId: 7,
-      tool: 'kilo_browser_click',
-      type: BROWSER_TOOL_MESSAGE,
-    });
-    expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
-  });
-
-  it('reports a background refusal as a tool error', async () => {
-    mocks.sendMessage.mockReset();
-    mocks.sendMessage.mockResolvedValueOnce({
-      error: 'The selected tab is not inspectable.',
-      ok: false,
-    });
-
-    await expect(
-      executeSafeToolCall(
-        createToolCall({
-          arguments: {},
-          name: 'kilo_browser_snapshot',
-          tabId: 7,
-        })
-      )
-    ).resolves.toStrictEqual({
-      error: 'The selected tab is not inspectable.',
-      ok: false,
-    });
   });
 });

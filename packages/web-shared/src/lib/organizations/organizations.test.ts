@@ -1,8 +1,10 @@
-import { describe, test, expect, afterEach, jest } from '@jest/globals';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   organizations,
+  organization_sso_domains,
   external_side_effect_outbox,
   organization_audit_logs,
   organization_invitations,
@@ -11,9 +13,14 @@ import {
   organization_seats_purchases,
   organization_user_limits,
   kilocode_users,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, asc, inArray } from 'drizzle-orm';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
@@ -22,21 +29,62 @@ import {
   addSsoUserToOrganization,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
   acceptOrganizationInvite,
   lockOrganizationMembershipMutation,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
-  updateOrganizationSettings,
   mutateOrganizationSettings,
   markOrganizationAsDeleted,
 } from './organizations';
 import { getOrganizationGroupPolicyContext } from './organization-group-policy-context.server';
+import type { OrganizationRole, OrganizationSettings } from './organization-types';
 import { bumpOrganizationGroupPolicyRevision } from './organization-groups';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
+
+/**
+ * Resolves once `reportBlocked` sees a lock waiter row (same bounded poll the
+ * serialization tests use against pg_stat_activity); throws when the loop
+ * exhausts, so a missing interleaving fails with its cause, not a timeout.
+ */
+async function waitForRowLockWaiter(reportBlocked: () => Promise<boolean>): Promise<void> {
+  let blocked = false;
+  for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+    blocked = await reportBlocked();
+  }
+  if (!blocked) {
+    throw new Error('Settings write never queued behind the organization row lock');
+  }
+}
 
 describe('Organizations', () => {
   afterEach(async () => {
@@ -104,6 +152,27 @@ describe('Organizations', () => {
   });
 
   describe('markOrganizationAsDeleted', () => {
+    test('clears the Anthropic user profile id', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Deleted Anthropic profile', user.id);
+      await db
+        .update(organizations)
+        .set({ anthropic_user_profile_id: 'uprof_test_org_delete' })
+        .where(eq(organizations.id, organization.id));
+
+      await markOrganizationAsDeleted(organization.id);
+
+      const [deleted] = await db
+        .select({
+          deleted_at: organizations.deleted_at,
+          anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.id));
+      expect(deleted.deleted_at).not.toBeNull();
+      expect(deleted.anthropic_user_profile_id).toBeNull();
+    });
+
     test('disables only the deleted organization briefing context', async () => {
       const user = await insertTestUser();
       const organization = await createOrganization('Deleted briefing context', user.id);
@@ -212,6 +281,8 @@ describe('Organizations', () => {
           'requireSeats',
           'role',
           'seatCount',
+          'trialEndsAt',
+          'trialStatus',
         ].sort()
       );
       expect(Object.keys(result[0].seatCount).sort()).toEqual(['total', 'used'].sort());
@@ -240,6 +311,59 @@ describe('Organizations', () => {
       const [row] = await getUserOrganizationsWithSeats(user.id);
 
       expect(row?.isTrialExpiredForEnforcement).toBe(false);
+    });
+
+    test('publishes a running trial with the date it ends', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Trial Readout Org', user.id);
+
+      const [row] = await getUserOrganizationsWithSeats(user.id);
+
+      // A fresh organization is deep inside its 14-day window, so the row
+      // carries the stage a client renders "on trial" from.
+      expect(row?.trialStatus).toBe('trial_active');
+      // The date is the organization's own trial end, published as an ISO
+      // instant so a device never parses a Postgres timestamp.
+      expect(String(row?.trialEndsAt)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(Date.parse(String(row?.trialEndsAt))).toBe(
+        Date.parse(String(organization.free_trial_end_at))
+      );
+    });
+
+    test('publishes no trial once it has lapsed', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Lapsed Readout Org', user.id);
+      await db
+        .update(organizations)
+        .set({
+          free_trial_end_at: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+          require_seats: true,
+        })
+        .where(eq(organizations.id, organization.id));
+
+      const [row] = await getUserOrganizationsWithSeats(user.id);
+
+      expect(row?.trialStatus).toBeNull();
+      expect(row?.trialEndsAt).toBeNull();
+    });
+
+    test('publishes no trial once a seat subscription pays for the plan', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Subscribed Readout Org', user.id);
+      await db.insert(organization_seats_purchases).values({
+        subscription_stripe_id: 'sub_readout_active',
+        organization_id: organization.id,
+        seat_count: 5,
+        amount_usd: 50.0,
+        starts_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        subscription_status: 'active',
+      });
+
+      const [row] = await getUserOrganizationsWithSeats(user.id);
+
+      expect(row?.trialStatus).toBeNull();
+      expect(row?.trialEndsAt).toBeNull();
     });
 
     test('keeps a lapsed trial entitled when trial messaging is suppressed', async () => {
@@ -544,6 +668,36 @@ describe('Organizations', () => {
   });
 
   describe('addSsoUserToOrganization', () => {
+    test('an SSO re-login with an existing membership does not wait for readiness', async () => {
+      const member = await insertTestUser();
+      const organization = await createOrganization('SSO Org', member.id);
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+        UTS_WEB_AUTHORITY_HOLD: 'on',
+      });
+      const renewalId = randomUUID();
+      try {
+        await db.execute(sql`
+          INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+          VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
+        `);
+        await expect(addSsoUserToOrganization(organization.id, member.id)).resolves.toBe(false);
+        const { rows } = await db.execute<{ live: boolean }>(sql`
+          SELECT held_until > clock_timestamp() AS live
+          FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
+        `);
+        expect(rows).toEqual([{ live: true }]);
+        expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
+      } finally {
+        flags.restore();
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${renewalId}::uuid
+        `);
+      }
+    }, 15_000);
+
     test('disables the personal account for a brand-new user provisioned via SSO', async () => {
       const owner = await insertTestUser();
       const member = await insertTestUser();
@@ -574,10 +728,10 @@ describe('Organizations', () => {
       async (accountKind, role) => {
         const owner = await insertTestUser();
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const email = `jit-invite-${accountKind}-${role}@example.com`;
         const invitation = await inviteUserToOrganization(organization.id, owner.id, email, role);
         const member = await insertTestUser({
@@ -628,10 +782,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'independent-jit@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -667,10 +821,10 @@ describe('Organizations', () => {
           google_user_email: `jit-invite-${status}@example.com`,
         });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -710,10 +864,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-revoked-after@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -745,10 +899,10 @@ describe('Organizations', () => {
         google_user_email: 'jit-invite-invalid@example.com',
       });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -777,10 +931,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-alias+tag@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -807,6 +961,46 @@ describe('Organizations', () => {
       expect(membership?.role).toBe('admin');
     });
 
+    test('recognizes the invited account when its stored normalized email is stale', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser({
+        google_user_email: 'jit-stale-current@example.com',
+        normalized_email: 'jit-stale-old@example.com',
+      });
+      const organization = await createOrganization('SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'jit-stale-current@example.com',
+        'admin'
+      );
+
+      // The invitation claims the account, so SSO provisioning defers to it.
+      expect(
+        await addSsoUserToOrganization(organization.id, member.id, {
+          invitationToken: invitation.token,
+        })
+      ).toBe(false);
+      expect(await isOrganizationMember(db, organization.id, member.id)).toBe(false);
+
+      const result = await acceptOrganizationInvite(member.id, invitation.token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: organization.id,
+      });
+      expect(result.success).toBe(true);
+      const membership = await db.query.organization_memberships.findFirst({
+        where: and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, member.id)
+        ),
+      });
+      expect(membership?.role).toBe('admin');
+    });
+
     test.each(['other-org', 'wrong-source', 'ordinary'] as const)(
       'does not defer SSO provisioning for a %s invitation',
       async kind => {
@@ -814,10 +1008,10 @@ describe('Organizations', () => {
         const member = await insertTestUser({ google_user_email: `jit-scope-${kind}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
         const otherOrganization = await createOrganization('Other Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           kind === 'other-org' ? otherOrganization.id : organization.id,
           owner.id,
@@ -857,10 +1051,10 @@ describe('Organizations', () => {
         const owner = await insertTestUser();
         const member = await insertTestUser({ google_user_email: `jit-race-${order}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -948,6 +1142,53 @@ describe('Organizations', () => {
       expect(memberOrgs.map(org => org.organizationId).sort()).toEqual(
         [parent.id, child.id].sort()
       );
+    });
+
+    test("keeps the invited role for a child organization that inherits its parent's SSO", async () => {
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({ google_user_email: 'child-sso-invite@example.com' });
+      const parent = await createOrganization('Parent Org', owner.id);
+      const child = await createOrganization('Child Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: 'example.com',
+      });
+      await addUserToOrganization(parent.id, invitee.id, 'member');
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+
+      const invitation = await inviteUserToOrganization(
+        child.id,
+        owner.id,
+        invitee.google_user_email,
+        'admin'
+      );
+      expect(invitation).toMatchObject({
+        authentication_requirement: 'workos',
+        sso_source_organization_id: parent.id,
+      });
+
+      expect(
+        await addSsoUserToOrganization(child.id, invitee.id, {
+          invitationToken: invitation.token,
+        })
+      ).toBe(false);
+      expect(await isOrganizationMember(db, child.id, invitee.id)).toBe(false);
+
+      const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: parent.id,
+      });
+      expect(result.success).toBe(true);
+      const membership = await db.query.organization_memberships.findFirst({
+        where: and(
+          eq(organization_memberships.organization_id, child.id),
+          eq(organization_memberships.kilo_user_id, invitee.id)
+        ),
+      });
+      expect(membership).toMatchObject({ role: 'admin', invited_by: owner.id });
     });
   });
 
@@ -1205,9 +1446,271 @@ describe('Organizations', () => {
 
       expect(membership.role).toBe('owner');
     });
+
+    describe('membership-removed demotion authority', () => {
+      const subjects: string[] = [];
+      let previousEnv: NodeJS.ProcessEnv;
+
+      beforeEach(() => {
+        previousEnv = process.env;
+        process.env = {
+          ...previousEnv,
+          UTS_BROWSER_SESSIONS: 'on',
+          UTS_WEB_AUTHORITY_HOLD: 'on',
+        };
+      });
+
+      afterEach(async () => {
+        process.env = previousEnv;
+        const ids = subjects.splice(0);
+        if (ids.length === 0) return;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, ids));
+        await db
+          .delete(uts_web_authority_intents)
+          .where(inArray(uts_web_authority_intents.subject, ids));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, ids));
+      });
+
+      function authorityRows(subject: string) {
+        return db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, subject))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+      }
+
+      async function roleOf(organizationId: string, userId: string) {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organizationId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+        return membership?.role;
+      }
+
+      async function memberWithRole(from: OrganizationRole) {
+        const owner = await insertTestUser();
+        const member = await insertTestUser();
+        subjects.push(member.id, owner.id);
+        const organization = await createOrganization('Demotion Org', owner.id);
+        await addUserToOrganization(organization.id, member.id, from);
+        return { owner, member, organization };
+      }
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['owner', 'member'],
+        ['admin', 'member'],
+        ['owner', 'billing_manager'],
+        ['admin', 'billing_manager'],
+      ])('membership-removed: %s -> %s records one demoted event', async (from, to) => {
+        const { owner, member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['member', 'member'],
+        ['member', 'admin'],
+        ['owner', 'admin'],
+      ])('membership-removed: %s -> %s records no event', async (from, to) => {
+        const { member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: a repeated demotion records the event once', async () => {
+        const { member, organization } = await memberWithRole('admin');
+
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          expect.objectContaining({ kind: 'membership-removed' }),
+        ]);
+      });
+
+      test('membership-removed: an invitation-only role change records no event', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        subjects.push(invitee.id);
+        const organization = await createOrganization('Invitation demotion Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'admin'
+        );
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, invitee.id, 'member')
+        ).resolves.toEqual({ success: true, updated: 'invitation' });
+
+        const [updated] = await db
+          .select({ role: organization_invitations.role })
+          .from(organization_invitations)
+          .where(eq(organization_invitations.id, invitation.id));
+        expect(updated?.role).toBe('member');
+        await expect(authorityRows(invitee.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: an authorized demotion names the locked actor', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        const check = jest.fn<
+          Promise<void>,
+          [
+            lockedRole: OrganizationRole,
+            actorRoles: { role: OrganizationRole }[],
+            tx: DrizzleTransaction,
+          ]
+        >(async () => undefined);
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'member', {
+            authorization: { actorId: owner.id, check },
+          })
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(check).toHaveBeenCalledWith('admin', expect.any(Array), expect.anything());
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${owner.id}`,
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test('membership-removed: an enrolled subject commits the demotion under a prepared hold', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'billing_manager')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('billing_manager');
+        // The hold, not the outbox, carries an enrolled subject's effect.
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, member.id));
+        expect(version?.source_version).toBe(41);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, member.id));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: member.id,
+          predecessor_version: 40,
+          effects: [
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: organization.id,
+                change: 'demoted',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 41,
+              },
+            },
+          ],
+        });
+      });
+
+      test('membership-removed: an enrolled subject keeps its role when a caller transaction cannot hold', async () => {
+        const { member, organization } = await memberWithRole('owner');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          withWebAuthorityWriter(tx =>
+            updateUserRoleInOrganization(organization.id, member.id, 'member', { tx })
+          )
+        ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+
+        expect(await roleOf(organization.id, member.id)).toBe('owner');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: an enrolled subject promotion succeeds without an authority event', async () => {
+        const { member, organization } = await memberWithRole('member');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'admin')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('admin');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+    });
   });
 
   describe('inviteUserToOrganization', () => {
+    test('rejects an invitation to a deleted organization with its own message', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted Invite Target', owner.id);
+      await db
+        .update(organizations)
+        .set({ deleted_at: sql`now()` })
+        .where(eq(organizations.id, organization.id));
+
+      const error = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'missing-target@example.com',
+        'member'
+      ).then(
+        () => null,
+        (e: unknown) => (e instanceof Error ? e : null)
+      );
+
+      expect(error?.message).toBe('This organization is no longer available');
+    });
+
     test('should create invitation with correct details', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Test Org', owner.id);
@@ -1233,6 +1736,27 @@ describe('Organizations', () => {
 
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       expect(uuidRegex.test(invitation.token)).toBe(true);
+    });
+
+    test('persists the raw token with its digest for the rolling release', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
     });
 
     test('should create invitation with owner role', async () => {
@@ -1544,10 +2068,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'member@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
 
       const invitation = await inviteUserToOrganization(
         organization.id,
@@ -1580,14 +2104,35 @@ describe('Organizations', () => {
       expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(true);
     });
 
+    test('requires direct SSO authentication for an invitation on a second claimed domain', async () => {
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({
+        google_user_email: 'second-domain-member@second-multi.example.com',
+      });
+      const organization = await createOrganization('Multi Domain SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: organization.id, domain: 'first-multi.example.com' },
+        { organization_id: organization.id, domain: 'second-multi.example.com' },
+      ]);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        invitee.google_user_email,
+        'member'
+      );
+      expect(invitation.authentication_requirement).toBe('workos');
+      expect(invitation.sso_source_organization_id).toBe(organization.id);
+    });
+
     test('a fresh direct SSO invitation restores a removed member', async () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'removed@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       await db.insert(organization_membership_removals).values({
         organization_id: organization.id,
         kilo_user_id: invitee.id,
@@ -1640,10 +2185,10 @@ describe('Organizations', () => {
         invitee.google_user_email,
         'member'
       );
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       try {
         await db.insert(external_side_effect_outbox).values({
           invitation_id: invitation.id,
@@ -1704,10 +2249,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'policy@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1715,9 +2260,8 @@ describe('Organizations', () => {
         'member'
       );
       await db
-        .update(organizations)
-        .set({ sso_domain: null })
-        .where(eq(organizations.id, organization.id));
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id));
       const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
         provider: 'workos',
         ssoSourceOrganizationId: organization.id,
@@ -1730,10 +2274,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'stale@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1778,10 +2322,10 @@ describe('Organizations', () => {
           google_user_email: `stale-outbox-${createdOffsetMs}@example.com`,
         });
         const organization = await createOrganization('Direct SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -1877,10 +2421,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'rollback-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1944,10 +2488,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'fresh-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const [removal] = await db
         .insert(organization_membership_removals)
         .values({
@@ -2450,6 +2994,56 @@ describe('Organizations', () => {
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2478,7 +3072,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -2816,7 +3410,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3180,7 +3774,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3217,12 +3811,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 
@@ -3513,16 +4107,16 @@ describe('Organizations', () => {
       });
     });
 
-    describe('updateOrganizationSettings', () => {
+    describe('mutateOrganizationSettings', () => {
       test('rejects an invalid settings object and leaves the stored settings unchanged', async () => {
         const owner = await insertTestUser();
         const organization = await createOrganization('Test Org', owner.id);
 
         await expect(
-          updateOrganizationSettings(organization.id, {
+          mutateOrganizationSettings(organization.id, () => ({
             // @ts-expect-error testing runtime validation with an unsupported data_collection value
             data_collection: 'maybe',
-          })
+          }))
         ).rejects.toThrow();
 
         const [stored] = await db
@@ -3532,15 +4126,106 @@ describe('Organizations', () => {
         expect(stored?.settings).toEqual(organization.settings);
       });
 
+      test('enabling code indexing merges against the committed settings row', async () => {
+        // The managed-indexing enablement script writes code_indexing_enabled
+        // through mutateOrganizationSettings after loading its organization
+        // list. Replica of the script's mutation: a concurrent writer holds the
+        // organization row, commits an unrelated settings field, and only then
+        // lets the enablement write proceed. With the old unlocked whole-object
+        // UPDATE this interleaving reverted the concurrent field.
+        const owner = await insertTestUser();
+        const organization = await createOrganization('Managed indexing org', owner.id);
+
+        // Start from a row without the flag, as the script's select expects.
+        const settingsWithoutIndexing: OrganizationSettings = {
+          ...organization.settings,
+          code_indexing_enabled: false,
+        };
+        await db
+          .update(organizations)
+          .set({ settings: settingsWithoutIndexing })
+          .where(eq(organizations.id, organization.id));
+
+        const { promise: writerLockHeld, resolve: signalWriterLockHeld } =
+          Promise.withResolvers<number>();
+        const { promise: enablementMayProceed, resolve: allowEnablement } =
+          Promise.withResolvers<void>();
+        const otherWriter = db.transaction(async tx => {
+          const [current] = await tx
+            .select({ settings: organizations.settings })
+            .from(organizations)
+            .where(eq(organizations.id, organization.id))
+            .for('update');
+          const backend = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
+          );
+          const pid = backend.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          signalWriterLockHeld(pid);
+          await tx
+            .update(organizations)
+            .set({
+              settings: {
+                ...current!.settings,
+                enkrypt: {
+                  input_guardrail: { enabled: true, group_id: 'guardrail-group' },
+                },
+              },
+            })
+            .where(eq(organizations.id, organization.id));
+          await enablementMayProceed;
+        });
+
+        const holderPid = await writerLockHeld;
+        const enableIndexing = mutateOrganizationSettings(organization.id, current => {
+          if (current.settings.code_indexing_enabled === true) {
+            return current.settings;
+          }
+          return { ...current.settings, code_indexing_enabled: true };
+        });
+        // The enablement write must be waiting on the row the other writer
+        // holds before that writer releases it.
+        let enablementBlocked = false;
+        try {
+          await waitForRowLockWaiter(async () => {
+            const waiting = await db.execute(sql`
+              SELECT 1
+              FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND wait_event_type = 'Lock'
+                AND ${holderPid} = ANY(pg_blocking_pids(pid))
+            `);
+            enablementBlocked = waiting.rows.length > 0;
+            return enablementBlocked;
+          });
+        } finally {
+          // Unblock either way so a failure does not hang the worker.
+          allowEnablement();
+          await Promise.all([enableIndexing, otherWriter]);
+        }
+        expect(enablementBlocked).toBe(true);
+
+        const [stored] = await db
+          .select({ settings: organizations.settings })
+          .from(organizations)
+          .where(eq(organizations.id, organization.id));
+        expect(stored?.settings.code_indexing_enabled).toBe(true);
+        expect(stored?.settings.enkrypt?.input_guardrail).toEqual({
+          enabled: true,
+          group_id: 'guardrail-group',
+        });
+      }, 20000);
+
       test('persists only the keys the settings schema declares', async () => {
         const owner = await insertTestUser();
         const organization = await createOrganization('Test Org', owner.id);
 
-        const updated = await updateOrganizationSettings(organization.id, {
+        const updated = await mutateOrganizationSettings(organization.id, () => ({
           data_collection: 'deny',
-          // @ts-expect-error testing that keys outside the settings schema are dropped
+          // The callback return union suppresses excess-property checking; the
+          // runtime parse still drops undeclared keys.
           unknown_setting: true,
-        });
+        }));
 
         expect(updated).toEqual({ data_collection: 'deny' });
 

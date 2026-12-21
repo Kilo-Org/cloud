@@ -4,6 +4,7 @@ import {
   pushDataSchema,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type InternalDispatchAccountSecurityRequest,
   type InternalDispatchLowBalanceRequest,
   type InternalDispatchSecurityFindingRequest,
   type InternalDispatchSecurityLifecycleRequest,
@@ -15,10 +16,8 @@ import { dispatchInternalPushCore, type InternalDispatchDeps } from './internal-
 
 const ALL_ON: UserNotificationPreferences = {
   agentPushEnabled: true,
-  chatMessagesEnabled: true,
   agentAttentionEnabled: true,
   sessionStatusEnabled: true,
-  kiloclawActivityEnabled: true,
   balanceAlertsEnabled: true,
   spendAlertsEnabled: true,
   securityFindingsEnabled: true,
@@ -86,6 +85,19 @@ function spendAlert(
   };
 }
 
+function accountSecurity(
+  overrides: Partial<InternalDispatchAccountSecurityRequest> = {}
+): InternalDispatchAccountSecurityRequest {
+  return {
+    kind: 'account_security',
+    recipientUserId: 'user-a',
+    event: 'passkey_added',
+    idempotencyKey: 'passkey_added:event-digest',
+    origin: { actor: 'owner', device: 'Chrome on macOS', location: 'Berlin, DE' },
+    ...overrides,
+  };
+}
+
 function expectedSpendAlertInput(userId: string): DispatchPushInput {
   return {
     userId,
@@ -134,22 +146,36 @@ function fakeDeps(
   } = {}
 ): {
   deps: InternalDispatchDeps;
-  calls: { dispatchPushInputs: DispatchPushInput[] };
+  calls: { dispatchPushInputs: DispatchPushInput[]; preferenceBatches: string[][] };
 } {
-  const calls = { dispatchPushInputs: [] as DispatchPushInput[] };
+  const calls = {
+    dispatchPushInputs: [] as DispatchPushInput[],
+    preferenceBatches: [] as string[][],
+  };
 
-  const readPreferences: InternalDispatchDeps['readPreferences'] = async userId => {
-    const throws =
-      typeof options.preferencesThrows === 'function'
-        ? options.preferencesThrows(userId)
-        : (options.preferencesThrows ?? false);
-    if (throws) throw new Error('prefs db down');
-
-    if (typeof options.preferences === 'function') {
-      return options.preferences(userId);
+  const readPreferencesBatch: InternalDispatchDeps['readPreferencesBatch'] = async userIds => {
+    calls.preferenceBatches.push([...userIds]);
+    for (const userId of userIds) {
+      const throws =
+        typeof options.preferencesThrows === 'function'
+          ? options.preferencesThrows(userId)
+          : (options.preferencesThrows ?? false);
+      if (throws) throw new Error('prefs db down');
     }
-    if (options.preferences === null) return null;
-    return options.preferences ?? ALL_ON;
+
+    const preferences = new Map<string, UserNotificationPreferences>();
+    for (const userId of userIds) {
+      let row: UserNotificationPreferences | null;
+      if (typeof options.preferences === 'function') {
+        row = options.preferences(userId);
+      } else if (options.preferences === null) {
+        row = null;
+      } else {
+        row = options.preferences ?? ALL_ON;
+      }
+      if (row !== null) preferences.set(userId, row);
+    }
+    return preferences;
   };
 
   const dispatchPush =
@@ -157,7 +183,7 @@ function fakeDeps(
     (async () => ({ kind: 'delivered' as const, tokenCount: 1 }) satisfies DispatchPushOutcome);
 
   const deps: InternalDispatchDeps = {
-    readPreferences,
+    readPreferencesBatch,
     getRecipientDOStub: () => ({
       dispatchPush: async (input: DispatchPushInput) => {
         calls.dispatchPushInputs.push(input);
@@ -192,7 +218,7 @@ describe('dispatchInternalPushCore', () => {
         badge: null,
         push: {
           title: 'Kilo',
-          body: 'Active agents have an update',
+          body: 'Your agent brief is ready',
           data: { type: 'agent_briefing', url: '/agent-briefing' },
           sound: 'default',
           priority: 'default',
@@ -260,10 +286,8 @@ describe('dispatchInternalPushCore', () => {
       preferences: {
         ...ALL_ON,
         agentPushEnabled: false,
-        chatMessagesEnabled: false,
         agentAttentionEnabled: false,
         sessionStatusEnabled: false,
-        kiloclawActivityEnabled: false,
         securityFindingsEnabled: false,
         balanceAlertsEnabled: true,
       },
@@ -282,10 +306,8 @@ describe('dispatchInternalPushCore', () => {
       preferences: {
         ...ALL_ON,
         agentPushEnabled: false,
-        chatMessagesEnabled: false,
         agentAttentionEnabled: false,
         sessionStatusEnabled: false,
-        kiloclawActivityEnabled: false,
         balanceAlertsEnabled: false,
         securityFindingsEnabled: true,
       },
@@ -350,7 +372,7 @@ describe('dispatchInternalPushCore', () => {
     {
       notificationKind: 'new_finding' as const,
       severity: 'critical',
-      expectedTitle: 'New security finding (critical)',
+      expectedTitle: 'New security finding (Critical)',
       expectedI18nKey: 'internal.securityFindingNew',
     },
     {
@@ -399,6 +421,21 @@ describe('dispatchInternalPushCore', () => {
       } satisfies DispatchPushInput);
     }
   );
+
+  it('security_finding keeps a severity this build does not know in the stored title', async () => {
+    const { deps, calls } = fakeDeps();
+    const input = securityFinding({ severity: 'moderate', title: 'XSS in admin' });
+    const result = await dispatchInternalPushCore(input, deps);
+
+    expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
+    expect(calls.dispatchPushInputs).toHaveLength(1);
+    expect(calls.dispatchPushInputs[0]?.push.title).toBe('New security finding (moderate)');
+    expect(calls.dispatchPushInputs[0]?.push.i18nParams).toEqual({
+      severity: 'moderate',
+      findingTitle: 'XSS in admin',
+      repoFullName: 'acme/api',
+    });
+  });
 
   it('security_finding with ghsaId set uses advisory-identity idempotency key', async () => {
     const { deps, calls } = fakeDeps();
@@ -608,10 +645,8 @@ describe('dispatchInternalPushCore', () => {
       preferences: {
         ...ALL_ON,
         agentPushEnabled: false,
-        chatMessagesEnabled: false,
         agentAttentionEnabled: false,
         sessionStatusEnabled: false,
-        kiloclawActivityEnabled: false,
         balanceAlertsEnabled: false,
         securityFindingsEnabled: true,
       },
@@ -756,10 +791,8 @@ describe('dispatchInternalPushCore', () => {
       preferences: {
         ...ALL_ON,
         agentPushEnabled: false,
-        chatMessagesEnabled: false,
         agentAttentionEnabled: false,
         sessionStatusEnabled: false,
-        kiloclawActivityEnabled: false,
         balanceAlertsEnabled: false,
         securityFindingsEnabled: false,
         spendAlertsEnabled: true,
@@ -799,5 +832,125 @@ describe('dispatchInternalPushCore', () => {
       { userId: 'user-b', outcome: 'delivered' },
     ]);
     expect(calls.dispatchPushInputs.map(i => i.userId)).toEqual(['user-a', 'user-b']);
+  });
+
+  it('account_security dispatches one push keyed on the event with a schema-valid payload', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(accountSecurity(), deps);
+
+    expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
+    expect(calls.dispatchPushInputs).toEqual([
+      {
+        userId: 'user-a',
+        presenceContext: null,
+        idempotencyKey: 'account-security:passkey_added:event-digest',
+        badge: null,
+        push: {
+          title: 'Passkey added to your account',
+          body: 'From Chrome on macOS near Berlin, DE. Not you? Review your account security now.',
+          i18nKey: 'accountSecurity:passkey_added:deviceAndLocation',
+          i18nParams: { device: 'Chrome on macOS', location: 'Berlin, DE' },
+          data: { type: 'account_security', event: 'passkey_added' },
+          sound: 'default',
+          priority: 'high',
+        },
+      },
+    ]);
+    expect(pushDataSchema.safeParse(calls.dispatchPushInputs[0]?.push.data).success).toBe(true);
+  });
+
+  it('account_security names only what the request carried', async () => {
+    const { deps, calls } = fakeDeps();
+    await dispatchInternalPushCore(
+      accountSecurity({
+        event: 'api_key_reset',
+        origin: { actor: 'owner', device: null, location: null },
+      }),
+      deps
+    );
+
+    expect(calls.dispatchPushInputs[0]?.push).toMatchObject({
+      title: 'API token reset',
+      body: 'Not you? Review your account security now.',
+      i18nKey: 'accountSecurity:api_key_reset:unknown',
+      i18nParams: {},
+    });
+  });
+
+  it('account_security names Kilo support, and nothing else, for a support action', async () => {
+    const { deps, calls } = fakeDeps();
+    await dispatchInternalPushCore(
+      accountSecurity({ event: 'sign_in_reset_by_support', origin: { actor: 'support' } }),
+      deps
+    );
+
+    expect(calls.dispatchPushInputs[0]?.push).toMatchObject({
+      title: 'Sign-in reset by Kilo support',
+      body: 'Done by Kilo support. If you did not ask for this, contact support.',
+      i18nKey: 'accountSecurity:sign_in_reset_by_support:support',
+      i18nParams: {},
+      data: { type: 'account_security', event: 'sign_in_reset_by_support' },
+    });
+  });
+
+  it('account_security cannot be turned off: it sends with every category off', async () => {
+    const { deps, calls } = fakeDeps({
+      preferences: {
+        agentPushEnabled: false,
+        agentAttentionEnabled: false,
+        sessionStatusEnabled: false,
+        balanceAlertsEnabled: false,
+        spendAlertsEnabled: false,
+        securityFindingsEnabled: false,
+      },
+    });
+    const result = await dispatchInternalPushCore(accountSecurity(), deps);
+
+    expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
+    expect(calls.dispatchPushInputs).toHaveLength(1);
+  });
+
+  it('account_security still sends when the preference read fails', async () => {
+    const { deps, calls } = fakeDeps({ preferencesThrows: true });
+    const result = await dispatchInternalPushCore(accountSecurity(), deps);
+
+    expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
+    expect(calls.dispatchPushInputs).toHaveLength(1);
+    expect(calls.preferenceBatches).toHaveLength(0);
+  });
+
+  it('reads preferences once for the whole deduplicated recipient list', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(
+      lowBalance({ recipientUserIds: ['user-a', 'user-a', 'user-b'] }),
+      deps
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'delivered' },
+      { userId: 'user-b', outcome: 'delivered' },
+    ]);
+    expect(calls.preferenceBatches).toEqual([['user-a', 'user-b']]);
+  });
+
+  it('a batched preference-read throw fails every recipient with zero DO calls', async () => {
+    const { deps, calls } = fakeDeps({ preferencesThrows: true });
+    const result = await dispatchInternalPushCore(spendAlert(), deps);
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'preference_read_failed' },
+      { userId: 'user-b', outcome: 'failed', reason: 'preference_read_failed' },
+    ]);
+    expect(calls.preferenceBatches).toHaveLength(1);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
+  });
+
+  it('empty recipient list returns empty perRecipient without reading preferences', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(lowBalance({ recipientUserIds: [] }), deps);
+
+    expect(result.perRecipient).toEqual([]);
+    expect(calls.preferenceBatches).toHaveLength(0);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
   });
 });

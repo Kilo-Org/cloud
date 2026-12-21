@@ -1,15 +1,51 @@
-import { describe, expect, test } from '@jest/globals';
-import type { Organization } from '@kilocode/db/schema';
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module and the module under test are required after the mock registers. */
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { AuditLog, Organization } from '@kilocode/db/schema';
+import type * as AuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as Subject from '@/lib/organizations/auto-model-change-log';
 import type {
   NormalizedOpenRouterResponse,
   NormalizedProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
-import {
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
+  createAuditLog: jest.fn(),
+  createAuditLogs: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), transaction: jest.fn() },
+  readDb: { select: jest.fn() },
+}));
+
+const {
+  captureException,
+}: {
+  captureException: jest.Mock<(err: unknown, context?: unknown) => void>;
+} = require('@sentry/nextjs');
+const {
+  db,
+}: {
+  db: {
+    select: jest.Mock<() => unknown>;
+    transaction: jest.Mock<(run: (tx: unknown) => Promise<boolean>) => Promise<boolean>>;
+  };
+} = require('@kilocode/web-shared/lib/drizzle');
+const {
+  createAuditLog,
+  createAuditLogs,
+}: {
+  createAuditLog: jest.MockedFunction<typeof AuditLogsModule.createAuditLog>;
+  createAuditLogs: jest.MockedFunction<typeof AuditLogsModule.createAuditLogs>;
+} = require('@kilocode/web-shared/lib/organizations/organization-audit-logs');
+
+const {
   buildAutoChangeMessage,
   computeRelevantChangesForOrg,
+  logAutoModelChangesForAllOrgs,
   relevantChangesIsEmpty,
-} from '@/lib/organizations/auto-model-change-log';
+} = require('@/lib/organizations/auto-model-change-log') as typeof Subject;
 
 function buildSnapshot(
   providers: Array<{ slug: string; models: string[] }>
@@ -70,7 +106,10 @@ function buildEnterpriseOrg(overrides: Partial<Organization> = {}): Organization
     directory_id: null,
     directory_group_id: null,
     directory_idp_id: null,
+    directory_adopted_at: null,
     external_org_id: null,
+    anthropic_user_profile_id: null,
+    organization_numeric_id: 1,
     ...overrides,
   } satisfies Organization;
 }
@@ -91,6 +130,38 @@ describe('computeRelevantChangesForOrg', () => {
     expect(changes.addedByReasonProvider.get('z-ai')).toEqual(['z-ai/glm-5.1']);
     expect(changes.removedFromCatalog).toEqual([]);
     expect(changes.removedFromAllowedProviders).toEqual([]);
+  });
+
+  test('allow-list mode: a stored mixed-case slug names the same provider as the catalog', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['Z-AI'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('z-ai')).toEqual(['z-ai/glm-5.1']);
+    expect(relevantChangesIsEmpty(changes)).toBe(false);
+  });
+
+  test('allow-list mode: a snapshot provider slug in another case still matches the allow list', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['z-ai'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'Z-AI', models: ['z-ai/glm-5'] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'Z-AI', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('Z-AI')).toEqual(['z-ai/glm-5.1']);
+    expect(relevantChangesIsEmpty(changes)).toBe(false);
   });
 
   test('allow-list mode: new model from non-allowed provider is NOT relevant', () => {
@@ -252,12 +323,131 @@ describe('computeRelevantChangesForOrg', () => {
     expect(changes.addedByReasonProvider.get('azure')).toEqual(['openai/gpt-5']);
     expect(changes.addedByReasonProvider.has('openai')).toBe(false);
   });
+
+  test('allow-list mode: virtual-only router under a virtual-only allow list is NOT accessible', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['virtual'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'virtual', models: [] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'virtual', models: ['router/auto'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(relevantChangesIsEmpty(changes)).toBe(true);
+  });
+
+  test('allow-list mode: virtual router keeps the virtual provider label when the allow list also names a real provider', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['virtual', 'openai'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'virtual', models: [] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'virtual', models: ['router/auto'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('virtual')).toEqual(['router/auto']);
+    expect(changes.addedByReasonProvider.has('openai')).toBe(false);
+  });
+
+  test('pinned mode: catalog returns are added alongside newly disabled models and approved removals', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        disable_new_models: true,
+        provider_allow_list: ['z-ai'],
+        model_allow_list: ['z-ai/returns:free', 'z-ai/removed'],
+        model_deny_list: ['z-ai/returns:exacto', 'z-ai/archived:free', 'z-ai/removed'],
+      },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/removed', 'z-ai/unapproved'] }]);
+    const after = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/returns', 'z-ai/fresh', 'z-ai/archived'] },
+      { slug: 'other', models: ['other/unreachable'] },
+    ]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(changes.addedByReasonProvider).toEqual(new Map([['z-ai', ['z-ai/returns']]]));
+    expect(changes.disabledByReasonProvider).toEqual(new Map([['z-ai', ['z-ai/fresh']]]));
+    expect(changes.removedFromCatalog).toEqual(['z-ai/removed']);
+    expect(changes.removedFromAllowedProviders).toEqual([]);
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Added models from provider z-ai: z-ai/returns; Disabled new models from provider z-ai: z-ai/fresh; Removed models (no longer available): z-ai/removed'
+    );
+  });
+
+  test('pinned mode: an approved model regains access when an allowed provider returns', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        disable_new_models: true,
+        provider_allow_list: ['openai'],
+        model_allow_list: ['openai/gpt-4o'],
+      },
+    });
+    const before = buildSnapshot([{ slug: 'azure', models: ['openai/gpt-4o'] }]);
+    const after = buildSnapshot([
+      { slug: 'azure', models: ['openai/gpt-4o'] },
+      { slug: 'openai', models: ['openai/gpt-4o'] },
+    ]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Added models from provider openai: openai/gpt-4o'
+    );
+    expect(changes.disabledByReasonProvider.size).toBe(0);
+  });
+
+  test('pinned mode: an initialized empty list never treats previous catalog models as approved', () => {
+    const org = buildEnterpriseOrg({
+      settings: { disable_new_models: true, model_allow_list: [] },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Disabled new models from provider z-ai: z-ai/new'
+    );
+    expect(changes.removedFromCatalog).toEqual([]);
+  });
+
+  test('pinned mode: a missing list uses the old catalog minus recorded denials for audit', () => {
+    const org = buildEnterpriseOrg({
+      settings: { disable_new_models: true, model_deny_list: ['z-ai/denied:free'] },
+    });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old', 'z-ai/denied'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(buildAutoChangeMessage(changes)).toBe(
+      'Disabled new models from provider z-ai: z-ai/new; Removed models (no longer available): z-ai/old'
+    );
+  });
+
+  test('inherited mode: an explicit deny-all baseline produces no audit', () => {
+    const org = buildEnterpriseOrg({ settings: { model_allow_list: [] } });
+    const before = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/old'] }]);
+    const after = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/new'] }]);
+
+    const changes = computeRelevantChangesForOrg(org, computeSnapshotDiff(before, after));
+
+    expect(relevantChangesIsEmpty(changes)).toBe(true);
+  });
 });
 
 describe('buildAutoChangeMessage', () => {
   test('only additions: formats one segment per provider', () => {
     const message = buildAutoChangeMessage({
       addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']]]),
+      disabledByReasonProvider: new Map(),
       removedFromCatalog: [],
       removedFromAllowedProviders: [],
     });
@@ -268,6 +458,7 @@ describe('buildAutoChangeMessage', () => {
   test('only catalog removals: formats one catalog-removal segment', () => {
     const message = buildAutoChangeMessage({
       addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
       removedFromCatalog: ['z-ai/glm-4.0'],
       removedFromAllowedProviders: [],
     });
@@ -278,6 +469,7 @@ describe('buildAutoChangeMessage', () => {
   test('only allowed-provider removals: formats one allowed-provider-removal segment', () => {
     const message = buildAutoChangeMessage({
       addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
       removedFromCatalog: [],
       removedFromAllowedProviders: ['openai/gpt-4o'],
     });
@@ -293,6 +485,7 @@ describe('buildAutoChangeMessage', () => {
         ['z-ai', ['z-ai/glm-5.1']],
         ['anthropic', ['anthropic/claude-4.6-haiku']],
       ]),
+      disabledByReasonProvider: new Map(),
       removedFromCatalog: ['z-ai/glm-4.0'],
       removedFromAllowedProviders: ['openai/gpt-4o'],
     });
@@ -302,9 +495,39 @@ describe('buildAutoChangeMessage', () => {
     );
   });
 
+  test('disabled additions are sorted by provider', () => {
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map([
+        ['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']],
+        ['anthropic', ['anthropic/claude-4.6-haiku']],
+      ]),
+      removedFromCatalog: [],
+      removedFromAllowedProviders: [],
+    });
+
+    expect(message).toBe(
+      'Disabled new models from provider anthropic: anthropic/claude-4.6-haiku; Disabled new models from provider z-ai: z-ai/glm-5.1, z-ai/glm-5.1-air'
+    );
+  });
+
+  test('removals keep their wording alongside disabled additions', () => {
+    const message = buildAutoChangeMessage({
+      addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1']]]),
+      removedFromCatalog: ['z-ai/glm-4.0'],
+      removedFromAllowedProviders: ['openai/gpt-4o'],
+    });
+
+    expect(message).toBe(
+      'Disabled new models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0; Removed models (no longer offered by any allowed provider): openai/gpt-4o'
+    );
+  });
+
   test('empty input returns empty string', () => {
     const message = buildAutoChangeMessage({
       addedByReasonProvider: new Map(),
+      disabledByReasonProvider: new Map(),
       removedFromCatalog: [],
       removedFromAllowedProviders: [],
     });
@@ -313,11 +536,169 @@ describe('buildAutoChangeMessage', () => {
   });
 });
 
+describe('logAutoModelChangesForAllOrgs batching', () => {
+  const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
+  const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+  const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+  const selectMock = db.select;
+  const transactionMock = db.transaction;
+  const createAuditLogMock = createAuditLog;
+  const createAuditLogsMock = createAuditLogs;
+  const captureExceptionMock = captureException;
+
+  function mockOrganizationPages(pages: Organization[][]) {
+    let call = 0;
+    selectMock.mockImplementation(() => {
+      const page = pages[call++] ?? [];
+      const chain = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: jest.fn(async () => page),
+      };
+      return chain;
+    });
+  }
+
+  function simpleOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+  }
+
+  function guardedOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { disable_new_models: true },
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    createAuditLogMock.mockResolvedValue({} as AuditLog);
+    createAuditLogsMock.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('batches simple-org audit writes through createAuditLogs', async () => {
+    mockOrganizationPages([[simpleOrg('org-simple-1'), simpleOrg('org-simple-2')]]);
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogMock).not.toHaveBeenCalled();
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    const entries = createAuditLogsMock.mock.calls[0][0];
+    expect(entries).toHaveLength(2);
+    expect(entries.map(entry => entry.organization_id).sort()).toEqual([
+      'org-simple-1',
+      'org-simple-2',
+    ]);
+    expect(entries[0]).toMatchObject({
+      action: 'organization.settings.auto_change',
+      actor_id: null,
+      actor_email: null,
+      actor_name: null,
+      message: 'Added models from provider z-ai: z-ai/glm-5.1',
+      details: {
+        id: 'autoRouting.models',
+        added: [{ provider: 'z-ai', models: ['z-ai/glm-5.1'] }],
+        removed: [],
+      },
+    });
+  });
+
+  test('falls back to per-org inserts when a simple batch fails and reports only failing orgs', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockOrganizationPages([[simpleOrg('org-ok'), simpleOrg('org-bad')]]);
+    createAuditLogsMock.mockRejectedValueOnce(new Error('batch insert failed'));
+    createAuditLogMock.mockImplementation(async entry => {
+      if (entry.organization_id === 'org-bad') throw new Error('row insert failed');
+      return {} as AuditLog;
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 1 });
+    expect(createAuditLogMock).toHaveBeenCalledTimes(2);
+    expect(captureExceptionMock).toHaveBeenCalledTimes(1);
+    expect(captureExceptionMock.mock.calls[0][1]).toMatchObject({
+      extra: { organization_id: 'org-bad' },
+    });
+  });
+
+  test('runs guarded policy rechecks with bounded concurrency', async () => {
+    const orgs = Array.from({ length: 12 }, (_, index) => guardedOrg(`org-guarded-${index}`));
+    mockOrganizationPages([orgs]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    let active = 0;
+    let maxActive = 0;
+    transactionMock.mockImplementation(async run => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const tx = {
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                for: async () => [guardedTemplate],
+              }),
+            }),
+          }),
+          update: () => ({ set: () => ({ where: async () => {} }) }),
+        };
+        return await run(tx);
+      } finally {
+        active--;
+      }
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 12, logCount: 12 });
+    expect(createAuditLogsMock).not.toHaveBeenCalled();
+    expect(createAuditLogMock).toHaveBeenCalledTimes(12);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThan(orgs.length);
+  });
+
+  test('accounts for mixed simple and guarded organizations on the same page', async () => {
+    mockOrganizationPages([[simpleOrg('org-mixed-simple'), guardedOrg('org-mixed-guarded')]]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    transactionMock.mockImplementation(async run => {
+      const tx = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              for: async () => [guardedTemplate],
+            }),
+          }),
+        }),
+        update: () => ({ set: () => ({ where: async () => {} }) }),
+      };
+      return run(tx);
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogsMock.mock.calls[0][0]).toHaveLength(1);
+  });
+});
+
 describe('relevantChangesIsEmpty', () => {
-  test('true when all three buckets are empty', () => {
+  test('true when all buckets are empty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: [],
         removedFromAllowedProviders: [],
       })
@@ -328,6 +709,18 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5']]]),
+        disabledByReasonProvider: new Map(),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: [],
+      })
+    ).toBe(false);
+  });
+
+  test('false when disabled additions present', () => {
+    expect(
+      relevantChangesIsEmpty({
+        addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map([['z-ai', ['z-ai/glm-5']]]),
         removedFromCatalog: [],
         removedFromAllowedProviders: [],
       })
@@ -338,6 +731,7 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: ['z-ai/glm-4.0'],
         removedFromAllowedProviders: [],
       })
@@ -348,6 +742,7 @@ describe('relevantChangesIsEmpty', () => {
     expect(
       relevantChangesIsEmpty({
         addedByReasonProvider: new Map(),
+        disabledByReasonProvider: new Map(),
         removedFromCatalog: [],
         removedFromAllowedProviders: ['openai/gpt-4o'],
       })

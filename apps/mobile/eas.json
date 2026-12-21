@@ -1,11 +1,11 @@
 {
   "cli": {
-    "version": "24.13.0",
+    "version": "27.9.0",
     "appVersionSource": "remote"
   },
   "build": {
     "base": {
-      "node": "24.22.1",
+      "node": "24.24.0",
       "pnpm": "11.1.2"
     },
     "development": {

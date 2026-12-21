@@ -4,7 +4,7 @@ import { projectPublicCloudAgentExtensionEvent } from './cloud-agent-extension-e
 const kiloSessionId = 'ses_12345678901234567890123456';
 
 function source(streamEventType: string, payload: unknown) {
-  return { stream_event_type: streamEventType, payload: JSON.stringify(payload) };
+  return { stream_event_type: streamEventType, payload };
 }
 
 describe('projectPublicCloudAgentExtensionEvent', () => {
@@ -109,7 +109,15 @@ describe('projectPublicCloudAgentExtensionEvent', () => {
         cloudStatus: { type: 'preparing', step: 'sandbox_provision' },
       },
     });
-    for (const step of ['session_setup_commands', 'start_commands'] as const) {
+    for (const step of [
+      'session_setup_commands',
+      'start_commands',
+      'workspace_restore',
+      'environment_snapshot',
+      'snapshot_fallback',
+      'workspace_reset',
+      'restore_incomplete',
+    ] as const) {
       expect(
         projectPublicCloudAgentExtensionEvent(
           source('cloud.status', { cloudStatus: { type: 'preparing', step } }),
@@ -149,6 +157,15 @@ describe('projectPublicCloudAgentExtensionEvent', () => {
     expect(
       projectPublicCloudAgentExtensionEvent(
         { stream_event_type: 'cloud.status', payload: '{malformed' },
+        kiloSessionId
+      )
+    ).toBeNull();
+    expect(
+      projectPublicCloudAgentExtensionEvent(
+        {
+          stream_event_type: 'cloud.status',
+          payload: JSON.stringify({ cloudStatus: { type: 'ready' } }),
+        },
         kiloSessionId
       )
     ).toBeNull();

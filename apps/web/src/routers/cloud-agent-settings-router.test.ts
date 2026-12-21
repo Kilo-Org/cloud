@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { TRPCClientError } from '@trpc/client';
+import { TRPCError } from '@trpc/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -14,9 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
-  getSandboxAllocation,
   getSandboxAllocationRequest,
-  getSandboxAllocationProvider,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -26,20 +25,11 @@ import type * as TestUtils from '@/routers/test-utils';
 
 const mockGetSandboxSelectionOptions = jest.fn<
   (input: GetSandboxSelectionOptionsInput) => Promise<SandboxSelectionCapabilities>
->(async input => ({
+>(async () => ({
   enabled: true,
-  options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => {
-    const repositoryUnavailableReason =
-      input.repositoryType &&
-      input.repositoryType !== 'github' &&
-      getSandboxAllocationProvider(allocation) === 'vercel'
-        ? 'Vercel sandboxes support GitHub repositories only'
-        : undefined;
-    return {
-      allocation: getSandboxAllocationRequest(allocation),
-      ...(repositoryUnavailableReason ? { repositoryUnavailableReason } : {}),
-    };
-  }),
+  options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => ({
+    allocation: getSandboxAllocationRequest(allocation),
+  })),
 }));
 
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
@@ -56,6 +46,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   rethrowAsPaymentRequired: jest.fn(),
 }));
 
+// The suite loads the router and test helpers in beforeAll and seeds users and
+// profiles against Postgres, which can exceed the default 5s hook budget under
+// full-suite parallelism.
+jest.setTimeout(30_000);
+
 async function insertProfile(owner: ProfileOwner, name: string): Promise<string> {
   const [row] = await db
     .insert(agent_environment_profiles)
@@ -69,12 +64,100 @@ async function insertProfile(owner: ProfileOwner, name: string): Promise<string>
   return row.id;
 }
 
+// DB-backed suite: under CI parallel load a cold worker can spend most of
+// Jest's 5s default timeout on module transforms and per-test setup/teardown.
+jest.setTimeout(60_000);
+
 describe('cloud-agent-settings router', () => {
   let createCallerForUser: typeof TestUtils.createCallerForUser;
   let ownerUser: User;
   let memberUser: User;
   let otherUser: User;
   let organization: Organization;
+
+  test('persists a web search provider or opt-out for the signed-in user only', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const member = await createCallerForUser(memberUser.id);
+    await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({ provider: 'default' });
+    for (const provider of ['parallel', 'off', 'default'] as const) {
+      await expect(owner.cloudAgentSettings.setWebSearch({ provider })).resolves.toEqual({
+        provider,
+      });
+      await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({ provider });
+    }
+    await expect(member.cloudAgentSettings.getWebSearch()).resolves.toEqual({
+      provider: 'default',
+    });
+  });
+
+  test('degrades an unknown stored web search provider to the default', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    await owner.cloudAgentSettings.setWebSearch({ provider: 'parallel' });
+    await db
+      .update(cloud_agent_user_settings)
+      .set({ web_search_provider: 'retired-provider' })
+      .where(eq(cloud_agent_user_settings.kilo_user_id, ownerUser.id));
+    await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({
+      provider: 'default',
+    });
+  });
+
+  test('reads automatic git settings as on for a user with no stored choice', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const defaults = { autoCommit: true, autoBranch: true };
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({ autoGit: defaults });
+  });
+
+  test('persists automatic git settings for the signed-in user only', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const member = await createCallerForUser(memberUser.id);
+    const saved = { autoCommit: false, autoBranch: true };
+
+    await expect(owner.cloudAgentSettings.setAutoGit(saved)).resolves.toEqual(saved);
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({ autoGit: saved });
+    await expect(member.cloudAgentSettings.get({})).resolves.toMatchObject({
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
+  });
+
+  test('saves one automatic git setting without changing the other', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoCommit: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoBranch: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: false,
+    });
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({
+      autoGit: { autoCommit: false, autoBranch: false },
+    });
+  });
+
+  test('rejects an automatic git save that names no setting', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    await expect(owner.cloudAgentSettings.setAutoGit({})).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  test('keeps automatic git settings personal in an organization context', async () => {
+    const member = await createCallerForUser(memberUser.id);
+    const saved = { autoCommit: true, autoBranch: false };
+    await member.cloudAgentSettings.setAutoGit(saved);
+
+    await expect(
+      member.cloudAgentSettings.get({ organizationId: organization.id })
+    ).resolves.toMatchObject({ autoGit: saved });
+
+    const owner = await createCallerForUser(ownerUser.id);
+    expect((await owner.cloudAgentSettings.get({})).autoGit).toEqual({
+      autoCommit: true,
+      autoBranch: true,
+    });
+  });
 
   beforeAll(async () => {
     ({ createCallerForUser } = await import('@/routers/test-utils'));
@@ -83,7 +166,7 @@ describe('cloud-agent-settings router', () => {
     otherUser = await insertTestUser({ google_user_email: 'settings-other@example.com' });
     organization = await createTestOrganization('Cloud settings org', ownerUser.id, 100000);
     await addUserToOrganization(organization.id, memberUser.id, 'member');
-  });
+  }, 30_000);
 
   afterEach(async () => {
     const userIds = [ownerUser.id, memberUser.id, otherUser.id];
@@ -210,6 +293,42 @@ describe('cloud-agent-settings router', () => {
       });
     });
 
+    test('keeps saved settings when a scoped offers read is unavailable', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setContextAllocation({
+        allocation: 'cloudflare-containers-standard-3',
+      });
+      const capabilities = await mockGetSandboxSelectionOptions({});
+      mockGetSandboxSelectionOptions.mockClear();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities).mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Sandbox allocation offers are unavailable',
+        })
+      );
+
+      await expect(caller.cloudAgentSettings.get({})).resolves.toMatchObject({
+        canManage: true,
+        contextAllocation: 'cloudflare-containers-standard-3',
+        capabilities: null,
+        capabilitiesByPlatform: { github: null, gitlab: null },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(3);
+    });
+
+    test('keeps a scoped offers authorization denial fatal', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sandbox allocation offers access denied',
+        })
+      );
+      await expect(caller.cloudAgentSettings.get({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
     test('sets and reads the context default and repository overrides', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const profileId = await insertProfile({ type: 'user', id: ownerUser.id }, 'Personal');
@@ -221,7 +340,7 @@ describe('cloud-agent-settings router', () => {
         repoFullName: 'Acme/Web',
         platform: 'github',
         profileId,
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
 
       const result = await caller.cloudAgentSettings.get({});
@@ -233,7 +352,7 @@ describe('cloud-agent-settings router', () => {
           repositoryPlatform: 'github',
           profileId,
           profileName: 'Personal',
-          allocation: 'vercel-small',
+          allocation: 'aws-ec2-4g',
         },
       ]);
     });
@@ -306,6 +425,50 @@ describe('cloud-agent-settings router', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
+    test('sets user-scoped model context limits', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const saved = await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'kilo/openai/gpt-6.1-sol': 300_000 },
+      });
+
+      expect(saved.limits).toEqual({ 'openai/gpt-6.1-sol': 300_000 });
+      expect((await caller.cloudAgentSettings.get({})).modelContextLimits).toEqual(saved.limits);
+      expect(await caller.cloudAgentSettings.getModelContextLimits()).toEqual(saved.limits);
+    });
+
+    test('model context limits stay user-scoped in an organization context', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'openai/gpt-6.1-sol': 300_000 },
+      });
+
+      const result = await caller.cloudAgentSettings.get({ organizationId: organization.id });
+      expect(result.modelContextLimits).toEqual({ 'openai/gpt-6.1-sol': 300_000 });
+
+      const otherCaller = await createCallerForUser(otherUser.id);
+      expect((await otherCaller.cloudAgentSettings.get({})).modelContextLimits).toEqual({});
+    });
+
+    test('rejects model context limits outside the token bounds', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.cloudAgentSettings.setModelContextLimits({
+          limits: { 'openai/gpt-6.1-sol': 10 },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('clears model context limits with an empty record', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'openai/gpt-6.1-sol': 300_000 },
+      });
+      const saved = await caller.cloudAgentSettings.setModelContextLimits({ limits: {} });
+      expect(saved.limits).toEqual({});
+      expect((await caller.cloudAgentSettings.get({})).modelContextLimits).toEqual({});
+    });
+
     test('rejects an allocation the owner is not offered', async () => {
       mockGetSandboxSelectionOptions.mockResolvedValueOnce({
         enabled: false,
@@ -317,20 +480,6 @@ describe('cloud-agent-settings router', () => {
           allocation: 'cloudflare-containers-standard-3',
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    });
-
-    test('rejects a repository-incompatible allocation', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-      await expect(
-        caller.cloudAgentSettings.setRepositorySettings({
-          repoFullName: 'acme/gitlab-repo',
-          platform: 'gitlab',
-          allocation: 'vercel-small',
-        })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'Vercel sandboxes support GitHub repositories only',
-      });
     });
   });
 
@@ -419,24 +568,26 @@ describe('cloud-agent-settings router', () => {
       expect(rows).toHaveLength(0);
     });
 
-    test('keeps an unchanged stale allocation while changing the bound profile', async () => {
+    test('keeps an unchanged allocation without re-validating it while changing the bound profile', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const profileId = await insertProfile({ type: 'user', id: ownerUser.id }, 'Personal');
-      // A saved Vercel choice on a GitLab repository is stale: it is no longer
-      // offered, but editing the profile must not require re-validating it.
+      // The saved choice may be stale, but editing the profile must not require
+      // re-validating it.
       await db.insert(cloud_agent_sandbox_allocation_settings).values({
         owned_by_user_id: ownerUser.id,
         repository_full_name: 'acme/legacy',
         repository_platform: 'gitlab',
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
+      mockGetSandboxSelectionOptions.mockClear();
 
       await caller.cloudAgentSettings.setRepositorySettings({
         repoFullName: 'acme/legacy',
         platform: 'gitlab',
         profileId,
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
 
       const row = (await caller.cloudAgentSettings.get({})).repositories.find(
         candidate => candidate.repositoryFullName === 'acme/legacy'
@@ -444,7 +595,7 @@ describe('cloud-agent-settings router', () => {
       expect(row).toMatchObject({
         profileId,
         profileName: 'Personal',
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
     });
   });
@@ -568,19 +719,19 @@ describe('cloud-agent-settings router', () => {
       expect(rows[1]).toMatchObject({ profileId, profileName: 'Bound', allocation: null });
     });
 
-    test('marks a saved repository-incompatible allocation unavailable', async () => {
+    test('marks a saved retired Vercel allocation as no longer offered', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       await db.insert(cloud_agent_sandbox_allocation_settings).values({
         owned_by_user_id: ownerUser.id,
         repository_full_name: 'acme/legacy',
-        repository_platform: 'gitlab',
+        repository_platform: 'github',
         allocation: 'vercel-small',
       });
 
       const row = (await caller.cloudAgentSettings.get({})).repositories[0];
-      expect(row.allocationRepositoryUnavailableReason).toBe(
-        'Vercel sandboxes support GitHub repositories only'
-      );
+      expect(row.allocation).toBe('vercel-small');
+      expect(row.allocationUnavailableReason).toBe('This sandbox allocation is no longer offered');
+      expect(row.allocationRepositoryUnavailableReason).toBeUndefined();
     });
 
     test('attributes an owner-only billing reason to the owner, not the repository', async () => {
@@ -610,22 +761,6 @@ describe('cloud-agent-settings router', () => {
         'Cloudflare containers are not enabled for this account'
       );
       expect(row.allocationRepositoryUnavailableReason).toBeUndefined();
-    });
-
-    test('exposes GitLab-filtered capabilities without the GitHub-only Vercel allocation', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-      const result = await caller.cloudAgentSettings.get({});
-      const gitlabVercel = result.capabilitiesByPlatform.gitlab?.options.find(
-        option => getSandboxAllocation(option.allocation) === 'vercel-small'
-      );
-      expect(gitlabVercel?.repositoryUnavailableReason).toBe(
-        'Vercel sandboxes support GitHub repositories only'
-      );
-      expect(gitlabVercel?.unavailableReason).toBeUndefined();
-      const githubVercel = result.capabilitiesByPlatform.github?.options.find(
-        option => getSandboxAllocation(option.allocation) === 'vercel-small'
-      );
-      expect(githubVercel?.repositoryUnavailableReason).toBeUndefined();
     });
 
     test('reports an unavailable saved context default', async () => {

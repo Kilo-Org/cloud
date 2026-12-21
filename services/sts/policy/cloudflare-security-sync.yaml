@@ -1,0 +1,18 @@
+# The cloudflare-security-sync Worker (services/security-sync/wrangler.jsonc). Production only: its
+# `dev` block binds no STS. Its dispatch credential is a
+# web:security-notifications.dispatch token over `STS`; it reads no runtime secret.
+#
+# Over the same binding it mints the two GitHub egress service tokens. The Dependabot alert reads
+# and dismissals use them only for an organization with the GitHub egress admin setting enabled;
+# a user-owned job stays direct.
+workload: cloudflare-security-sync
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - web:security-notifications.dispatch
+  - github-egress-rest:cloudflare-security-sync
+  - github-egress-git:cloudflare-security-sync
+  - git-token-service:rpc.tokens.read

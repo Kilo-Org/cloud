@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessage,
@@ -10,7 +11,32 @@ import {
   getConversationScrollKey,
   groupConversationEvents,
 } from './agent-conversation';
-import type { GroupedConversationItem } from './agent-conversation';
+import type { AgentConversationEvent, GroupedConversationItem } from './agent-conversation';
+
+const expectToolExchange = (
+  item: GroupedConversationItem | undefined
+): Extract<GroupedConversationItem, { readonly type: 'tool-exchange' }> => {
+  if (item?.type !== 'tool-exchange') {
+    throw new Error('Expected a tool-exchange item');
+  }
+  return item;
+};
+
+const expectEventItem = (
+  item: GroupedConversationItem | undefined
+): Extract<GroupedConversationItem, { readonly type: 'event' }> => {
+  if (item?.type !== 'event') {
+    throw new Error('Expected an event item');
+  }
+  return item;
+};
+
+const createCountedEventGetter =
+  (event: AgentConversationEvent, countRead: () => void): (() => AgentConversationEvent) =>
+  () => {
+    countRead();
+    return event;
+  };
 
 describe('agent conversation events', () => {
   it('creates stable conversation events for messages and browser tools', () => {
@@ -148,6 +174,66 @@ describe('agent conversation events', () => {
     expect(getConversationScrollKey(items)).toBe('tc-agent:running');
   });
 
+  it('uses only the list length and tail item for multi-item scroll keys', () => {
+    const tailMessage = createAssistantMessage('tail');
+    const items: GroupedConversationItem[] = [
+      { event: createUserMessage('first'), type: 'event' },
+      { event: tailMessage, type: 'event' },
+    ];
+
+    Object.defineProperty(items, 0, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        throw new Error('interior scroll-key item read');
+      },
+    });
+
+    expect(getConversationScrollKey(items)).toBe(`2|${tailMessage.id}:${tailMessage.text.length}`);
+    expect(getConversationScrollKey([])).toBe('');
+  });
+
+  it('changes the multi-item scroll key on append, tail growth, and tool completion', () => {
+    const firstMessage = createAssistantMessage('first');
+    const tailMessage = createAssistantMessage('streaming');
+    const twoItems: GroupedConversationItem[] = [
+      { event: firstMessage, type: 'event' },
+      { event: tailMessage, type: 'event' },
+    ];
+    const firstKey = getConversationScrollKey(twoItems);
+
+    const grownTailKey = getConversationScrollKey([
+      twoItems[0]!,
+      { event: { ...tailMessage, text: 'streaming more' }, type: 'event' },
+    ]);
+    const appendedKey = getConversationScrollKey([
+      ...twoItems,
+      { event: createUserMessage('next'), type: 'event' },
+    ]);
+
+    const toolCall = {
+      arguments: { filePath: 'src/auth.ts' },
+      id: 'tc-agent',
+      name: 'read',
+      source: 'agent' as const,
+      type: 'tool-call' as const,
+    };
+    const runningKey = getConversationScrollKey([
+      twoItems[0]!,
+      { toolCall, type: 'tool-exchange' },
+    ]);
+    const result = createToolResult({ ok: true, toolCallId: toolCall.id, value: 'done' });
+    const completedKey = getConversationScrollKey([
+      twoItems[0]!,
+      { result, toolCall, type: 'tool-exchange' },
+    ]);
+
+    expect(grownTailKey).not.toBe(firstKey);
+    expect(appendedKey).not.toBe(firstKey);
+    expect(runningKey).not.toBe(firstKey);
+    expect(completedKey).not.toBe(runningKey);
+  });
+
   it('keeps the result id in the scroll key once the tool exchange completes', () => {
     const toolCall = {
       arguments: { filePath: 'src/auth.ts' },
@@ -233,5 +319,130 @@ describe('agent conversation events', () => {
     expect(groupConversationEvents([toolCall, toolResult])).toStrictEqual([
       { result: toolResult, toolCall, type: 'tool-exchange' },
     ]);
+  });
+
+  it('handles out-of-order, duplicate, and orphaned tool results', () => {
+    const firstCall = createToolCall({
+      arguments: { url: 'https://example.com/one' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const secondCall = createToolCall({
+      arguments: { url: 'https://example.com/two' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const secondResult = createToolResult({
+      ok: true,
+      toolCallId: secondCall.id,
+      value: 'two',
+    });
+    const firstResult = createToolResult({
+      ok: true,
+      toolCallId: firstCall.id,
+      value: 'one',
+    });
+    const duplicateResult = createToolResult({
+      error: 'duplicate',
+      ok: false,
+      toolCallId: firstCall.id,
+    });
+    const orphanResult = createToolResult({
+      ok: true,
+      toolCallId: 'missing-call',
+      value: 'orphan',
+    });
+
+    const groupedItems = groupConversationEvents([
+      firstCall,
+      secondCall,
+      secondResult,
+      firstResult,
+      duplicateResult,
+      orphanResult,
+    ]);
+
+    expect(groupedItems).toStrictEqual([
+      { result: firstResult, toolCall: firstCall, type: 'tool-exchange' },
+      { result: secondResult, toolCall: secondCall, type: 'tool-exchange' },
+      { event: duplicateResult, type: 'event' },
+      { event: orphanResult, type: 'event' },
+    ]);
+
+    const [firstItem, secondItem, duplicateItem, orphanItem] = groupedItems;
+
+    expect([
+      expectToolExchange(firstItem).toolCall === firstCall,
+      expectToolExchange(firstItem).result === firstResult,
+      expectToolExchange(secondItem).toolCall === secondCall,
+      expectToolExchange(secondItem).result === secondResult,
+      expectEventItem(duplicateItem).event === duplicateResult,
+      expectEventItem(orphanItem).event === orphanResult,
+    ]).toStrictEqual([true, true, true, true, true, true]);
+  });
+
+  it('emits a result before its tool call standalone and still pairs the later call', () => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const earlyResult = createToolResult({
+      ok: true,
+      toolCallId: toolCall.id,
+      value: 'navigated',
+    });
+
+    const groupedItems = groupConversationEvents([earlyResult, toolCall]);
+
+    expect(groupedItems).toStrictEqual([
+      { event: earlyResult, type: 'event' },
+      { result: earlyResult, toolCall, type: 'tool-exchange' },
+    ]);
+
+    const [standaloneItem, pairedItem] = groupedItems;
+
+    expect(expectEventItem(standaloneItem).event).toBe(earlyResult);
+    expect(expectToolExchange(pairedItem).toolCall).toBe(toolCall);
+    expect(expectToolExchange(pairedItem).result).toBe(earlyResult);
+  });
+
+  it('returns no items for an empty event list', () => {
+    expect(groupConversationEvents([])).toStrictEqual([]);
+  });
+
+  it('looks up tool results with linear element reads across many tool calls', () => {
+    const pairCount = 100;
+    const events: AgentConversationEvent[] = [];
+    const reads = { count: 0 };
+    const countRead = () => {
+      reads.count += 1;
+    };
+
+    for (let index = 0; index < pairCount; index++) {
+      const toolCall = createToolCall({
+        arguments: { index },
+        name: 'kilo_browser_navigate',
+        tabId: 7,
+      });
+      const toolResult = createToolResult({
+        ok: true,
+        toolCallId: toolCall.id,
+        value: index,
+      });
+
+      for (const event of [toolCall, toolResult]) {
+        Object.defineProperty(events, events.length, {
+          configurable: true,
+          enumerable: true,
+          get: createCountedEventGetter(event, countRead),
+        });
+      }
+    }
+
+    const groupedItems = groupConversationEvents(events);
+
+    expect(groupedItems).toHaveLength(pairCount);
+    expect(reads.count).toBeLessThanOrEqual(events.length * 3);
   });
 });

@@ -3,7 +3,10 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { CreateSessionForCloudAgentParams } from '@kilocode/session-ingest-contracts';
 import { eq, sql } from 'drizzle-orm';
-import { registerCloudAgentWorktree } from '../../src/services/worktree-deletion';
+import {
+  appendCloudAgentWorktreeSession,
+  registerCloudAgentWorktree,
+} from '../../src/services/worktree-deletion';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 vi.mock('../../src/dos/SessionIngestDO', () => ({ getSessionIngestDO: vi.fn() }));
@@ -43,6 +46,13 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`TRUNCATE pg_temp.cloud_agent_worktrees`);
 });
+
+async function registerWithMembership(params: CreateSessionForCloudAgentParams): Promise<void> {
+  await client.db.transaction(async tx => {
+    await registerCloudAgentWorktree(tx, params);
+    await appendCloudAgentWorktreeSession(tx, params);
+  });
+}
 
 async function readWorktree() {
   const [row] = await client.db
@@ -131,6 +141,29 @@ describe('registerCloudAgentWorktree checkout', () => {
       gitBranch: 'kilo/later',
     });
     expect(await readWorktree()).toMatchObject(checkout);
+  });
+
+  it('appends one immutable membership entry per chat and keeps a replay unchanged', async () => {
+    await registerWithMembership(params);
+    const first = await readWorktree();
+    expect(first.session_manifest).toHaveLength(1);
+    expect(first.session_manifest[0]).toMatchObject({
+      sessionId: params.sessionId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+    });
+
+    await registerWithMembership(params);
+    expect((await readWorktree()).session_manifest).toEqual(first.session_manifest);
+
+    await registerWithMembership({
+      ...params,
+      sessionId: 'ses_22222222222222222222222222',
+      cloudAgentSessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+    });
+    expect((await readWorktree()).session_manifest?.map(entry => entry.sessionId)).toEqual([
+      params.sessionId,
+      'ses_22222222222222222222222222',
+    ]);
   });
 
   it.each([false, true])('does not record the base branch (existing=%s)', async existing => {

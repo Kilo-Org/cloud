@@ -304,6 +304,97 @@ describe('handlePylonReply', () => {
     });
   });
 
+  it('marks the reply ambiguous when a successful response omits the reply message ID', async () => {
+    const { request, step, context } = await setupReplyRequest();
+    mockPylon({
+      requesterEmail: TARGET_EMAIL,
+      state: 'open',
+      messages: [customerMessage()],
+      replyId: '',
+    });
+
+    const outcome = await handlePylonReply({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'needs_attention',
+      errorCode: 'pylon_reply_inconclusive',
+    });
+    await expect(loadProgress(request.id)).resolves.toMatchObject({
+      reply_state: UserDeletionPylonReplyState.Ambiguous,
+    });
+  });
+
+  it('returns claim_lost without overwriting progress when the claim is lost during reply posting', async () => {
+    const { request, step, context } = await setupReplyRequest();
+    mockPylon({
+      requesterEmail: TARGET_EMAIL,
+      state: 'open',
+      messages: [customerMessage()],
+      replyId: 'msg-posted',
+      onReply: async () => {
+        await db
+          .update(user_deletion_steps)
+          .set({ claim_token: crypto.randomUUID() })
+          .where(eq(user_deletion_steps.id, step.id));
+      },
+    });
+
+    const outcome = await handlePylonReply({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'claim_lost',
+      httpStatusClass: 'error',
+    });
+    await expect(loadProgress(request.id)).resolves.toMatchObject({
+      reply_state: UserDeletionPylonReplyState.Posting,
+    });
+  });
+
+  it('returns claim_lost instead of an inconclusive outcome when the claim is lost after an ambiguous response', async () => {
+    const { request, step, context } = await setupReplyRequest();
+    mockPylon({
+      requesterEmail: TARGET_EMAIL,
+      state: 'open',
+      messages: [customerMessage()],
+      replyId: '',
+      onReply: async () => {
+        await db
+          .update(user_deletion_steps)
+          .set({ claim_token: crypto.randomUUID() })
+          .where(eq(user_deletion_steps.id, step.id));
+      },
+    });
+
+    const outcome = await handlePylonReply({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'claim_lost',
+      httpStatusClass: 'error',
+    });
+    await expect(loadProgress(request.id)).resolves.toMatchObject({
+      reply_state: UserDeletionPylonReplyState.Posting,
+    });
+  });
+
+  it('marks the reply ambiguous after a non-rejected server error', async () => {
+    const { request, step, context } = await setupReplyRequest();
+    mockPylon({
+      requesterEmail: TARGET_EMAIL,
+      state: 'open',
+      messages: [customerMessage()],
+      replyStatus: 500,
+    });
+
+    const outcome = await handlePylonReply({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'http_500',
+      httpStatusClass: '5xx',
+    });
+    await expect(loadProgress(request.id)).resolves.toEqual({
+      reply_state: UserDeletionPylonReplyState.Ambiguous,
+    });
+  });
+
   it('marks the reply ambiguous after a timeout that may have posted', async () => {
     const { request, step, context } = await setupReplyRequest();
     mockPylon({
@@ -547,6 +638,7 @@ function mockPylon(params: {
   replyId?: string;
   replyStatus?: number;
   replyError?: Error;
+  onReply?: () => Promise<void>;
 }) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -580,6 +672,7 @@ function mockPylon(params: {
       if (params.replyStatus && params.replyStatus !== 200) {
         return new Response('rate limited', { status: params.replyStatus });
       }
+      await params.onReply?.();
       return jsonResponse({ data: { id: params.replyId ?? 'msg-posted' } });
     }
     if (url.endsWith(`/issues/${ISSUE_ID}`) && method === 'PATCH') {

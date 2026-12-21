@@ -1,6 +1,9 @@
 {
   "$schema": "../../node_modules/oxlint/configuration_schema.json",
   "plugins": ["oxc", "typescript", "unicorn", "import", "promise", "node", "vitest"],
+  "jsPlugins": [
+    { "name": "credentialed-fetch", "specifier": "../../tools/oxlint/credentialed-fetch/index.ts" }
+  ],
   "options": {
     "typeAware": true
   },
@@ -92,6 +95,24 @@
   },
   "overrides": [
     {
+      // Credentialed fetches must refuse redirects. Tests and fixtures build fake
+      // credentials and transports, so the rule stays off for those trees.
+      "files": ["**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*-fixture.ts"],
       "rules": {
         "typescript/explicit-module-boundary-types": "off",
@@ -99,9 +120,15 @@
       }
     },
     {
-      "files": ["src/index.test.ts"],
+      "files": ["src/index.test.ts", "src/plugins/tools/index.test.ts"],
       "rules": {
         "import/no-namespace": "off"
+      }
+    },
+    {
+      "files": ["src/plugins/store/expo.test.ts", "src/plugins/store/sqlite.test.ts"],
+      "rules": {
+        "max-lines": "off"
       }
     },
     {
@@ -109,16 +136,19 @@
         "src/plugins/store/node.ts",
         "src/plugins/store/*.test.ts",
         "src/plugins/store/expo-fixture.ts",
-        "src/plugins/remote-mcp/remote-mcp.test.ts",
         "src/plugins/remote-mcp/remote-mcp-fixture.ts",
         "src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts",
-        "src/plugins/remote-mcp/app.ts",
         "src/plugins/conformance.test.ts",
         "src/core/resume-fixture.ts",
         "src/core/image.test.ts"
       ],
       "rules": {
-        "import/no-nodejs-modules": "off",
+        "import/no-nodejs-modules": "off"
+      }
+    },
+    {
+      "files": ["src/plugins/remote-mcp/app.ts", "src/plugins/store/sqlite.ts"],
+      "rules": {
         "unicorn/no-null": "off"
       }
     },

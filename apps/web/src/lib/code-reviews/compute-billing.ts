@@ -8,20 +8,45 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { fetchWithinBudget } from '@/lib/bounded-service-fetch';
+import { STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ } from '@kilocode/sts-contracts';
+import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
 
 type BillingOwner = { type: 'user' | 'org'; id: string };
 
-export async function isCodeReviewComputeBillingEnabled(owner: BillingOwner): Promise<boolean> {
+const codeReviewBillingStatusSchema = z.object({
+  enabled: z.boolean(),
+  policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
+  admitted: z.boolean().optional(),
+  placement: z.enum(['dedicated', 'byoc']).optional(),
+});
+
+export type CodeReviewComputeBilling = z.infer<typeof codeReviewBillingStatusSchema>;
+
+/**
+ * Reads the review compute billing status for the actual placement. Without an allocation the
+ * review runs on the dedicated Kilo review container. A saved allocation is passed so the Worker
+ * can resolve whether the review runs on eligible BYOC compute instead.
+ */
+export async function readCodeReviewComputeBilling(
+  owner: BillingOwner,
+  allocation?: string | null
+): Promise<CodeReviewComputeBilling> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
   if (!baseUrl) throw new Error('Cloud Agent billing status is unavailable');
-  const response = await fetchWithinBudget(
-    `${baseUrl}/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}`,
-    { headers: { 'x-internal-api-key': INTERNAL_API_SECRET }, cache: 'no-store' }
+  const query = allocation ? `?allocation=${encodeURIComponent(allocation)}` : '';
+  const data = await readCloudAgentBillingJson(
+    baseUrl,
+    `/internal/code-review/billing/${owner.type}/${encodeURIComponent(owner.id)}${query}`,
+    STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ
   );
-  if (!response.ok) throw new Error('Cloud Agent billing status is unavailable');
-  return z.object({ enabled: z.boolean() }).parse(await response.json()).enabled;
+  return codeReviewBillingStatusSchema.parse(data);
+}
+
+export async function isCodeReviewComputeBillingEnabled(
+  owner: BillingOwner,
+  allocation?: string | null
+): Promise<boolean> {
+  return (await readCodeReviewComputeBilling(owner, allocation)).enabled;
 }
 
 export async function readCodeReviewContainerCost(

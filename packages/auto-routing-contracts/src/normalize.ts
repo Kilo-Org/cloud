@@ -1,3 +1,4 @@
+import { isCredentialKeyName } from '@kilocode/app-shared/credential-keys';
 import * as z from 'zod';
 import type { JsonValue, NormalizedClassifierInput } from './input';
 
@@ -33,79 +34,35 @@ const PROVIDER_HINTS_MAX_STRING_LENGTH = 256;
 // the token estimate) run over the whole body, which the request size already
 // bounds, so they are bounded by depth alone and keep reporting every message.
 const PROMPT_WALK_MAX_NODES = 1024;
-const PROMPT_WALK_MAX_DEPTH = 64;
+/** Bounds every walk this module does over client-supplied content. */
+export const PROMPT_WALK_MAX_DEPTH = 64;
 // Cleaning runs before the stored prefix is taken and is linear in the text it
 // receives, so text is gathered up to this window and no further. The window has
 // to be larger than any single block the cleaning passes strip, because a block
 // whose closer falls outside the gathered text is kept as ordinary text: real
 // agent prompts carry environment_details and file blocks of hundreds of
-// kilobytes, and 1 MiB covers them while still bounding one message's cleaning
-// to a few tens of milliseconds. One mebibyte is the documented limit for a
-// single block; past it the prefix is the block's own opening text.
+// kilobytes, and a window of 1,024,000 characters (1000 * 1024) covers them
+// while still bounding one message's cleaning to a few tens of milliseconds. A
+// block larger than the window keeps its opening text: the gathered prefix ends
+// before the block's closer, so the closer is never stripped.
 const PROMPT_TEXT_MAX_LENGTH = TEXT_PREFIX_MAX_LENGTH * 1024;
-// Credential keys are matched on token boundaries: key names split at
-// separators, digits, and camelCase humps into tokens, and a credential token
-// matches exactly, so ordinary words that merely contain those letters stay
-// intact. A credential word joined to a credential qualifier without any
-// boundary counts as a credential key.
-const SENSITIVE_KEY_WORDS = [
-  'apikey',
-  'authorization',
-  'cookie',
-  'credential',
-  'key',
-  'pass',
-  'passkey',
-  'passphrase',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'token',
-];
-// A vendor name joined directly to a short password word (`dbpass`, `pgpass`,
-// `mongopass`) is a credential key only when the vendor is listed here, because a
-// broader rule would also classify ordinary words that end in `pass`, such as
-// `compass`. The list holds the products whose clients ship such a key name.
-const SENSITIVE_KEY_QUALIFIERS = [
-  'access',
-  'account',
-  'api',
-  'app',
-  'auth',
-  'client',
-  'db',
-  'encryption',
-  'master',
-  'mongo',
-  'mssql',
-  'mysql',
-  'oracle',
-  'pg',
-  'postgres',
-  'postgresql',
-  'private',
-  'public',
-  'redis',
-  'root',
-  'secret',
-  'service',
-  'session',
-  'signing',
-  'sql',
-  'subscription',
-];
-// A qualifier only counts when it ends immediately before a credential word, so
-// the scan before each occurrence never needs more than the longest qualifier.
-const MAX_QUALIFIER_LENGTH = Math.max(...SENSITIVE_KEY_QUALIFIERS.map(q => q.length));
-// These words also begin common English words, so they count only as an exact
-// token or a qualified occurrence, not at any token start.
-const TOKEN_START_EXCLUDED_WORDS: Record<string, true> = { pass: true };
-const REDUNDANT_CONTENT_TYPES = new Set([
+// Content-part `type` values that carry a tool/function result rather than text.
+const TOOL_RESULT_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'function_call_output',
   'tool_call_output',
   'tool_result',
 ]);
+// The subset whose result text lives under `output`; the rest use `content`.
+const OUTPUT_KEYED_RESULT_TYPES: ReadonlySet<string> = new Set([
+  'function_call_output',
+  'tool_call_output',
+]);
+function isToolResultContentType(type: string): boolean {
+  return TOOL_RESULT_CONTENT_TYPES.has(type);
+}
+function isOutputKeyedResultType(type: string): boolean {
+  return OUTPUT_KEYED_RESULT_TYPES.has(type);
+}
 
 export type ClassifierApiKind = NormalizedClassifierInput['apiKind'];
 
@@ -140,6 +97,13 @@ const messagesBodySchema = z.looseObject({
   messages: z.array(messageSchema),
 });
 
+const generateContentBodySchema = z.looseObject({
+  ...commonBodySchema,
+  tools: z.array(z.unknown()).optional(),
+  systemInstruction: z.looseObject({ parts: z.unknown().optional() }).optional(),
+  contents: z.array(z.looseObject({ role: z.string().optional(), parts: z.unknown().optional() })),
+});
+
 type Message = z.infer<typeof messageSchema>;
 type ProviderHintSource = {
   provider?: unknown;
@@ -156,7 +120,7 @@ type CommonBody = {
 // Values the caller captured before the body was mutated (the gateway
 // rewrites `model` and provider fields in place during routing). When
 // provided they are used verbatim and the body's own values are ignored.
-type NormalizeOverrides = {
+export type NormalizeOverrides = {
   requestedModel: string;
   providerHints: NormalizedClassifierInput['providerHints'];
 };
@@ -198,19 +162,50 @@ export function normalizeClassifierInput(
     };
   }
 
-  const parsed = messagesBodySchema.safeParse(body);
-  if (!parsed.success) return null;
+  if (apiKind === 'messages') {
+    const parsed = messagesBodySchema.safeParse(body);
+    if (!parsed.success) return null;
 
-  const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
-  return {
-    apiKind,
-    systemPromptPrefix:
-      textPrefix(parsed.data.system) ?? firstPromptPrefix(parsed.data.messages, 'system'),
-    userPromptPrefix: userPrompts.first,
-    latestUserPromptPrefix: userPrompts.latest,
-    messageCount: parsed.data.messages.length,
-    ...commonFields(parsed.data, overrides),
-  };
+    const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
+    return {
+      apiKind,
+      systemPromptPrefix:
+        textPrefix(parsed.data.system) ?? firstPromptPrefix(parsed.data.messages, 'system'),
+      userPromptPrefix: userPrompts.first,
+      latestUserPromptPrefix: userPrompts.latest,
+      messageCount: parsed.data.messages.length,
+      ...commonFields(parsed.data, overrides),
+    };
+  }
+
+  if (apiKind === 'generate_content') {
+    const parsed = generateContentBodySchema.safeParse(body);
+    if (!parsed.success) return null;
+
+    // Gemini names the assistant `model` and holds a turn's content in `parts`.
+    const messages = parsed.data.contents.map(content => ({
+      role: content.role === 'model' ? 'assistant' : (content.role ?? 'user'),
+      content: content.parts,
+    }));
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    return {
+      apiKind,
+      systemPromptPrefix: textPrefix(parsed.data.systemInstruction?.parts),
+      userPromptPrefix: userPrompts.first,
+      latestUserPromptPrefix: userPrompts.latest,
+      messageCount: messages.length,
+      ...commonFields(parsed.data, overrides),
+    };
+  }
+
+  return unhandledApiKind(apiKind);
+}
+
+// Exhaustive dispatch: a new ClassifierApiKind without a branch above is a type
+// error at this call, instead of being parsed as `messages` and returned with a
+// kind the body does not match.
+function unhandledApiKind(_apiKind: never): null {
+  return null;
 }
 
 function commonFields(data: CommonBody, overrides: NormalizeOverrides | undefined) {
@@ -288,13 +283,13 @@ function firstAndLatestPromptPrefix(
   role: string
 ): { first: string | null; latest: string | null } {
   const first = firstPromptPrefix(messages, role);
-  const latest = first === null ? null : lastPromptPrefix(messages, role);
+  const latest = lastPromptPrefix(messages, role);
+  // A latest prefix equal to the first is reported as `null`: the state only
+  // carries a distinct later turn.
   return { first, latest: latest && latest !== first ? latest : null };
 }
 
 function textPrefix(value: unknown): string | null {
-  // Cleaning is linear in the text it receives, so the walk stops at the
-  // window and only that much text reaches it.
   const text = cleanPromptText(textFromValue(value));
 
   if (text.length === 0) {
@@ -471,7 +466,7 @@ function textFromValue(value: unknown): string {
       continue;
     }
 
-    if (typeof node.type === 'string' && REDUNDANT_CONTENT_TYPES.has(node.type)) {
+    if (typeof node.type === 'string' && isToolResultContentType(node.type)) {
       results.push('');
       continue;
     }
@@ -546,7 +541,9 @@ function toJsonValue(value: unknown, budget: { remaining: number }): JsonValue {
       break;
     }
     budget.remaining -= 1;
-    result[keptKey(key)] = isSensitiveKey(key) ? REDACTED_VALUE : toJsonValue(value[key], budget);
+    result[keptKey(key)] = isCredentialKeyName(key)
+      ? REDACTED_VALUE
+      : toJsonValue(value[key], budget);
   }
 
   return result;
@@ -572,52 +569,25 @@ function keyFingerprint(key: string) {
   return hash.toString(16).padStart(8, '0');
 }
 
-function isSensitiveKey(key: string) {
-  return splitKeyTokens(key).some(isSensitiveToken);
-}
-
-function splitKeyTokens(key: string) {
-  return key
-    .replaceAll(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replaceAll(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(token => token.length > 0);
-}
-
-function isSensitiveToken(token: string) {
-  const singular = token.endsWith('s') ? token.slice(0, -1) : token;
-  if (SENSITIVE_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of SENSITIVE_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      // A token that starts with a credential word is a credential key, unless
-      // the word is one that also begins ordinary words.
-      if (index === 0 && !TOKEN_START_EXCLUDED_WORDS[word]) return true;
-      // A qualifier counts only when it ends immediately before the occurrence,
-      // so the last MAX_QUALIFIER_LENGTH characters are the whole window that
-      // can match one.
-      const window = token.slice(Math.max(0, index - MAX_QUALIFIER_LENGTH), index);
-      if (SENSITIVE_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
-    }
-  }
-  return false;
-}
-
+// True only for a non-array object, so the narrowed type matches what the
+// predicate promises: an array is not a string-keyed record.
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 // ---------- Capability-aware routing helpers ----------
 
-// Walks OpenAI chat completions, OpenAI Responses, and Anthropic Messages
+export type MediaPartModality = 'image' | 'file';
+
+// Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted
 // set of capability tokens the request demands. This is independent of
 // `normalizeClassifierInput` because (a) it inspects the raw gateway body
 // before the request is mutated, and (b) it does not care about text —
 // only which modalities a model must support. Malformed/unknown shapes
 // are silently ignored; the caller treats an empty result as "text only".
-export function detectRequiredInputModalities(body: unknown): string[] {
-  const found = new Set<string>();
+export function detectRequiredInputModalities(body: unknown): MediaPartModality[] {
+  const found = new Set<MediaPartModality>();
   collectModalities(body, found, 0, 'body');
 
   if (found.size === 0) {
@@ -633,9 +603,28 @@ type ModalityRole = 'body' | 'message' | 'part';
 
 // Child keys per role, with the role of the records each key holds.
 const MODALITY_CHILD_ROLES: Record<ModalityRole, Record<string, ModalityRole>> = {
-  body: { messages: 'message', input: 'message', system: 'part' },
+  body: {
+    messages: 'message',
+    input: 'message',
+    system: 'part',
+    contents: 'message',
+    systemInstruction: 'message',
+  },
   message: { content: 'part', parts: 'part' },
   part: { parts: 'part' },
+};
+
+// Content-part `type` values that carry media rather than text, and the input
+// modality each one requires. The modality walk and the routing token
+// estimator both read this one map, so the estimate excludes exactly the types
+// the capability gate recognizes.
+const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
+  image_url: 'image',
+  image: 'image',
+  input_image: 'image',
+  file: 'file',
+  input_file: 'file',
+  document: 'file',
 };
 
 // The same body reaches this walk as reaches the text walk, with the same
@@ -647,7 +636,7 @@ const MODALITY_CHILD_ROLES: Record<ModalityRole, Record<string, ModalityRole>> =
 // documented "malformed shapes are ignored" result.
 function collectModalities(
   value: unknown,
-  out: Set<string>,
+  out: Set<MediaPartModality>,
   depth: number,
   role: ModalityRole
 ): void {
@@ -693,13 +682,16 @@ function collectModalities(
   if (role !== 'part') return;
 
   // Typed content parts: OpenAI Responses `input_image` / `input_file`,
-  // OpenAI chat `image_url`, Anthropic `image` / `document`.
+  // OpenAI chat `image_url`, Anthropic `image` / `document`. `type` is
+  // client-supplied, so the lookup takes an own key only: an index read would
+  // also answer for inherited keys such as `constructor` or `toString`.
   const type = value.type;
   if (typeof type === 'string') {
-    if (type === 'image_url' || type === 'image' || type === 'input_image') {
-      out.add('image');
-    } else if (type === 'file' || type === 'input_file' || type === 'document') {
-      out.add('file');
+    const modality = Object.hasOwn(MEDIA_PART_MODALITY, type)
+      ? MEDIA_PART_MODALITY[type]
+      : undefined;
+    if (modality !== undefined) {
+      out.add(modality);
     }
   }
 
@@ -716,6 +708,14 @@ function collectModalities(
   }
   if ('input_file' in value) {
     out.add('file');
+  }
+
+  // Gemini parts carry media as `inlineData` or `fileData`, typed by their MIME type.
+  for (const media of [value.inlineData, value.fileData]) {
+    if (!isRecord(media)) continue;
+    out.add(
+      typeof media.mimeType === 'string' && media.mimeType.startsWith('image/') ? 'image' : 'file'
+    );
   }
 }
 
@@ -772,6 +772,16 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
     }
   }
 
+  // Gemini generateContent: contents[] and systemInstruction, whose content is in `parts`
+  if (Array.isArray(body.contents)) {
+    for (const content of body.contents) {
+      total += sumMessageTextChars(content, depth + 1);
+    }
+  }
+  if (isRecord(body.systemInstruction)) {
+    total += sumMessageTextChars(body.systemInstruction, depth + 1);
+  }
+
   // Responses API: instructions (string) and input (string or array)
   if (typeof body.instructions === 'string') {
     total += body.instructions.length;
@@ -801,6 +811,18 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
     total += sumContentPartTextChars(content, depth + 1);
   }
 
+  // Gemini parts: text, and function call arguments and results as JSON
+  if (Array.isArray(msg.parts)) {
+    for (const part of msg.parts) {
+      if (!isRecord(part)) continue;
+      if (typeof part.text === 'string') total += part.text.length;
+      if (isRecord(part.functionCall)) total += JSON.stringify(part.functionCall.args ?? {}).length;
+      if (isRecord(part.functionResponse)) {
+        total += JSON.stringify(part.functionResponse.response ?? {}).length;
+      }
+    }
+  }
+
   // OpenAI assistant tool_calls: count function.arguments strings
   if (Array.isArray(msg.tool_calls)) {
     for (const tc of msg.tool_calls) {
@@ -820,16 +842,10 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
 
   const type = part.type;
 
-  // Media parts: zero contribution regardless of payload size
+  // Media parts: zero contribution regardless of payload size. The own-key
+  // check keeps an inherited key such as `constructor` from reading as media.
   if (typeof type === 'string') {
-    if (
-      type === 'image_url' ||
-      type === 'image' ||
-      type === 'input_image' ||
-      type === 'file' ||
-      type === 'input_file' ||
-      type === 'document'
-    ) {
+    if (Object.hasOwn(MEDIA_PART_MODALITY, type)) {
       return 0;
     }
 
@@ -849,11 +865,8 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
     // Tool/function result content strings.
     // Anthropic/Chat Completions tool results use `content`; OpenAI Responses
     // `function_call_output` and `tool_call_output` items use `output`.
-    if (type === 'tool_result' || type === 'function_call_output' || type === 'tool_call_output') {
-      const text =
-        type === 'function_call_output' || type === 'tool_call_output'
-          ? (part.output ?? part.content)
-          : part.content;
+    if (isToolResultContentType(type)) {
+      const text = isOutputKeyedResultType(type) ? (part.output ?? part.content) : part.content;
       if (typeof text === 'string') return text.length;
       if (Array.isArray(text)) {
         return text.reduce(
@@ -891,10 +904,7 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
       } else if (isRecord(item)) {
         const type = item.type;
         // Responses API typed parts
-        if (
-          typeof type === 'string' &&
-          (type === 'function_call_output' || type === 'tool_call_output')
-        ) {
+        if (typeof type === 'string' && isOutputKeyedResultType(type)) {
           total += sumContentPartTextChars(item, depth + 1);
         } else if (typeof type === 'string' && type === 'function_call') {
           // Responses API function_call: count arguments string
@@ -917,7 +927,13 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
 }
 
 function readOutputReservation(body: Record<string, unknown>): number {
-  const candidates = [body.max_tokens, body.max_completion_tokens, body.max_output_tokens];
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
+  const candidates = [
+    body.max_tokens,
+    body.max_completion_tokens,
+    body.max_output_tokens,
+    generationConfig?.maxOutputTokens,
+  ];
   for (const candidate of candidates) {
     if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
       return candidate;

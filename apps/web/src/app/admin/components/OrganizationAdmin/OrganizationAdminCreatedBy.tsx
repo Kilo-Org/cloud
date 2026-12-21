@@ -48,10 +48,12 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
   const updateCreatedByMutation = useMutation(
     trpc.organizations.admin.updateCreatedBy.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['organization', organizationId] });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void queryClient.invalidateQueries({
-          queryKey: ['admin-organization-details', organizationId],
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        });
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.admin.getDetails.queryKey({ organizationId }),
         });
       },
     })
@@ -164,13 +166,18 @@ export function OrganizationAdminCreatedBy({ organizationId }: OrganizationAdmin
             <div>
               {organization.created_by_kilo_user_id ? (
                 <div className="space-y-1">
-                  <Link
-                    href={`/admin/users/${encodeURIComponent(organization.created_by_kilo_user_id)}`}
-                    target="_blank"
-                    className="cursor-pointer hover:text-blue-600"
-                  >
-                    {organization.created_by_user_email}
-                  </Link>
+                  {updateCreatedByMutation.isPending ? (
+                    <span aria-disabled="true" className="text-muted-foreground">
+                      {organization.created_by_user_email}
+                    </span>
+                  ) : (
+                    <Link
+                      href={`/admin/users/${encodeURIComponent(organization.created_by_kilo_user_id)}`}
+                      className="cursor-pointer hover:text-blue-600"
+                    >
+                      {organization.created_by_user_email}
+                    </Link>
+                  )}
                   {organization.created_by_user_name && (
                     <p className="text-muted-foreground text-sm">
                       {organization.created_by_user_name}

@@ -1,22 +1,22 @@
 /**
- * Delivery for the durable Bouncer usage-event outbox.
- *
- * `deliverBouncerUsageEventNow` is the writer's immediate attempt right after the usage write that
- * enqueued the row; `dispatchQueuedBouncerUsageEvents` is the cron pass that retries everything
- * else (reclaim stale claims, claim due rows in bounded batches, deliver, mark, purge). Both claim
- * through `@kilocode/db/bouncer-usage-event-outbox`, so the immediate attempt and the drainer never
- * send the same claim, and a row is marked delivered only on a real 2xx. This mirrors
- * `apps/web/src/lib/bouncer/dispatch-credit-event-outbox.ts`; it lives in web-shared because the
- * gateway and primary-region writer share usage accounting.
+ * Delivery for the durable Bouncer usage-event outbox: `deliverBouncerUsageEventNow` is the
+ * writer's immediate attempt and `dispatchQueuedBouncerUsageEvents` is the cron drainer. Both claim
+ * through `@kilocode/db/bouncer-usage-event-outbox`, so they never send the same claim.
  */
 import 'server-only';
 
-import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  DURABLE_OUTBOX_DEFAULT_BUDGET_MS,
+  dispatchDurableOutboxPass,
+  dispatchDurableOutboxRow,
+  type DurableOutboxConfig,
+  type DurableOutboxSummary,
+} from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   bouncerUsageEventInFlight,
   claimBouncerUsageEventByRequestId,
@@ -28,18 +28,13 @@ import {
   purgeExpiredBouncerUsageEvents,
   reclaimStaleBouncerUsageEvents,
 } from '@kilocode/db/bouncer-usage-event-outbox';
-import { kilocode_users, type BouncerUsageEventOutboxRow } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import { type BouncerUsageEventOutboxRow } from '@kilocode/db/schema';
 
 const logWarning = sentryLogger('bouncer-usage-event-outbox', 'warning');
 const logError = sentryLogger('bouncer-usage-event-outbox', 'error');
 
 /** Total rows one pass may claim; also bounds the reclaim and purge batches. */
 const DEFAULT_CLAIM_LIMIT = 200;
-/** Rows claimed per batch, so a pass that hits its budget strands at most one batch. */
-const CLAIM_BATCH_SIZE = 10;
-/** Wall-clock budget for one pass; each delivery has its own 5s timeout. */
-const DEFAULT_BUDGET_MS = 45_000;
 
 /**
  * Persisted JSON is untrusted at the dispatch boundary (an older deploy may have written it). Check
@@ -51,18 +46,39 @@ const usageEventBodySchema = z
   .passthrough()
   .refine(body => typeof body.accountId === 'string' || body.tier === 'anonymous');
 
-export type BouncerUsageEventOutboxDispatchSummary = {
-  reclaimed: number;
-  claimed: number;
-  delivered: number;
-  retried: number;
-  failed: number;
-  deliveredPurged: number;
-  failedPurged: number;
-};
+export type BouncerUsageEventOutboxDispatchSummary = DurableOutboxSummary;
 
-type DispatchOutcome = 'delivered' | 'retried' | 'failed';
-type DispatchSource = 'immediate' | 'cron';
+const usageOutboxConfig: DurableOutboxConfig<
+  BouncerUsageEventOutboxRow,
+  Record<string, unknown>
+> = {
+  operations: {
+    reclaimStale: reclaimStaleBouncerUsageEvents,
+    claimDue: claimDueBouncerUsageEvents,
+    markDelivered: markBouncerUsageEventDelivered,
+    markFailed: markBouncerUsageEventFailed,
+    markRetry: markBouncerUsageEventRetry,
+    deleteClaimed: deleteBouncerUsageEvent,
+    purgeExpired: purgeExpiredBouncerUsageEvents,
+  },
+  parsePayload: payload => {
+    const parsed = usageEventBodySchema.safeParse(payload);
+    return parsed.success ? parsed.data : null;
+  },
+  deliver: body => deliverUsageEventWireBody(body),
+  eventName: 'usage-event',
+  logFields: outboxLogFields,
+  logWarning,
+  logError,
+  logRetryFailure: (row, source, error) => {
+    warnExceptInTest('Bouncer usage-event delivery failed', {
+      source: 'bouncer-usage-event-outbox',
+      ...outboxLogFields(row, source),
+      error,
+    });
+  },
+  logRetryExhausted: true,
+};
 
 /**
  * Claims and delivers the row the usage write just enqueued for `requestId`. Never throws.
@@ -84,7 +100,7 @@ export async function deliverBouncerUsageEventNow(requestId: string): Promise<bo
     return false;
   }
   try {
-    await dispatchUsageEvent(row, 'immediate');
+    await dispatchDurableOutboxRow(row, 'immediate', usageOutboxConfig);
   } catch (error) {
     // The row stays claimed and the stale-claim window hands it back to the drainer.
     logError('Immediate bouncer usage-event delivery failed; the cron drainer retries it', {
@@ -101,99 +117,13 @@ export async function dispatchQueuedBouncerUsageEvents(params?: {
   budgetMs?: number;
 }): Promise<BouncerUsageEventOutboxDispatchSummary> {
   const limit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
-  const budgetMs = params?.budgetMs ?? DEFAULT_BUDGET_MS;
-  const startedAt = Date.now();
-
-  const reclaimed = await reclaimStaleBouncerUsageEvents(db, limit);
-  for (const row of reclaimed) {
-    logWarning('Reclaimed stale bouncer usage-event outbox claim', outboxLogFields(row, 'cron'));
-  }
-
-  const counts: Record<DispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
-  let claimedTotal = 0;
-  let remaining = limit;
-  while (remaining > 0 && Date.now() - startedAt < budgetMs) {
-    const claimed = await claimDueBouncerUsageEvents(db, Math.min(remaining, CLAIM_BATCH_SIZE));
-    if (claimed.length === 0) break;
-    claimedTotal += claimed.length;
-    remaining -= claimed.length;
-    for (const row of claimed) {
-      if (Date.now() - startedAt >= budgetMs) {
-        logWarning('Bouncer usage-event outbox pass hit its budget', outboxLogFields(row, 'cron'));
-        break;
-      }
-      counts[await dispatchUsageEvent(row, 'cron')] += 1;
-    }
-  }
-
-  const purge = await purgeExpiredBouncerUsageEvents(db, limit);
-  return { reclaimed: reclaimed.length, claimed: claimedTotal, ...counts, ...purge };
-}
-
-/** Delivers one claimed row and drives its claim-fenced mark. */
-async function dispatchUsageEvent(
-  row: BouncerUsageEventOutboxRow,
-  source: DispatchSource
-): Promise<DispatchOutcome> {
-  const claimedAt = row.claimed_at;
-  if (!claimedAt) {
-    // Unreachable through the claim functions, which always stamp the claim.
-    logError('Bouncer usage-event outbox row claimed without a claim token', {
-      ...outboxLogFields(row, source),
-    });
-    return 'failed';
-  }
-
-  // A soft delete after enqueue must not send the deleted account's PII.
-  const [owner] = await db
-    .select({ blockedReason: kilocode_users.blocked_reason })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, row.user_id))
-    .limit(1);
-  if (owner && isGoneOrDeletingBlockedReason(owner.blockedReason)) {
-    logWarning(
-      'Dropping bouncer usage event for a soft-deleted user',
-      outboxLogFields(row, source)
-    );
-    await deleteBouncerUsageEvent(db, { id: row.id, claimedAt });
-    return 'failed';
-  }
-
-  const parsed = usageEventBodySchema.safeParse(row.payload);
-  if (!parsed.success) {
-    logError('Bouncer usage-event outbox row has an invalid payload', outboxLogFields(row, source));
-    const failed = await markBouncerUsageEventFailed(db, {
-      id: row.id,
-      claimedAt,
-      error: 'invalid_payload',
-    });
-    return failed ? 'failed' : 'retried';
-  }
-
-  const result = await deliverUsageEventWireBody(parsed.data);
-  if (result.delivered) {
-    await markBouncerUsageEventDelivered(db, { id: row.id, claimedAt });
-    return 'delivered';
-  }
-
-  const error = result.status === null ? result.error : `${result.error} (status ${result.status})`;
-  if (result.permanent) {
-    logError('Bouncer usage-event delivery permanently failed', {
-      ...outboxLogFields(row, source),
-      error,
-    });
-    const failed = await markBouncerUsageEventFailed(db, { id: row.id, claimedAt, error });
-    return failed ? 'failed' : 'retried';
-  }
-
-  logWarning('Bouncer usage-event delivery failed', { ...outboxLogFields(row, source), error });
-  const retry = await markBouncerUsageEventRetry(db, { id: row.id, claimedAt, error });
-  return retry?.outcome === 'failed' ? 'failed' : 'retried';
+  const budgetMs = params?.budgetMs ?? DURABLE_OUTBOX_DEFAULT_BUDGET_MS;
+  return dispatchDurableOutboxPass(usageOutboxConfig, { limit, budgetMs });
 }
 
 function outboxLogFields(
   row: BouncerUsageEventOutboxRow,
-  source: DispatchSource
+  source: 'immediate' | 'cron'
 ): Record<string, unknown> {
   return {
     outbox_id: row.id,

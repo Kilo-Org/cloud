@@ -10,7 +10,7 @@
 const DEFAULT_CLOUD_AGENT_WS_URL = 'wss://cloud-agent-next.kilosessions.ai';
 const DEFAULT_SESSION_INGEST_WS_URL = 'wss://ingest.kilosessions.ai';
 const DEFAULT_LOCAL_CLOUD_AGENT_WS_URL = 'ws://localhost:8794';
-const DEFAULT_LOCAL_SESSION_INGEST_WS_URL = 'ws://localhost:8800';
+const DEFAULT_LOCAL_SESSION_INGEST_WS_URL = 'ws://localhost:8821';
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 

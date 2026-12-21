@@ -1,35 +1,41 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
-import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import {
+  env,
+  evictAllDurableObjects,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { allocation as allocationTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { SandboxStatusSnapshotSchema } from '../../src/shared/sandbox-status.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
+import {
+  setUtsSocketHeaders,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   type ControlPlanePromptPayload,
 } from '../../src/shared/control-plane-protocol.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { installSandbox, patchAllocation } from './helpers/sandbox-fixture.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
+import {
+  expireAllocation,
+  installUtsFixture,
+  maintenanceAlarmAt,
+  seedAllocation,
+  setEnv,
+} from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -83,73 +89,9 @@ function promptPayload(id: string): ControlPlanePromptPayload {
   };
 }
 
-function createFakeProvider(): { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] } {
-  const provider = { adapter: null as unknown as ProviderAdapter, launchEnvs: [] };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active' as const, ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function injectProvider(
-  sandboxId: string,
-  provider: { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] }
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const stub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(stub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
-  });
-  return stub;
-}
-
 async function installPeer(stub: DurableObjectStub<SandboxSessionV2>, peer: FakeSandboxPeer) {
   await runInDurableObject(stub, instance => {
     instance.sandboxPeerFor = () => peer;
-  });
-}
-
-/** Patches the allocation row so a badge state is reachable without provider gymnastics. */
-async function patchAllocation(
-  sandbox: DurableObjectStub<SandboxControlV2>,
-  patch: Partial<{
-    state: 'stopped' | 'creating' | 'starting' | 'connected' | 'disconnected' | 'stopping';
-    last_activity_at: number | null;
-    stop_at: number | null;
-  }>
-): Promise<void> {
-  await runInDurableObject(sandbox, async (_instance, state) => {
-    const db = drizzle(state.storage, { logger: false });
-    await db.update(allocationTable).set(patch).where(eq(allocationTable.id, 'current'));
   });
 }
 
@@ -159,7 +101,7 @@ async function startOwnedSandbox(provider = createFakeProvider()): Promise<{
   sandbox: DurableObjectStub<SandboxControlV2>;
 }> {
   const sandboxId = await generateSandboxId(newSessionId());
-  const sandbox = await injectProvider(sandboxId, provider);
+  const sandbox = await installSandbox(sandboxId, provider);
   const sessionId = newSessionId();
   await sessions.getByName(sessionDoName(USER_ID, sessionId)).createSessionWithInitialAdmission({
     metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
@@ -189,10 +131,10 @@ describe('sandbox status badge projection (B10)', () => {
     });
   });
 
-  it('reports active while connected and sleeping after the provider is gone', async () => {
+  it('reports active while connected and sleeping after the sandbox stops', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
-    const sandbox = await injectProvider(sandboxId, provider);
+    const sandbox = await installSandbox(sandboxId, provider);
     const sessionId = newSessionId();
     const kilo = kiloSessionId();
     const session = sessions.getByName(sessionDoName(USER_ID, sessionId));
@@ -226,7 +168,8 @@ describe('sandbox status badge projection (B10)', () => {
       inactivityTimeoutMs: CONTROL_PLANE_TIMERS.sandbox.idleMs,
     });
 
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     const stopped = SandboxStatusSnapshotSchema.parse(await sandbox.getStatusSnapshot());
     expect(stopped).toMatchObject({
       status: 'sleeping',
@@ -236,7 +179,154 @@ describe('sandbox status badge projection (B10)', () => {
     await waitFor(async () =>
       expect(await session.getSession()).toMatchObject({ route: { state: 'unknown' } })
     );
-    wrapper.close();
+  });
+
+  it('closes a revoked idle sandbox status socket on its liveness alarm', async () => {
+    const fixture = await createUtsFixture();
+    const { sandbox } = await startOwnedSandbox(createFakeProvider());
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const now = Date.now();
+    const sid = crypto.randomUUID();
+    await fixture.setRevokedSessions([sid]);
+    setUtsSocketHeaders(headers, { sub: USER_ID, sid, issuedAt: Math.floor(now / 1000) });
+    await runInDurableObject(sandbox, instance => {
+      setEnv(instance, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+    });
+    const response = await sandbox.fetch(
+      new Request(
+        `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+        { headers }
+      )
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing sandbox status socket');
+    let closeCode: number | undefined;
+    socket.addEventListener('close', event => {
+      closeCode = event.code;
+    });
+    socket.accept();
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      await waitFor(() => expect(closeCode).toBe(1008));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('resends the current status snapshot once a due UTS recheck finds the session live', async () => {
+    const fixture = await createUtsFixture();
+    const provider = createFakeProvider();
+    const { sandboxId, sandbox } = await startOwnedSandbox(provider);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const now = Date.now();
+    setUtsSocketHeaders(headers, {
+      sub: USER_ID,
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(now / 1000),
+    });
+    await runInDurableObject(sandbox, instance => installUtsFixture(instance, fixture));
+    const response = await sandbox.fetch(
+      new Request(
+        `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+        { headers }
+      )
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing sandbox status socket');
+    const snapshots: Array<{ status: string }> = [];
+    socket.addEventListener('message', event => {
+      snapshots.push(SandboxStatusSnapshotSchema.parse(JSON.parse(String(event.data)).data));
+    });
+    socket.accept();
+    await waitFor(() => expect(snapshots).toHaveLength(1));
+    expect(snapshots[0]?.status).not.toBe('active');
+
+    // With the recheck due, the change the hello makes is held back until the recheck answers,
+    // and then the snapshot as it is after the recheck is sent.
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      const launchEnv = provider.launchEnvs[0]!;
+      const wrapper = await FakeWrapper.connect({
+        sandboxId,
+        credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL!,
+      });
+      await wrapper.hello({
+        wrapperId: WRAPPER_ID,
+        allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID!,
+      });
+      await waitFor(async () =>
+        expect((await sandbox.getAllocationState()).kind).toBe('connected')
+      );
+      await waitFor(() => expect(snapshots).toHaveLength(2));
+      expect(snapshots[1]?.status).toBe('active');
+      // A round trip through the DO lets any further frame arrive; none does.
+      await sandbox.getAllocationState();
+      expect(snapshots).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('rechecks an idle status socket on its alarm and re-arms without running maintenance', async () => {
+    const fixture = await createUtsFixture();
+    const { sandbox } = await startOwnedSandbox(createFakeProvider());
+    await runInDurableObject(sandbox, instance => installUtsFixture(instance, fixture));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      // One full pass at the launch's first maintenance leaves the first-connect deadline,
+      // minutes away, as the next.
+      const launchMaintenanceAt = await runInDurableObject(sandbox, (_instance, state) =>
+        maintenanceAlarmAt(state)
+      );
+      if (typeof launchMaintenanceAt !== 'number') throw new Error('Missing the maintenance time');
+      now = launchMaintenanceAt;
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sub: USER_ID,
+        sid: crypto.randomUUID(),
+        issuedAt: Math.floor(now / 1000),
+      });
+      const response = await sandbox.fetch(
+        new Request(
+          `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+          { headers }
+        )
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error('Missing sandbox status socket');
+      socket.accept();
+      now += UTS_SOCKET_RECHECK_INTERVAL_MS;
+      // The first-connect deadline passes, so a maintenance pass would stop the allocation, but
+      // the stored maintenance time, which the alarm goes by, is still ahead.
+      const maintenanceAt = await runInDurableObject(sandbox, async (instance, state) => {
+        const current = await instance.getAllocationState();
+        expect(current.kind).toBe('starting');
+        const { provider: _provider, configuration: _configuration, ...stored } = current;
+        seedAllocation(state, { ...stored, firstConnectDeadlineAt: now });
+        return maintenanceAlarmAt(state);
+      });
+      if (typeof maintenanceAt !== 'number') throw new Error('Missing the maintenance time');
+      expect(maintenanceAt).toBeGreaterThan(now + UTS_SOCKET_RECHECK_INTERVAL_MS);
+
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      // The recheck moved the socket's next recheck a full interval on.
+      await runInDurableObject(sandbox, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBe(
+          Math.min(maintenanceAt, now + UTS_SOCKET_RECHECK_INTERVAL_MS)
+        );
+      });
+      expect((await sandbox.getAllocationState()).kind).toBe('starting');
+      socket.close();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each(['7.4.20', '0.0.0-v2-25'])(
@@ -316,7 +406,8 @@ describe('sandbox status badge projection (B10)', () => {
       wrapperVersion: '2.4.0',
     });
 
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     await waitFor(async () => (await sandbox.getAllocationState()).kind === 'stopped');
     expect((await sandbox.getStatusSnapshot()).runtime).toMatchObject({
       kiloCliVersion: null,
@@ -349,7 +440,6 @@ describe('sandbox status badge projection (B10)', () => {
       wrapperVersion: null,
     });
 
-    wrapper.close();
     legacy.close();
   });
 
@@ -458,7 +548,7 @@ describe('sandbox status badge projection (B10)', () => {
     const peer = new FakeSandboxPeer();
     const expected = {
       status: 'active' as const,
-      provider: 'Vercel' as const,
+      provider: 'AWS' as const,
       observedAt: 42,
       detailCode: 'sandbox_ready' as const,
       inactivityTimeoutMs: 600_000,

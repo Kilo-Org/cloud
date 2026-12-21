@@ -1,7 +1,35 @@
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { extractBearerToken } from '@kilocode/worker-utils';
+import { UTS_PREVIEW_TICKET_AUDIENCE } from '@kilocode/uts-contracts';
 import { previewTargetSchema } from './shared/preview-target.js';
+import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
+
+const previewCredentialSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('access_token'),
+      sid: z.string().min(1),
+      issuedAt: z.number().int().positive(),
+      kid: z.string().min(1),
+      exp: z.number().int().positive(),
+      amr: z.array(z.string()).optional(),
+      /** The Kilo organization the credential binds, when it binds one. */
+      org: z.string().min(1).max(128).optional(),
+      /** The WorkOS organization the credential signed through (`sso_org`). */
+      sso_org: z.string().min(1).max(255).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('pat'),
+      patId: z.string().min(1),
+      exp: z.number().int().positive(),
+      /** The WorkOS organization verified when this PAT was minted under SSO. */
+      ssoOrg: z.string().min(1).max(255).optional(),
+    })
+    .strict(),
+]);
+export type PreviewCredential = z.infer<typeof previewCredentialSchema>;
 
 /**
  * The claims an entry ticket carries. The parse keeps only the declared
@@ -10,24 +38,28 @@ import { previewTargetSchema } from './shared/preview-target.js';
 const streamTicketPayloadSchema = z.object({
   type: z.literal('stream_ticket'),
   exp: z.number(),
+  iat: z.number().int().positive().optional(),
   aud: z.string().optional(),
-  purpose: z.enum(['stream', 'terminal', 'preview']).optional(),
+  purpose: z.enum(['stream', 'preview']).optional(),
   userId: z.string().optional(),
   kiloSessionId: z.string().optional(),
   cloudAgentSessionId: z.string().optional(),
   sessionId: z.string().optional(),
   worktreeId: z.string().optional(),
   organizationId: z.string().optional(),
-  ptyId: z.string().optional(),
   port: z.number().optional(),
   nonce: z.string().optional(),
+  utsGrantId: z.uuid().optional(),
+  utsGrantIssuedAt: z.number().int().positive().optional(),
+  utsGrantExpiresAt: z.number().int().positive().optional(),
+  utsGrantKid: z.string().min(1).optional(),
+  allocationGeneration: z.string().optional(),
+  credential: previewCredentialSchema.optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
 
 export const STREAM_TICKET_AUDIENCE = 'cloud-agent-stream';
-export const TERMINAL_TICKET_AUDIENCE = 'cloud-agent-terminal';
-export const PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const PREVIEW_SESSION_AUDIENCE = 'cloud-agent-preview-session';
 
 /** The claims an entry ticket carries: who may open which target on which port. */
@@ -36,6 +68,8 @@ const previewEntryClaimsSchema = z.intersection(
     userId: z.string().min(1),
     port: z.number().int(),
     organizationId: z.string().optional(),
+    allocationGeneration: z.string().min(1).optional(),
+    credential: previewCredentialSchema.optional(),
   }),
   previewTargetSchema
 );
@@ -50,7 +84,7 @@ export type PreviewEntryClaims = z.infer<typeof previewEntryClaimsSchema>;
 const previewClaimsSchema = z.intersection(
   previewEntryClaimsSchema,
   z.object({
-    provider: z.literal('cloudflare-containers'),
+    provider: z.enum(AGENT_SANDBOX_PROVIDERS),
     logicalSandboxId: z.string().min(1),
     allocationRef: z.string().min(1),
   })
@@ -63,18 +97,6 @@ const previewTokenPayloadSchema = z.intersection(
   previewClaimsSchema,
   z.object({ exp: z.number() })
 );
-
-export type WrapperDispatchTicketClaims = {
-  type: 'wrapper_dispatch_ticket';
-  userId: string;
-  cloudAgentSessionId: string;
-  kiloSessionId: string;
-  wrapperRunId: string;
-  wrapperGeneration: number;
-  wrapperConnectionId: string;
-};
-
-const WRAPPER_DISPATCH_TICKET_MAX_LIFETIME_SECONDS = 4 * 60 * 60;
 
 export type SecretBinding = string | { get(): Promise<string> };
 
@@ -95,70 +117,125 @@ export async function resolveSecret(
   }
 }
 
+/**
+ * `jsonwebtoken` reports every verification failure as a `JsonWebTokenError`
+ * whose message names the check that failed. Report each cause separately so
+ * the Worker log counts a malformed ticket apart from a forged one.
+ */
+function streamTicketRejection(error: unknown): string {
+  if (error instanceof jwt.TokenExpiredError) {
+    return 'Ticket expired';
+  }
+  if (error instanceof jwt.NotBeforeError) {
+    return 'Ticket not active';
+  }
+  // A token with a `typ: JWT` header and a payload that is not JSON makes the
+  // decoder throw a SyntaxError before jsonwebtoken can classify it.
+  if (error instanceof SyntaxError) {
+    return 'Ticket malformed';
+  }
+  if (error instanceof jwt.JsonWebTokenError) {
+    switch (error.message) {
+      // A value that is not a usable JWT. `jwt signature is required` means the
+      // ticket was clipped after the second dot: three parts, no signature.
+      case 'jwt malformed':
+      case 'invalid token':
+      case 'jwt signature is required':
+        return 'Ticket malformed';
+      case 'invalid algorithm':
+        return 'Invalid ticket algorithm';
+      case 'invalid signature':
+        return 'Invalid ticket signature';
+      default:
+        return 'Invalid ticket';
+    }
+  }
+  return 'Ticket validation failed';
+}
+
+/** One secret, or several to try in order (dedicated first, legacy fallback last). */
+export type VerificationSecrets =
+  | string
+  | null
+  | undefined
+  | readonly (string | null | undefined)[];
+
+function verificationSecretList(secrets: VerificationSecrets): string[] {
+  const list = Array.isArray(secrets) ? secrets : [secrets];
+  return list.filter(
+    (secret, index): secret is string =>
+      typeof secret === 'string' && secret.length > 0 && list.indexOf(secret) === index
+  );
+}
+
 export function validateStreamTicket(
   ticket: string | null,
-  secret: string | null | undefined,
+  secret: VerificationSecrets,
   expectedAudience: string
 ): { success: true; payload: StreamTicketPayload } | { success: false; error: string } {
   if (!ticket) {
     return { success: false, error: 'Missing stream ticket' };
   }
-  if (!secret) {
+  const secrets = verificationSecretList(secret);
+  if (secrets.length === 0) {
     return { success: false, error: 'NEXTAUTH_SECRET is not configured on the worker' };
   }
 
-  try {
-    const verified: unknown = jwt.verify(ticket, secret, {
-      algorithms: ['HS256'],
-    });
+  let firstError: string | undefined;
+  let nonSignatureError: string | undefined;
+  for (const candidate of secrets) {
+    try {
+      const verified: unknown = jwt.verify(ticket, candidate, {
+        algorithms: ['HS384', 'HS256'],
+      });
 
-    const parsed = streamTicketPayloadSchema.safeParse(verified);
-    if (!parsed.success) {
-      return { success: false, error: 'Invalid ticket payload' };
-    }
+      const parsed = streamTicketPayloadSchema.safeParse(verified);
+      if (!parsed.success) {
+        return { success: false, error: 'Invalid ticket payload' };
+      }
 
-    if (parsed.data.aud !== expectedAudience) {
-      return { success: false, error: 'Invalid ticket audience' };
-    }
+      if (parsed.data.aud !== expectedAudience) {
+        return { success: false, error: 'Invalid ticket audience' };
+      }
 
-    return { success: true, payload: parsed.data };
-  } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Ticket expired' };
+      return { success: true, payload: parsed.data };
+    } catch (error) {
+      const rejection = streamTicketRejection(error);
+      firstError ??= rejection;
+      if (rejection !== 'Invalid ticket signature') nonSignatureError ??= rejection;
     }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return { success: false, error: 'Invalid ticket signature' };
-    }
-    return { success: false, error: 'Ticket validation failed' };
   }
-}
-
-export function mintWrapperDispatchTicket(
-  claims: WrapperDispatchTicketClaims,
-  secret: string
-): string {
-  return jwt.sign(claims, secret, {
-    algorithm: 'HS256',
-    expiresIn: WRAPPER_DISPATCH_TICKET_MAX_LIFETIME_SECONDS,
-  });
+  // A token signed with the legacy secret reports "expired", not the dedicated secret's
+  // signature mismatch; a wrong-secret token reports the signature failure.
+  const error = nonSignatureError ?? firstError ?? 'Ticket validation failed';
+  return { success: false, error };
 }
 
 export const PREVIEW_SESSION_LIFETIME_SECONDS = 3600;
+
+export function previewSessionExpirySeconds(
+  claims: Pick<PreviewClaims, 'credential'>,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): number {
+  const defaultExp = nowSeconds + PREVIEW_SESSION_LIFETIME_SECONDS;
+  return claims.credential !== undefined ? Math.min(defaultExp, claims.credential.exp) : defaultExp;
+}
 
 export function mintPreviewSessionToken(
   claims: PreviewClaims,
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): string {
-  return jwt.sign(
-    { ...claims, type: 'preview_session', exp: nowSeconds + PREVIEW_SESSION_LIFETIME_SECONDS },
-    secret,
-    { algorithm: 'HS256', noTimestamp: true, audience: PREVIEW_SESSION_AUDIENCE }
-  );
+  const exp = previewSessionExpirySeconds(claims, nowSeconds);
+  return jwt.sign({ ...claims, type: 'preview_session', exp }, secret, {
+    algorithm: 'HS384',
+    noTimestamp: true,
+    audience: PREVIEW_SESSION_AUDIENCE,
+  });
 }
 
 export type PreviewTokenValidation =
-  | { success: true; claims: PreviewClaims }
+  | { success: true; claims: PreviewClaims; expiresAt: number }
   | { success: false; error: string };
 
 const INVALID_PREVIEW_CLAIMS = { success: false, error: 'Invalid preview claims' } as const;
@@ -167,8 +244,8 @@ const INVALID_PREVIEW_CLAIMS = { success: false, error: 'Invalid preview claims'
 function previewClaimsFrom(payload: unknown): PreviewTokenValidation {
   const parsed = previewTokenPayloadSchema.safeParse(payload);
   if (!parsed.success) return INVALID_PREVIEW_CLAIMS;
-  const { exp: _exp, ...claims } = parsed.data;
-  return { success: true, claims };
+  const { exp, ...claims } = parsed.data;
+  return { success: true, claims, expiresAt: exp };
 }
 
 export type PreviewEntryTicketValidation =
@@ -184,9 +261,9 @@ const previewEntryTicketSchema = z.intersection(
 /** The 60-second entry ticket the web app mints (a `stream_ticket` with purpose `preview`). */
 export function validatePreviewEntryTicket(
   ticket: string | null,
-  secret: string | null | undefined
+  secret: VerificationSecrets
 ): PreviewEntryTicketValidation {
-  const validated = validateStreamTicket(ticket, secret, PREVIEW_TICKET_AUDIENCE);
+  const validated = validateStreamTicket(ticket, secret, UTS_PREVIEW_TICKET_AUDIENCE);
   if (!validated.success) return validated;
   if (validated.payload.purpose !== 'preview') {
     return { success: false, error: 'Invalid ticket purpose' };
@@ -200,86 +277,31 @@ export function validatePreviewEntryTicket(
 /** The host-bound session token the Worker sets as the preview cookie. */
 export function validatePreviewSessionToken(
   token: string | null,
-  secret: string | null | undefined
+  secret: VerificationSecrets
 ): PreviewTokenValidation {
   if (!token) return { success: false, error: 'Missing preview session' };
-  if (!secret) {
+  const secrets = verificationSecretList(secret);
+  if (secrets.length === 0) {
     return { success: false, error: 'NEXTAUTH_SECRET is not configured on the worker' };
   }
-  let payload: string | jwt.JwtPayload;
-  try {
-    payload = jwt.verify(token, secret, {
-      algorithms: ['HS256'],
-      audience: PREVIEW_SESSION_AUDIENCE,
-    });
-  } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Preview session expired' };
+  let expired = false;
+  for (const candidate of secrets) {
+    let payload: string | jwt.JwtPayload;
+    try {
+      payload = jwt.verify(token, candidate, {
+        algorithms: ['HS384', 'HS256'],
+        audience: PREVIEW_SESSION_AUDIENCE,
+      });
+    } catch (error) {
+      if (error instanceof jwt.TokenExpiredError) expired = true;
+      continue;
     }
-    return { success: false, error: 'Invalid preview session' };
-  }
-  if (typeof payload === 'string' || payload.type !== 'preview_session') {
-    return { success: false, error: 'Invalid preview session type' };
-  }
-  return previewClaimsFrom(payload);
-}
-
-function isWrapperDispatchTicketClaims(payload: unknown): payload is WrapperDispatchTicketClaims {
-  if (typeof payload !== 'object' || payload === null) return false;
-  const claims = payload as Record<string, unknown>;
-  return (
-    claims.type === 'wrapper_dispatch_ticket' &&
-    typeof claims.userId === 'string' &&
-    typeof claims.cloudAgentSessionId === 'string' &&
-    typeof claims.kiloSessionId === 'string' &&
-    typeof claims.wrapperRunId === 'string' &&
-    typeof claims.wrapperGeneration === 'number' &&
-    typeof claims.wrapperConnectionId === 'string'
-  );
-}
-
-export async function validateWrapperDispatchTicket(
-  authHeader: string | null,
-  secret: string | null | undefined
-): Promise<
-  { success: true; claims: WrapperDispatchTicketClaims } | { success: false; error: string }
-> {
-  if (!secret) {
-    return { success: false, error: 'NEXTAUTH_SECRET is not configured on the worker' };
-  }
-
-  const ticket = extractBearerToken(authHeader);
-  if (!ticket) {
-    return { success: false, error: 'Missing or malformed Authorization header' };
-  }
-
-  let payload: string | jwt.JwtPayload;
-  try {
-    payload = jwt.verify(ticket, secret, { algorithms: ['HS256'] });
-  } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return { success: false, error: 'Ticket expired' };
+    if (typeof payload === 'string' || payload.type !== 'preview_session') {
+      return { success: false, error: 'Invalid preview session type' };
     }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return { success: false, error: 'Invalid ticket signature' };
-    }
-    return { success: false, error: 'Ticket validation failed' };
+    return previewClaimsFrom(payload);
   }
-
-  if (!isWrapperDispatchTicketClaims(payload)) {
-    return { success: false, error: 'Invalid ticket type' };
-  }
-
-  return {
-    success: true,
-    claims: {
-      type: payload.type,
-      userId: payload.userId,
-      cloudAgentSessionId: payload.cloudAgentSessionId,
-      kiloSessionId: payload.kiloSessionId,
-      wrapperRunId: payload.wrapperRunId,
-      wrapperGeneration: payload.wrapperGeneration,
-      wrapperConnectionId: payload.wrapperConnectionId,
-    },
-  };
+  return expired
+    ? { success: false, error: 'Preview session expired' }
+    : { success: false, error: 'Invalid preview session' };
 }

@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "models-health-check",
+  // Top level is PRODUCTION; this Worker deploys production only.
+  "account_id": "e115e769bcdd4c3d66af59d3332cb394",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "observability": { "enabled": true, "traces": { "enabled": false } },
+  "logpush": true,
+  "vars": {
+    "MODELS_HEALTH_CHECK_ENABLED": "true",
+    "WEB_APP_ORIGIN": "https://app.kilo.ai",
+  },
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "models-health-check" },
+    },
+  ],
+  // One probe a minute: the route's own windows are 15 minutes wide, so a faster probe shortens
+  // detection lag. The STS token client and the monitored model list both cache, so each run
+  // reuses them between mints and model-list reads.
+  "triggers": { "crons": ["* * * * *"] },
+}

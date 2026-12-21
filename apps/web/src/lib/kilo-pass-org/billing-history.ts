@@ -1,6 +1,8 @@
 import type Stripe from 'stripe';
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 100;
+const TARGET_MATCHING = 25;
+const MAX_SCANNED_PAGES = 5;
 
 export async function listKiloPassOrganizationInvoices(input: {
   customerId: string;
@@ -11,10 +13,15 @@ export async function listKiloPassOrganizationInvoices(input: {
     has_more: boolean;
   }>;
 }) {
+  if (input.itemIds.size === 0) {
+    return { invoices: [], hasMore: false, cursor: null };
+  }
+
   const matching: Stripe.Invoice[] = [];
   let startingAfter = input.cursor;
   let hasMore = false;
   let cursor: string | null = null;
+  let scannedPages = 0;
 
   do {
     const page = await input.listInvoices({
@@ -22,6 +29,7 @@ export async function listKiloPassOrganizationInvoices(input: {
       limit: PAGE_SIZE,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
     });
+    scannedPages += 1;
     matching.push(
       ...page.data.filter(invoice =>
         invoice.lines.data.some(line => {
@@ -33,7 +41,16 @@ export async function listKiloPassOrganizationInvoices(input: {
     hasMore = page.has_more;
     cursor = page.data.at(-1)?.id ?? null;
     startingAfter = cursor ?? undefined;
-  } while (matching.length < PAGE_SIZE && hasMore && cursor);
+  } while (
+    matching.length < TARGET_MATCHING &&
+    hasMore &&
+    cursor &&
+    scannedPages < MAX_SCANNED_PAGES
+  );
 
-  return { invoices: matching, hasMore, cursor: hasMore ? cursor : null };
+  return {
+    invoices: matching,
+    hasMore: hasMore && cursor !== null,
+    cursor: hasMore ? cursor : null,
+  };
 }

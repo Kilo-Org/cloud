@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,14 +17,18 @@ import {
   GH_STACK_EXTENSIONS_ROOT,
 } from '../../../src/shared/runtime-distribution.js';
 import {
+  cleanupFailedKiloStartup,
   cleanupStaleKiloPidfiles,
   createKiloRuntime,
   createKiloRuntimes,
   KiloWorktreeCredentialClassMismatchError,
   KiloWorktreeMcpMismatchError,
+  KiloWorktreePolicyMismatchError,
+  kiloServerPort,
   liveRuntimeClient,
   parseKiloPidfile,
   prepareKiloFilesystem,
+  watchKiloProcessExit,
   type KiloFeedCallbacks,
   type KiloProcess,
   type KiloProcessSpawner,
@@ -205,6 +210,7 @@ function createRuntime(options: {
   isIdle?: () => boolean | Promise<boolean>;
   prepareFilesystem?: KiloRuntimeOptions['prepareFilesystem'];
   sandboxProvider?: KiloRuntimeOptions['sandboxProvider'];
+  artifacts?: KiloRuntimeOptions['artifacts'];
   spawnKilo?: KiloProcessSpawner;
   timers?: ControlPlaneTimers;
   onRestart?: KiloRuntimeOptions['onRestart'];
@@ -243,6 +249,7 @@ function createRuntime(options: {
     // The real preparation writes under HOME; `prepareKiloFilesystem` has its own tests.
     prepareFilesystem: options.prepareFilesystem ?? (async () => {}),
     ...(options.sandboxProvider ? { sandboxProvider: options.sandboxProvider } : {}),
+    ...(options.artifacts ? { artifacts: options.artifacts } : {}),
     ...(options.sampleMemory ? { sampleMemory: options.sampleMemory } : {}),
     onMemoryHold: info => options.memoryHolds?.push(info.held),
     onRestart: info => {
@@ -357,25 +364,127 @@ describe('prepareKiloFilesystem', () => {
     }
   });
 
-  it('receives the runtime provider before Kilo starts', async () => {
+  it('adds the Artifacts guidance only when the synchronizer is enabled', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kilo-prepare-'));
+    try {
+      const withArtifactsHome = path.join(root, 'with-artifacts');
+      await prepareKiloFilesystem(
+        { HOME: withArtifactsHome },
+        path.join(root, 'worktree-a'),
+        'cloudflare',
+        true
+      );
+      const withArtifacts = await fsp.readFile(
+        path.join(withArtifactsHome, '.kilocode', 'rules', 'cloud-agent.md'),
+        'utf8'
+      );
+      expect(withArtifacts).toContain('## Artifacts');
+      expect(withArtifacts).toContain('except for files saved in `/artifacts`');
+
+      const withoutArtifactsHome = path.join(root, 'without-artifacts');
+      await prepareKiloFilesystem(
+        { HOME: withoutArtifactsHome },
+        path.join(root, 'worktree-b'),
+        'cloudflare',
+        false
+      );
+      const withoutArtifacts = await fsp.readFile(
+        path.join(withoutArtifactsHome, '.kilocode', 'rules', 'cloud-agent.md'),
+        'utf8'
+      );
+      expect(withoutArtifacts).not.toContain('## Artifacts');
+      expect(withoutArtifacts).toContain(
+        'The filesystem is ephemeral and will not persist after the session ends.'
+      );
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('receives the runtime provider and artifact flag before Kilo starts', async () => {
     const providers: Array<string | undefined> = [];
+    const artifacts: Array<boolean | undefined> = [];
     const { runtime } = createRuntime({
       spawner: createSpawner(),
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      sandboxProvider: 'vercel',
-      prepareFilesystem: async (_env, _directory, sandboxProvider) => {
+      sandboxProvider: 'aws-ec2',
+      artifacts: true,
+      prepareFilesystem: async (_env, _directory, sandboxProvider, enabled) => {
         providers.push(sandboxProvider);
+        artifacts.push(enabled);
       },
     });
     await runtime.ensure();
-    expect(providers).toEqual(['vercel']);
+    expect(providers).toEqual(['aws-ec2']);
+    expect(artifacts).toEqual([true]);
     await runtime.shutdown();
   });
 });
 
 describe('Kilo startup lifecycle', () => {
+  it('holds sibling prompts until the running CLI applies the workspace MCP refresh', async () => {
+    const { runtime } = createRuntime({
+      spawner: createSpawner(),
+      feed: createFeedFactory(),
+      probe: createProbe(true),
+      scheduler: createScheduler(),
+      isIdle: () => false,
+    });
+    const client = await runtime.ensure();
+    const refresh = Promise.withResolvers<void>();
+    const materialized = Promise.withResolvers<void>();
+    const submitted = Promise.withResolvers<void>();
+    const events: string[] = [];
+    client.updateCloudAgentMcp = async () => {
+      await refresh.promise;
+      events.push('refreshed');
+    };
+    client.submit = async () => {
+      events.push('submitted');
+      submitted.resolve();
+    };
+    const turns = createTurnManager({
+      timers: TEST_TIMERS,
+      runtimes: { get: () => runtime },
+      emit: () => undefined,
+      materializeAttachments: async message => {
+        materialized.resolve();
+        return message;
+      },
+    });
+    turns.registerRoute({
+      sessionId: 'workspace_sibling',
+      kiloSessionId: 'ses_sibling',
+      directory: runtime.directory,
+      attemptId: 'sibling',
+    });
+    const installation = runtime.installCredentials(runtime.env, {
+      url: 'https://mcp.kiloapps.io/mcp',
+      token: 'renewed-mcp-grant',
+      expiresAt: 1_900_000_000,
+    });
+    try {
+      turns.submit('workspace_sibling', {
+        messageId: 'm1',
+        turn: { type: 'prompt', prompt: 'hello' },
+        agent: { mode: 'code', model: 'test/model' },
+      });
+      await materialized.promise;
+      await Bun.sleep(0);
+      expect(events).toEqual([]);
+      refresh.resolve();
+      await submitted.promise;
+      expect(events).toEqual(['refreshed', 'submitted']);
+    } finally {
+      refresh.resolve();
+      await installation;
+      turns.release('workspace_sibling');
+      await runtime.shutdown();
+    }
+  });
+
   it.each([0, 3600, -3600])('refreshes MCP with a proxy handle expiry delta of %s', async delta => {
     const exp = 1_800_000_000;
     const { runtime } = createRuntime({
@@ -443,7 +552,7 @@ describe('Kilo startup lifecycle', () => {
     await runtime.shutdown();
   });
   it.each(['rejection', 'timeout'])(
-    'does not reject general credential installation when MCP refresh fails by %s',
+    'recovers an MCP refresh %s when a sibling reuses the installed proxy handle',
     async failure => {
       const spawner = createSpawner();
       const { runtime, logs, restarts } = createRuntime({
@@ -452,6 +561,7 @@ describe('Kilo startup lifecycle', () => {
         probe: createProbe(true),
         scheduler: createScheduler(),
         isIdle: () => true,
+        env: { KILOCODE_TOKEN: proxyHandle(1_800_000_000) },
       });
       const client = await runtime.ensure();
       const grant = {
@@ -465,14 +575,21 @@ describe('Kilo startup lifecycle', () => {
           signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
       };
-      await runtime.installCredentials({ HOME: '/new' }, grant);
+      await runtime.installCredentials(
+        { HOME: '/new', KILOCODE_TOKEN: proxyHandle(1_800_000_000) },
+        grant
+      );
       expect(runtime.env.HOME).toBe('/new');
       expect(logs).toContain(
         'control-plane MCP credential refresh failed; retaining pending credential restart'
       );
       expect(logs.join('\n')).not.toContain(grant.token);
+      expect(await runtime.applyPendingCredentials(() => false)).toBe(false);
+      expect(spawner.spawnCount()).toBe(1);
       expect(await runtime.applyPendingCredentials(() => true)).toBe(true);
       expect(restarts).toEqual([{ reason: 'credentials' }]);
+      expect(spawner.spawnCount()).toBe(2);
+      expect(await runtime.applyPendingCredentials(() => true)).toBe(false);
       await runtime.shutdown();
     },
     15_000
@@ -579,6 +696,90 @@ describe('Kilo startup lifecycle', () => {
   });
 });
 
+describe('Kilo catalog recovery restart', () => {
+  function setup(options: { idle?: () => boolean | Promise<boolean> } = {}) {
+    const spawner = createSpawner();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const scheduler = createScheduler();
+    const created = createRuntime({
+      spawner,
+      feed,
+      probe,
+      scheduler,
+      isIdle: options.idle ?? (() => true),
+    });
+    return { ...created, spawner, feed };
+  }
+
+  it('restarts a healthy idle runtime with the catalog reason and diagnostic', async () => {
+    const h = setup();
+    const first = await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(true);
+    expect(h.spawner.spawnCount()).toBe(2);
+    expect(h.restarts).toEqual([{ reason: 'catalog' }]);
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
+    expect(h.logs.some(line => line.includes('reason=catalog'))).toBe(true);
+    const second = await h.runtime.ensure();
+    expect(second).not.toBe(first);
+    expect(h.runtime.isRetiredClient(first)).toBe(true);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses when the caller does not authorize the restart', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => false)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while a terminal keeps the runtime busy', async () => {
+    const h = setup({ idle: () => false });
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while an observed session execution keeps the runtime busy', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const feed = h.feed.feeds.at(-1);
+    if (!feed) throw new Error('feed was not opened');
+    feed.callbacks.onEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_busy', status: { type: 'busy' } },
+      nativeRuntimeId: feed.nativeRuntimeId,
+    });
+    await waitFor(() => h.runtime.sessionState('ses_busy') !== undefined);
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses after the caller cancels', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const controller = new AbortController();
+    controller.abort(new Error('Stopped'));
+    expect(await h.runtime.restartIdleCatalog(() => true, controller.signal)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+});
+
 describe('parseKiloPidfile', () => {
   it('accepts a well-formed record and rejects anything else', () => {
     expect(parseKiloPidfile('{"pid":12,"startTime":"345"}')).toEqual({ pid: 12, startTime: '345' });
@@ -586,6 +787,47 @@ describe('parseKiloPidfile', () => {
     expect(parseKiloPidfile('{"pid":0,"startTime":"1"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12,"startTime":"abc"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12}')).toBeUndefined();
+  });
+});
+
+describe('Kilo process environment cleanup', () => {
+  it('resolves the process exit when environment cleanup throws', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+      throw new Error('cleanup failed');
+    });
+    watcher.emit('exit', 1, null);
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('resolves the process exit when spawn fails before a pid exists', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+    });
+    watcher.emit('error', new Error('spawn failed'));
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('cleans the environment after a failed startup only when stop confirms exit', async () => {
+    let cleaned = 0;
+    const cleanup = (): void => {
+      cleaned += 1;
+    };
+    await cleanupFailedKiloStartup(Promise.resolve(false), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.reject(new Error('stop failed')), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.resolve(true), () => {
+      throw new Error('cleanup failed');
+    });
+    await cleanupFailedKiloStartup(Promise.resolve(true), cleanup);
+    expect(cleaned).toBe(1);
   });
 });
 
@@ -2647,6 +2889,38 @@ describe('createKiloRuntimes', () => {
     expect(runtimes.get('dir')).not.toBe(first);
   });
 
+  it('reports the port of each live Kilo server', async () => {
+    const spawner = createSpawner();
+    const runtimes = createKiloRuntimes({
+      readSnapshot: async () => [],
+      timers: TEST_TIMERS,
+      pidfileDirectory: '/tmp/kilo-runtimes-server-ports-pids',
+      scheduler: createScheduler().scheduler,
+      spawnKilo: spawner.spawn,
+      openFeed: createFeedFactory().openFeed,
+      probeHealth: createProbe(false).probe,
+      readProcessStartTime: () => undefined,
+      log: () => undefined,
+    });
+    expect(runtimes.serverPorts()).toEqual([]);
+    await runtimes.ensure({ key: 'a', directory: '/tmp/a', env: {} });
+    await runtimes.ensure({ key: 'b', directory: '/tmp/b', env: {} });
+    // The fake spawner serves each process on a port equal to its pid.
+    const ports = spawner.processes.map(record => record.pid);
+    expect(runtimes.serverPorts()).toEqual(ports);
+
+    await runtimes.get('a')?.shutdown();
+    expect(runtimes.serverPorts()).toEqual([ports[1]]);
+    await runtimes.shutdown();
+    expect(runtimes.serverPorts()).toEqual([]);
+  });
+
+  it('reads no port from a Kilo URL without one', () => {
+    expect(kiloServerPort({ url: 'http://127.0.0.1:4096', authorization: 'x' })).toBe(4096);
+    expect(kiloServerPort({ url: 'not a url', authorization: 'x' })).toBeUndefined();
+    expect(kiloServerPort(undefined)).toBeUndefined();
+  });
+
   it('summary counts a suspected runtime as suspected only', async () => {
     const spawner = createSpawner();
     const scheduler = createScheduler();
@@ -2783,6 +3057,136 @@ describe('createKiloRuntimes', () => {
     expect(drift).toBeInstanceOf(KiloWorktreeMcpMismatchError);
     // Drift must not silently recreate the runtime with the changed servers.
     expect(created).toBe(1);
+  });
+
+  it('reuses a warm runtime for the same authorization policy and rejects policy drift', async () => {
+    let created = 0;
+    const runtimes = createKiloRuntimes({
+      timers: TEST_TIMERS,
+      pidfileDirectory: '/tmp/kilo-runtimes-policy-test-pids',
+      createRuntime: options => {
+        created += 1;
+        return {
+          directory: options.directory,
+          env: options.env,
+          client: {},
+          ensure: async () => ({}),
+          installCredentials: async () => undefined,
+          applyPendingCredentials: async () => false,
+          isSuspected: () => false,
+          isRestarting: () => false,
+          isUnavailable: () => false,
+          shutdown: async () => undefined,
+        } as unknown as KiloRuntime;
+      },
+    });
+    const config = (permission: unknown, reviewTarget?: string) => ({
+      KILO_CONFIG_CONTENT: JSON.stringify({ permission }),
+      ...(reviewTarget ? { KILO_GITHUB_REVIEW_TARGET: reviewTarget } : {}),
+    });
+    const input = (env: Record<string, string>) => ({
+      key: '/tmp/policy-dir',
+      directory: '/tmp/policy-dir',
+      env,
+    });
+
+    await runtimes.ensure(input(config('allow')));
+    // A rotated Kilo credential and provider key keep the policy: reuse.
+    await runtimes.ensure(
+      input({
+        KILOCODE_TOKEN: 'kcp1.rotated',
+        KILO_CONFIG_CONTENT: JSON.stringify({
+          permission: 'allow',
+          provider: { apiKey: 'rotated' },
+        }),
+      })
+    );
+    expect(created).toBe(1);
+
+    // The workspace MCP grant rotates between routes on one key: reuse.
+    await runtimes.ensure(
+      input({
+        KILO_CONFIG_CONTENT: JSON.stringify({
+          permission: 'allow',
+          mcp: { 'kilo-cloud-agent': { headers: { Authorization: 'Bearer grant-b' } } },
+        }),
+      })
+    );
+    expect(created).toBe(1);
+
+    // A different command policy never shares the runtime's policy.
+    let permissionDrift: unknown;
+    try {
+      await runtimes.ensure(input(config({ bash: { '*': 'deny', 'git status': 'allow' } })));
+    } catch (error) {
+      permissionDrift = error;
+    }
+    expect(permissionDrift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
+    expect(created).toBe(1);
+
+    // A different trusted review target is a policy drift too.
+    let targetDrift: unknown;
+    try {
+      await runtimes.ensure(input(config('allow', 'acme/widgets#42')));
+    } catch (error) {
+      targetDrift = error;
+    }
+    expect(targetDrift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
+    expect(created).toBe(1);
+
+    // A live credential install cannot change the policy siblings run under,
+    // and the runtime keeps its own configuration.
+    const { runtime } = createRuntime({
+      spawner: createSpawner(),
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      env: config({ edit: 'deny' }),
+    });
+    let installDrift: unknown;
+    try {
+      await runtime.installCredentials(config({ edit: 'allow' }));
+    } catch (error) {
+      installDrift = error;
+    }
+    expect(installDrift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
+    expect(JSON.parse(runtime.env.KILO_CONFIG_CONTENT ?? '{}')).toEqual({
+      permission: { edit: 'deny' },
+    });
+    await runtime.shutdown();
+  });
+
+  it('signs an unreadable runtime configuration by its own text', async () => {
+    // A configuration that cannot be read compares by its own text, so a
+    // credential install admits it only when the text is identical.
+    const { runtime } = createRuntime({
+      spawner: createSpawner(),
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      env: { KILO_CONFIG_CONTENT: 'not json' },
+    });
+    let drift: unknown;
+    try {
+      await runtime.installCredentials({ KILO_CONFIG_CONTENT: '{"permission":' });
+    } catch (error) {
+      drift = error;
+    }
+    expect(drift).toBeInstanceOf(KiloWorktreePolicyMismatchError);
+    expect(runtime.env.KILO_CONFIG_CONTENT).toBe('not json');
+    await runtime.shutdown();
+
+    // The identical configuration is accepted.
+    const { runtime: unreadable } = createRuntime({
+      spawner: createSpawner(),
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      env: { KILO_CONFIG_CONTENT: '{"permission":' },
+    });
+    await unreadable.installCredentials({ KILO_CONFIG_CONTENT: '{"permission":' });
+    expect(unreadable.env.KILO_CONFIG_CONTENT).toBe('{"permission":');
+    await unreadable.shutdown();
   });
 
   it('rejects a proxy/non-proxy credential-class mismatch and never recreates the runtime', async () => {

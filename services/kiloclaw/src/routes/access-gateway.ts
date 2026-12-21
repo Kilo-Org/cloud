@@ -316,6 +316,23 @@ async function hasValidCookie(
   return result.success && result.userId === userId;
 }
 
+// Matches the generator in apps/web/src/lib/kiloclaw/access-codes.ts (XXXXX-XXXXX).
+// Rejecting anything else before Postgres keeps NUL/control bytes out of the query.
+const ACCESS_CODE_PATTERN = /^[A-Z0-9]{5}-[A-Z0-9]{5}$/;
+
+const INVALID_CODE_ERROR =
+  'Invalid or expired access code. Please generate a new one from your dashboard.';
+
+// Log only the error class and SQLSTATE: Drizzle query errors embed the SQL
+// params (the access code) in their message.
+function dbErrorSummary(error: unknown): { name: string; code?: string } {
+  if (!(error instanceof Error)) return { name: typeof error };
+  const cause: unknown = error.cause;
+  const source = cause instanceof Error ? cause : error;
+  const code = 'code' in source && typeof source.code === 'string' ? source.code : undefined;
+  return { name: source.name, code };
+}
+
 /**
  * Validate an access code, set the auth cookie, and return the redirect URL.
  * Returns an error object if validation fails (caller should show an error).
@@ -338,17 +355,27 @@ async function redeemCodeAndSetCookie(
     return { error: 'Server configuration error.', status: 500 };
   }
 
-  const db = getWorkerDb(connectionString);
-
-  const redeemedUserId = await validateAndRedeemAccessCode(db, code, userId);
-  if (!redeemedUserId) {
-    return {
-      error: 'Invalid or expired access code. Please generate a new one from your dashboard.',
-      status: 401,
-    };
+  if (!ACCESS_CODE_PATTERN.test(code) || !userId || userId.length > 255 || /\p{Cc}/u.test(userId)) {
+    return { error: INVALID_CODE_ERROR, status: 401 };
   }
 
-  const user = await findPepperByUserId(db, redeemedUserId);
+  const db = getWorkerDb(connectionString);
+
+  const lookup = await (async () => {
+    const redeemedUserId = await validateAndRedeemAccessCode(db, code, userId);
+    if (!redeemedUserId) return null;
+    return { redeemedUserId, user: await findPepperByUserId(db, redeemedUserId) };
+  })().catch((error: unknown) => {
+    console.error('[access-gateway] access code lookup failed', dbErrorSummary(error));
+    return 'db_error' as const;
+  });
+  if (lookup === 'db_error') {
+    return { error: 'Server error. Please try again.', status: 500 };
+  }
+  if (!lookup) {
+    return { error: INVALID_CODE_ERROR, status: 401 };
+  }
+  const { redeemedUserId, user } = lookup;
   if (!user) {
     return { error: 'User not found.', status: 401 };
   }

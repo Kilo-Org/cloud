@@ -39,6 +39,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { getCodeReviewStatusIcon } from './code-review-status-icons';
+import { getManualJobUrlError } from './manual-job-url-error';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -78,13 +79,14 @@ import {
   type CodeReviewUiPlatform,
 } from '@/lib/code-reviews/code-review-links';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
+import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
   CODE_REVIEW_STATUS_LABELS,
   MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
+  canRetriggerReview,
   hasInFlightReview,
   isCancellableReviewStatus,
-  isRetriggerableReviewStatus,
   type CodeReviewStatus,
 } from '@kilocode/app-shared/code-review';
 
@@ -102,50 +104,6 @@ type CodeReviewJobsCardProps = {
 
 const PAGE_SIZE = 10;
 const DEFAULT_THINKING_EFFORT_VALUE = '__default__';
-
-function getManualJobUrlError(
-  value: string,
-  platform: Platform,
-  localCodeReviewDevelopmentEnabled: boolean
-): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return platform === 'gitlab'
-      ? 'Enter a GitLab merge request URL.'
-      : 'Enter a GitHub pull request URL.';
-  }
-
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(trimmed);
-  } catch {
-    return 'Enter a valid URL.';
-  }
-
-  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-    return 'URL must use http or https.';
-  }
-
-  if (platform === 'github') {
-    const isGitHubPullRequest =
-      parsedUrl.hostname === 'github.com' &&
-      /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+\/?$/.test(parsedUrl.pathname);
-    return isGitHubPullRequest
-      ? null
-      : 'Enter a GitHub pull request URL like https://github.com/owner/repo/pull/123.';
-  }
-
-  const isGitLabMergeRequest = /\/-\/merge_requests\/\d+\/?$/.test(parsedUrl.pathname);
-  if (!isGitLabMergeRequest) {
-    return 'Enter a GitLab merge request URL like https://gitlab.com/group/project/-/merge_requests/123.';
-  }
-
-  if (localCodeReviewDevelopmentEnabled && parsedUrl.hostname !== 'gitlab.com') {
-    return 'Local GitLab jobs require a public gitlab.com merge request URL.';
-  }
-
-  return null;
-}
 
 function selectInitialManualJobModel(params: {
   configuredModelSlug?: string | null;
@@ -237,6 +195,7 @@ export function CodeReviewJobsCard({
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
   const platformLabel = platform === 'gitlab' ? 'GitLab' : 'GitHub';
+  const manualJobSupported = platform !== 'bitbucket';
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
@@ -478,15 +437,17 @@ export function CodeReviewJobsCard({
           </CardTitle>
           <CardDescription>{description}</CardDescription>
         </div>
-        <Button className="w-full gap-2 sm:w-auto" onClick={() => setManualJobDialogOpen(true)}>
-          <Plus className="h-4 w-4" />
-          New job
-        </Button>
+        {manualJobSupported && (
+          <Button className="w-full gap-2 sm:w-auto" onClick={() => setManualJobDialogOpen(true)}>
+            <Plus className="h-4 w-4" />
+            New job
+          </Button>
+        )}
       </CardHeader>
     );
   }
 
-  const manualJobDialog = (
+  const manualJobDialog = manualJobSupported ? (
     <Dialog open={manualJobDialogOpen} onOpenChange={handleManualJobDialogOpenChange}>
       <DialogContent className="grid max-h-[85vh] max-w-lg grid-rows-[auto_minmax(0,1fr)_auto]">
         <DialogHeader>
@@ -706,7 +667,7 @@ export function CodeReviewJobsCard({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+  ) : null;
 
   // Retrigger mutation for failed/cancelled/interrupted reviews
   const retriggerMutation = useMutation(
@@ -841,6 +802,9 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const failureRecovery = actionRequiredReason
+                ? null
+                : getCodeReviewFailureRecovery(review.error_message, organizationId);
 
               return (
                 <div key={review.id} className="space-y-2">
@@ -1005,8 +969,8 @@ export function CodeReviewJobsCard({
                           </Button>
                         )}
 
-                        {/* Retry Button for failed/cancelled/interrupted reviews */}
-                        {isRetriggerableReviewStatus(review.status) &&
+                        {/* Retry Button for failed/cancelled/interrupted reviews, except one a newer commit replaced */}
+                        {canRetriggerReview(review) &&
                           actionRequiredCopy &&
                           actionRequiredRecoveryHref && (
                             <Button variant="outline" size="sm" asChild className="gap-2">
@@ -1023,7 +987,7 @@ export function CodeReviewJobsCard({
                               )}
                             </Button>
                           )}
-                        {isRetriggerableReviewStatus(review.status) && !actionRequiredReason && (
+                        {canRetriggerReview(review) && !actionRequiredReason && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -1042,6 +1006,14 @@ export function CodeReviewJobsCard({
                             {actionInProgressId === review.id && retriggerMutation.isPending
                               ? 'Retrying...'
                               : 'Retry'}
+                          </Button>
+                        )}
+                        {canRetriggerReview(review) && failureRecovery && (
+                          <Button variant="outline" size="sm" asChild className="gap-2">
+                            <Link href={failureRecovery.href}>
+                              {failureRecovery.label}
+                              <ExternalLink className="h-3 w-3" />
+                            </Link>
                           </Button>
                         )}
                       </div>

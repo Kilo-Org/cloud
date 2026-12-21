@@ -89,6 +89,7 @@ type CloudComposerProps = {
   onNewChat?: () => boolean;
   onStop?: () => void;
   canInterrupt?: boolean;
+  canRetryStop?: boolean;
   disabled?: boolean;
   textareaDisabled?: boolean;
   toolbarDisabled?: boolean;
@@ -100,30 +101,19 @@ type CloudComposerProps = {
   /** Why sending waits while typing is open, such as a chat that still loads; shown on the send button. */
   sendUnavailableReason?: string;
   slashCommands?: SlashCommand[];
-  /** Options passed to the Cloud Agent attachment uploader. */
   attachmentUploadOptions: UseCloudAgentAttachmentUploadOptions;
-  /** Whether this composer can submit file attachments through its active transport. */
   attachmentsEnabled?: boolean;
-  /** Current mode for the toolbar */
   mode?: AgentMode;
-  /** Current model for the toolbar */
   model?: string;
-  /** Available model options for the toolbar */
   modelOptions?: ModelOption[];
   /** Optional model option pinned above regular gateway models. */
   pinnedModelOption?: ModelOption;
-  /** Whether models are loading */
   isLoadingModels?: boolean;
   onModelPickerIntent?: () => void;
-  /** Callback when mode changes */
   onModeChange?: (mode: AgentMode) => void;
-  /** Callback when model changes */
   onModelChange?: (model: string) => void;
-  /** Current variant for the toolbar */
   variant?: string;
-  /** Callback when variant changes */
   onVariantChange?: (variant: string) => void;
-  /** Available variant keys for the current model */
   availableVariants?: string[];
   /** Whether to show the toolbar (hide when no active session) */
   showToolbar?: boolean;
@@ -154,6 +144,7 @@ type CloudComposerProps = {
    * selected chat, so completion is scoped to this key.
    */
   conversationKey?: string;
+  favorites?: boolean;
 };
 
 export function CloudComposer({
@@ -162,6 +153,7 @@ export function CloudComposer({
   onNewChat,
   onStop,
   canInterrupt = false,
+  canRetryStop = false,
   disabled = false,
   textareaDisabled = disabled,
   toolbarDisabled = disabled,
@@ -193,6 +185,7 @@ export function CloudComposer({
   variantPickerDisabled,
   variantPickerTooltip,
   conversationKey,
+  favorites,
 }: CloudComposerProps) {
   const aui = useAui();
   const value = useAuiState(state => state.composer.text);
@@ -868,6 +861,7 @@ export function CloudComposer({
                 variantPickerTooltip={variantPickerTooltip}
                 className="md:hidden"
                 customModeOptions={customModeOptions}
+                favorites={favorites}
               />
               {/* Desktop: individual pickers */}
               <div className="hidden md:contents">
@@ -911,6 +905,7 @@ export function CloudComposer({
                     isLoading={isLoadingModels}
                     disabled={toolbarDisabled || isStreaming}
                     className="min-w-0"
+                    favorites={favorites}
                   />
                 )}
                 {variantPickerDisabled
@@ -966,7 +961,7 @@ export function CloudComposer({
               <Paperclip className="h-4 w-4" />
             </UIButton>
           )}
-          {(isStreaming || isPreparing) && (
+          {(isStreaming || isPreparing || canRetryStop) && (
             <UIButton
               type="button"
               variant="destructive"

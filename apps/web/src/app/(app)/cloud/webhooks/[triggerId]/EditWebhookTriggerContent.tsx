@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -7,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -111,11 +113,11 @@ export function EditWebhookTriggerContent({
     () =>
       (modelsData?.data || []).map(model => ({
         id: model.id,
-        name: model.name,
+        name: modelNameWithRetirement(model),
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [modelsData?.data]
   );
@@ -125,6 +127,9 @@ export function EditWebhookTriggerContent({
     if (!triggerData) return undefined;
     return {
       triggerId: triggerData.triggerId,
+      targetType:
+        triggerData.targetType === 'cloud_agent_chat' ? 'cloud_agent_chat' : 'cloud_agent',
+      cloudAgentSessionId: triggerData.cloudAgentSessionId,
       executionUserId: triggerData.executionUserId,
       activationMode: triggerData.activationMode === 'scheduled' ? 'scheduled' : 'webhook',
       cronExpression: triggerData.cronExpression,
@@ -140,6 +145,7 @@ export function EditWebhookTriggerContent({
       bodySchema: triggerData.bodySchema,
       autoCommit: triggerData.autoCommit ?? undefined,
       condenseOnComplete: triggerData.condenseOnComplete ?? undefined,
+      skipIfRunning: triggerData.skipIfRunning ?? false,
       isActive: triggerData.isActive,
       webhookAuthHeader: triggerData.webhookAuthHeader ?? undefined,
       webhookAuthConfigured: triggerData.webhookAuthConfigured,
@@ -195,6 +201,7 @@ export function EditWebhookTriggerContent({
         bodySchema: formData.bodySchema,
         autoCommit: formData.autoCommit ?? null,
         condenseOnComplete: formData.condenseOnComplete ?? null,
+        skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
         webhookAuth: formData.webhookAuth.enabled
           ? {
@@ -338,7 +345,7 @@ export function EditWebhookTriggerContent({
           </div>
           <p className="text-muted-foreground mt-2">
             {creatorRunLock
-              ? 'This trigger runs as its creator. Only the creator, an organization owner, or an admin can edit it.'
+              ? 'This trigger runs as its creator. Only the trigger creator can edit it.'
               : 'Your organization role does not allow editing webhook triggers.'}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -356,7 +363,7 @@ export function EditWebhookTriggerContent({
             <CardTitle className="text-lg">Trigger Details</CardTitle>
             <CardDescription>
               {creatorRunLock
-                ? 'Editing is restricted to the trigger creator, organization owners, and admins.'
+                ? 'Editing is restricted to the trigger creator.'
                 : 'Ask an organization owner or admin if this trigger needs a change.'}
             </CardDescription>
           </CardHeader>
@@ -446,6 +453,23 @@ export function EditWebhookTriggerContent({
           {isKiloclawChat && (
             <Button variant="outline" size="sm" asChild>
               <Link href="/claw/settings">Manage in KiloClaw Settings</Link>
+            </Button>
+          )}
+          {triggerData?.targetType === 'cloud_agent_chat' && triggerData.isActive && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isActionPending}
+              onClick={() => {
+                if (!window.confirm('Pause this trigger? Unsaved changes will be discarded.')) {
+                  return;
+                }
+                void updateTrigger({ triggerId, organizationId, isActive: false }).catch(
+                  () => undefined
+                );
+              }}
+            >
+              Pause trigger
             </Button>
           )}
         </div>

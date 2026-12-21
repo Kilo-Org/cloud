@@ -27,9 +27,10 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: jest.fn(async () => ({ token: 'test', expires_at: null })),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { eval: jest.fn(async () => 1), zrange: jest.fn(async () => []) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { eval: jest.fn(async () => 1), zrange: jest.fn(async () => []) };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 describe('persisted Watch PR check lifecycle', () => {
   afterEach(async () => {

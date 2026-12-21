@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const getWorkerDb = vi.hoisted(() => vi.fn());
+
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
+
+const { readCommittedSessionRetirement, sendWithSessionRetirementFence } =
+  await import('./session-creation-fence');
+
+const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
+const user = 'user-1';
+const session = 'ses_11111111111111111111111111';
+
+/** The read chain `isSessionRetired` builds, with a chosen terminal outcome. */
+function readChain(outcome: () => Promise<unknown>) {
+  const chain = {
+    from: () => chain,
+    where: () => chain,
+    limit: () => chain,
+    for: () => outcome(),
+  };
+  return { select: () => chain };
+}
+
+/** A failure shaped like Drizzle's wrapper, so the SQL and parameters are in the message. */
+function failedQuery(cause: unknown): Error {
+  return Object.assign(new Error(`Failed query: select 1\nparams: ${user},${session}`), {
+    name: 'DrizzleQueryError',
+    cause,
+  });
+}
+
+function loggedLines(spy: { mock: { calls: unknown[][] } }): Array<Record<string, unknown>> {
+  return spy.mock.calls.map(call => call[0] as Record<string, unknown>);
+}
+
+describe('readCommittedSessionRetirement', () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  let error: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    getWorkerDb.mockReset();
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('repeats a connection failure once on a fresh connection', async () => {
+    const failure = failedQuery({ code: 'ECONNRESET' });
+    getWorkerDb
+      .mockReturnValueOnce(readChain(async () => Promise.reject(failure)))
+      .mockReturnValueOnce(readChain(async () => [{ sessionId: session }]));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).resolves.toBe(true);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_lost',
+      },
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('repeats the connection layer failure once on a fresh connection', async () => {
+    const failure = failedQuery({ code: '58000' });
+    getWorkerDb
+      .mockReturnValueOnce(readChain(async () => Promise.reject(failure)))
+      .mockReturnValueOnce(readChain(async () => []));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).resolves.toBe(false);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      },
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('reports a connection layer failure that survives the retry', async () => {
+    const failure = failedQuery({ code: '58000' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 2,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      },
+    ]);
+  });
+
+  it('reports both attempts when the retry also fails, and rethrows', async () => {
+    const failure = failedQuery({ code: '08006' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(2);
+    expect(loggedLines(warn)).toHaveLength(1);
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 2,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '08006',
+        reason: 'connection_lost',
+      },
+    ]);
+  });
+
+  it('does not repeat a query fault and reports it once', async () => {
+    const failure = failedQuery({ code: '57014' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: '57014',
+        reason: 'statement_timeout',
+      },
+    ]);
+  });
+
+  it('does not repeat a connect timeout and reports it once', async () => {
+    const failure = failedQuery({ code: 'ETIMEDOUT' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_timeout',
+      },
+    ]);
+  });
+
+  it('keeps the SQL, parameters and identifiers out of the failure line', async () => {
+    getWorkerDb.mockReturnValue(
+      readChain(async () => Promise.reject(failedQuery({ code: 'ECONNRESET' })))
+    );
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toThrow();
+
+    const serialized = JSON.stringify([...loggedLines(warn), ...loggedLines(error)]);
+    expect(serialized).not.toContain('Failed query');
+    expect(serialized).not.toContain('select');
+    expect(serialized).not.toContain('params');
+    expect(serialized).not.toContain(user);
+    expect(serialized).not.toContain(session);
+  });
+});
+
+describe('sendWithSessionRetirementFence', () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The settings statement, the advisory locks, then the retirement read. */
+  function transactionBody(retired: readonly string[] = []) {
+    let statements = 0;
+    return {
+      execute: async () => {
+        statements += 1;
+        return {
+          rows: statements === 3 ? retired.map(id => ({ session_id: id })) : [],
+        };
+      },
+    };
+  }
+
+  /** The failure a checkout reports: a plain driver error, with no Drizzle wrapper. */
+  function connectionFault(): Error {
+    return new Error('Connection terminated unexpectedly');
+  }
+
+  it('repeats a connection fault once before the fence releases the batch', async () => {
+    const retired: string[] = [];
+    const transaction = vi
+      .fn()
+      .mockRejectedValueOnce(connectionFault())
+      .mockImplementationOnce(async (run: (tx: unknown) => Promise<void>) => {
+        await run(transactionBody([session]));
+      });
+
+    await expect(
+      sendWithSessionRetirementFence({ transaction } as never, user, [session], released =>
+        retired.push(...released)
+      )
+    ).resolves.toBeUndefined();
+
+    expect(transaction).toHaveBeenCalledTimes(2);
+    // The batch is released once, with the committed retirement row.
+    expect(retired).toEqual([session]);
+    expect(loggedLines(warn)).toEqual([
+      {
+        event: 'db_operation_retry',
+        operation: 'relay_retirement_fence',
+        attempt: 1,
+        errorClass: 'Error',
+        sqlState: null,
+        reason: 'connection_lost',
+      },
+    ]);
+  });
+
+  it('does not repeat a batch that the fence already released', async () => {
+    const retired: string[] = [];
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(transactionBody([session]));
+      throw connectionFault();
+    });
+    const send = (released: ReadonlySet<string>): void => {
+      retired.push(...released);
+    };
+
+    await expect(
+      sendWithSessionRetirementFence({ transaction } as never, user, [session], send)
+    ).rejects.toThrow('Connection terminated unexpectedly');
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(retired).toEqual([session]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat a query fault', async () => {
+    const transaction = vi.fn().mockRejectedValue(failedQuery({ code: '57014' }));
+
+    await expect(
+      sendWithSessionRetirementFence({ transaction } as never, user, [session], () => undefined)
+    ).rejects.toThrow('Failed query');
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a connection fault that survives the repeat', async () => {
+    const failure = connectionFault();
+    const transaction = vi.fn().mockRejectedValue(failure);
+    const send = vi.fn();
+
+    await expect(
+      sendWithSessionRetirementFence({ transaction } as never, user, [session], send)
+    ).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+    expect(loggedLines(warn)).toHaveLength(1);
+  });
+});

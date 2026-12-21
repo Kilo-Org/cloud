@@ -68,16 +68,12 @@ function buildSnapshot(
   };
 }
 
-function pickTargetProvider(settings: {
-  provider_policy_mode?: 'allow';
-  provider_allow_list?: string[];
-  provider_deny_list?: string[];
-}): { slug: string; mode: 'allow-list' | 'legacy' | 'default' } {
-  if (settings.provider_policy_mode === 'allow' && settings.provider_allow_list?.length) {
+function pickTargetProvider(settings: { provider_allow_list?: string[] }): {
+  slug: string;
+  mode: 'allow-list' | 'default';
+} {
+  if (settings.provider_allow_list?.length) {
     return { slug: settings.provider_allow_list[0], mode: 'allow-list' };
-  }
-  if (settings.provider_deny_list?.length) {
-    return { slug: 'z-ai', mode: 'legacy' };
   }
   return { slug: 'z-ai', mode: 'default' };
 }
@@ -159,8 +155,8 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
     console.warn(
       `The synthetic diff produces no relevant changes for this org. ` +
         `Likely the chosen provider ("${providerSlug}") is not accessible under the org's ` +
-        `effective restrictions. Check settings.provider_allow_list / provider_deny_list / ` +
-        `model_deny_list, then re-run.`
+        `effective restrictions. Check settings.provider_allow_list / ` +
+        `model_allow_list, then re-run.`
     );
     process.exit(1);
   }

@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { dispatchInstallFromSource } from './install-dispatch';
 import type { DispatchInstallFromSourceDeps } from './install-dispatch';
 import type { InstallPayload } from './install';
-import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
+import type { KiloChatSendResult } from './kilo-chat-internal-client';
 
 const VALID_PAYLOAD: InstallPayload = {
   slug: 'deep-research',
@@ -39,7 +39,7 @@ function makeDeps(
           conversationId: 'conv-1',
           messageId: 'msg-1',
           conversationCreated: false,
-        }) satisfies PostMessageAsUserResult),
+        }) satisfies KiloChatSendResult),
   };
 }
 
@@ -65,7 +65,7 @@ describe('dispatchInstallFromSource', () => {
           conversationId: 'conv-1',
           messageId: 'msg-1',
           conversationCreated: true,
-        }) satisfies PostMessageAsUserResult
+        }) satisfies KiloChatSendResult
     );
     const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
 
@@ -194,7 +194,7 @@ describe('dispatchInstallFromSource', () => {
         conversationId: 'conv-x',
         messageId: 'msg-x',
         conversationCreated: false,
-      } satisfies PostMessageAsUserResult;
+      } satisfies KiloChatSendResult;
     };
 
     await dispatchInstallFromSource(
@@ -236,60 +236,102 @@ describe('dispatchInstallFromSource', () => {
         postMessageAsUser: async () =>
           ({
             ok: false,
+            delivery: 'refused',
             code: 'no_conversation',
-            error: 'user has no conversation',
-          }) satisfies PostMessageAsUserResult,
+            error: 'kilo-chat has no conversation for this user yet',
+            status: 404,
+          }) satisfies KiloChatSendResult,
       })
     );
     expect(result).toEqual({ ok: false, code: 'no_instance' });
     expect(errSpy).toHaveBeenCalled();
   });
 
-  it('throws INTERNAL_SERVER_ERROR on kilo-chat forbidden (auth misconfig)', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(
-      dispatchInstallFromSource(
-        ARGS,
-        makeDeps({
-          postMessageAsUser: async () =>
-            ({ ok: false, code: 'forbidden', error: 'bad key' }) satisfies PostMessageAsUserResult,
-        })
-      )
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  it('carries a permanent refusal to the client', async () => {
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await dispatchInstallFromSource(
+      ARGS,
+      makeDeps({
+        postMessageAsUser: async () =>
+          ({
+            ok: false,
+            delivery: 'refused',
+            code: 'forbidden',
+            error: 'kilo-chat rejected the request credential',
+            status: 403,
+          }) satisfies KiloChatSendResult,
+      })
+    );
+    expect(result).toEqual({ ok: false, code: 'refused' });
+    expect(errSpy).toHaveBeenCalled();
   });
 
-  it('throws INTERNAL_SERVER_ERROR on kilo-chat internal/timeout error', async () => {
+  it('carries a retryable pre-send failure to the client', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(
-      dispatchInstallFromSource(
-        ARGS,
-        makeDeps({
-          postMessageAsUser: async () =>
-            ({
-              ok: false,
-              code: 'internal',
-              error: 'timed out',
-            }) satisfies PostMessageAsUserResult,
-        })
-      )
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    const result = await dispatchInstallFromSource(
+      ARGS,
+      makeDeps({
+        postMessageAsUser: async () =>
+          ({
+            ok: false,
+            delivery: 'retryable',
+            code: 'credential_unavailable',
+            error: 'kilo-chat credential is unavailable',
+            status: null,
+          }) satisfies KiloChatSendResult,
+      })
+    );
+    expect(result).toEqual({ ok: false, code: 'retryable' });
   });
 
-  it('throws INTERNAL_SERVER_ERROR on kilo-chat invalid_request', async () => {
+  it('carries an unconfirmed delivery to the client', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(
-      dispatchInstallFromSource(
-        ARGS,
-        makeDeps({
-          postMessageAsUser: async () =>
-            ({
-              ok: false,
-              code: 'invalid_request',
-              error: 'message empty',
-            }) satisfies PostMessageAsUserResult,
-        })
-      )
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    const result = await dispatchInstallFromSource(
+      ARGS,
+      makeDeps({
+        postMessageAsUser: async () =>
+          ({
+            ok: false,
+            delivery: 'unconfirmed',
+            code: 'timeout',
+            error: 'kilo-chat did not answer before the deadline',
+            status: null,
+          }) satisfies KiloChatSendResult,
+      })
+    );
+    expect(result).toEqual({ ok: false, code: 'unconfirmed' });
+  });
+
+  it('logs only allowlisted classification fields on failure', async () => {
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await dispatchInstallFromSource(
+      ARGS,
+      makeDeps({
+        postMessageAsUser: async () =>
+          ({
+            ok: false,
+            delivery: 'unconfirmed',
+            code: 'unreadable_response',
+            error: 'kilo-chat returned an unreadable response',
+            status: 502,
+          }) satisfies KiloChatSendResult,
+      })
+    );
+
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(errSpy.mock.calls[0]![0] as string);
+    expect(logged).toMatchObject({
+      event: 'install_dispatch_failed',
+      userId: 'user-1',
+      source: 'byte',
+      slug: 'deep-research',
+      kilochatDelivery: 'unconfirmed',
+      kilochatCode: 'unreadable_response',
+      kilochatStatus: 502,
+    });
+    // No free-form response or exception text in the log line.
+    expect(JSON.stringify(logged)).not.toContain('kilo-chat returned an unreadable response');
+    expect(logged).not.toHaveProperty('kilochatError');
   });
 
   it('rethrown TRPCError keeps the original code', async () => {

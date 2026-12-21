@@ -1,6 +1,25 @@
 import { test, describe, expect } from '@jest/globals';
+import type * as ZodModule from 'zod';
+
+jest.mock('zod', () => {
+  const actual = jest.requireActual<typeof ZodModule>('zod');
+  const countingString = (...args: Parameters<typeof actual.z.string>) => {
+    const state = globalThis as typeof globalThis & { __kwfZodStringAllocations?: number };
+    state.__kwfZodStringAllocations = (state.__kwfZodStringAllocations ?? 0) + 1;
+    return actual.z.string(...args);
+  };
+  const z = new Proxy({} as typeof actual.z, {
+    get(_target, property) {
+      if (property === 'string') return countingString;
+      const value = Reflect.get(actual.z, property, actual.z);
+      return typeof value === 'function' ? value.bind(actual.z) : value;
+    },
+  });
+  return { ...actual, z };
+});
 import {
   extractResponsesPromptInfo,
+  extractResponsesSystemPromptText,
   parseResponsesMicrodollarUsageFromStream,
   parseResponsesMicrodollarUsageFromString,
   processResponsesApiUsage,
@@ -37,16 +56,12 @@ describe('extractResponsesPromptInfo', () => {
           { role: 'user', content: 'Fix the bug.' },
         ],
       })
-    ).toEqual({
-      system_prompt_prefix: 'You are Kilo Code.\nFollow the repository instructions.',
-      system_prompt_length: 54,
-      user_prompt_prefix: 'Fix the bug.',
-    });
+    ).toEqual({ system_prompt_kind: 'kilo' });
   });
 
   test('combines top-level instructions with input message instructions', () => {
     expect(
-      extractResponsesPromptInfo({
+      extractResponsesSystemPromptText({
         model: 'openai/gpt-5.4',
         instructions: 'Use concise language.',
         input: [
@@ -54,11 +69,7 @@ describe('extractResponsesPromptInfo', () => {
           { role: 'user', content: 'Summarize this.' },
         ],
       })
-    ).toEqual({
-      system_prompt_prefix: 'Use concise language.\nReturn plain text.',
-      system_prompt_length: 40,
-      user_prompt_prefix: 'Summarize this.',
-    });
+    ).toBe('Use concise language.\nReturn plain text.');
   });
 
   test('ignores malformed input while preserving valid text', () => {
@@ -80,22 +91,14 @@ describe('extractResponsesPromptInfo', () => {
       ],
     } as GatewayResponsesRequest;
 
-    expect(extractResponsesPromptInfo(body)).toEqual({
-      system_prompt_prefix: 'Valid system prompt.',
-      system_prompt_length: 20,
-      user_prompt_prefix: 'Valid user prompt.',
-    });
+    expect(extractResponsesSystemPromptText(body)).toBe('Valid system prompt.');
 
     expect(
       extractResponsesPromptInfo({
         model: 'openai/gpt-5.4',
         input: { invalid: true },
       } as unknown as GatewayResponsesRequest)
-    ).toEqual({
-      system_prompt_prefix: '',
-      system_prompt_length: 0,
-      user_prompt_prefix: '',
-    });
+    ).toEqual({ system_prompt_kind: null });
   });
 });
 
@@ -106,10 +109,8 @@ describe('processResponsesApiUsage', () => {
     responseContent: 'test-response',
     hasError: false,
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -302,6 +303,7 @@ describe('processResponsesApiUsage', () => {
     expect(result).toEqual({
       inputTokens: 10,
       outputTokens: 5,
+      reasoningTokens: 0,
       cacheHitTokens: 4,
       cacheWriteTokens: 2,
       cost_mUsd: 200,
@@ -465,6 +467,48 @@ describe('parseResponsesMicrodollarUsageFromStream validation', () => {
       hasError: true,
       finish_reason: 'completed',
     });
+  });
+
+  test('counts a standalone native Responses error as a failure even over HTTP 200', async () => {
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(
+        'event: error\ndata: {"type":"error","sequence_number":0,"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected"}\n\n'
+      ),
+      'fake-user-id',
+      undefined,
+      'openai-chatgpt',
+      200,
+      true
+    );
+
+    expect(result).toMatchObject({
+      hasError: true,
+      status_code: 200,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+  });
+
+  test('validates stream deltas without allocating a per-delta string schema', async () => {
+    const events = Array.from({ length: 20 }, (_, index) =>
+      JSON.stringify({ type: 'response.output_text.delta', delta: `token-${index} ` })
+    );
+    const state = globalThis as typeof globalThis & { __kwfZodStringAllocations?: number };
+    state.__kwfZodStringAllocations = 0;
+
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${event}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe(
+      Array.from({ length: 20 }, (_, index) => `token-${index} `).join('')
+    );
+    expect(state.__kwfZodStringAllocations).toBe(0);
   });
 
   test('treats error:null as no error', async () => {

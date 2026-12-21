@@ -6,4 +6,4 @@ export const POST = withRestTiming('/api/v1/audio/transcriptions', (request: Req
   handleAudioTranscriptionsRequest(request as NextRequest)
 );
 
-export const maxDuration = 800;
+export const maxDuration = 1800;

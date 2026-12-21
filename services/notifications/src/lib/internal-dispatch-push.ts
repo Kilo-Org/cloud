@@ -1,9 +1,16 @@
-import type {
-  DispatchPushInput,
-  DispatchPushOutcome,
-  InternalDispatchRequest,
-  PerRecipientResult,
+import {
+  SECURITY_FINDING_PUSH_TITLE_KEYS,
+  SECURITY_LIFECYCLE_I18N_KEY,
+  type DispatchPushInput,
+  type DispatchPushOutcome,
+  type InternalDispatchRequest,
+  type PerRecipientResult,
 } from '@kilocode/notifications';
+import {
+  accountSecurityPushCopy,
+  genericPushContentForPushData,
+  securityFindingSeverityLabel,
+} from '@kilocode/notifications/i18n';
 
 import {
   DEFAULT_USER_NOTIFICATION_PREFERENCES,
@@ -17,37 +24,31 @@ type RecipientDOStub = {
 export type InternalDispatchDeps = {
   getRecipientDOStub: (userId: string) => RecipientDOStub;
   /**
-   * Read the per-recipient notification preferences. Throw = fail-closed
-   * (suppress the recipient without calling dispatchPush). `null` = successful
-   * read with no row → default-on for every category.
+   * Read the notification preferences for a batch of recipients in one query.
+   * Throw = fail-closed (suppress every recipient without calling dispatchPush).
+   * Recipients missing from the returned Map have no row yet → default-on for
+   * every category.
    */
-  readPreferences: (userId: string) => Promise<UserNotificationPreferences | null>;
+  readPreferencesBatch: (userIds: string[]) => Promise<Map<string, UserNotificationPreferences>>;
 };
 
+/**
+ * The stored title for a security finding push, which the reader shows verbatim
+ * when the catalog key does not resolve. The level comes from the same lookup
+ * the catalog path uses, so the fallback and the translated copy spell it the
+ * same way, and a level this build does not know stays raw.
+ */
 function securityFindingTitle(
   notificationKind: 'new_finding' | 'sla_warning' | 'sla_breach',
   severity: string
 ): string {
   switch (notificationKind) {
     case 'new_finding':
-      return `New security finding (${severity})`;
+      return `New security finding (${securityFindingSeverityLabel('en', severity)})`;
     case 'sla_warning':
       return 'SLA warning';
     case 'sla_breach':
       return 'SLA breach';
-  }
-}
-
-function securityFindingI18nKey(
-  notificationKind: 'new_finding' | 'sla_warning' | 'sla_breach'
-): string {
-  switch (notificationKind) {
-    case 'new_finding':
-      return 'internal.securityFindingNew';
-    case 'sla_warning':
-      return 'internal.securityFindingSlaWarning';
-    case 'sla_breach':
-      return 'internal.securityFindingSlaBreach';
   }
 }
 
@@ -61,8 +62,13 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
         agentBriefing: { localDate: input.localDate, expiresAt: input.expiresAt },
         badge: null,
         push: {
-          title: 'Kilo',
-          body: 'Active agents have an update',
+          // The catalog-backed generic copy for this data type. The channel DO
+          // replaces both fields for `agent_briefing`, so this only has to agree
+          // with `push-copy.ts`, which it does by reading the same source.
+          ...genericPushContentForPushData(
+            { type: 'agent_briefing', url: '/agent-briefing' },
+            'en'
+          ),
           data: { type: 'agent_briefing', url: '/agent-briefing' },
           sound: 'default',
           priority: 'default',
@@ -136,7 +142,7 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
         push: {
           title,
           body: `${input.title} in ${input.repoFullName}`,
-          i18nKey: securityFindingI18nKey(input.notificationKind),
+          i18nKey: SECURITY_FINDING_PUSH_TITLE_KEYS[input.notificationKind],
           i18nParams: {
             severity: input.severity,
             findingTitle: input.title,
@@ -164,7 +170,9 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
         push: {
           title: 'Kilo',
           body: 'A security check has an update',
-          i18nKey: 'internal.securityLifecycle',
+          // The catalog mapping reads this key, so the payload and the shared
+          // copy entries cannot drift apart.
+          i18nKey: SECURITY_LIFECYCLE_I18N_KEY,
           data: {
             type: 'security_lifecycle',
             event: input.event,
@@ -177,12 +185,29 @@ function buildDispatchInput(userId: string, input: InternalDispatchRequest): Dis
           priority: 'high',
         },
       } satisfies DispatchPushInput;
+    case 'account_security':
+      // The producer's key already names the event (a credential id, a
+      // request id, or a time bucket), so a repeated dispatch of one event is
+      // one push. The channel still applies the recipient's preview choice:
+      // generic previews replace this copy with the content-free sentence.
+      return {
+        userId,
+        presenceContext: null,
+        idempotencyKey: `account-security:${input.idempotencyKey}`,
+        badge: null,
+        push: {
+          ...accountSecurityPushCopy(input),
+          data: { type: 'account_security', event: input.event },
+          sound: 'default',
+          priority: 'high',
+        },
+      } satisfies DispatchPushInput;
   }
 }
 
 function categoryEnabled(
   prefs: UserNotificationPreferences,
-  kind: Exclude<InternalDispatchRequest['kind'], 'agent_briefing'>
+  kind: Exclude<InternalDispatchRequest['kind'], 'agent_briefing' | 'account_security'>
 ): boolean {
   switch (kind) {
     case 'low_balance':
@@ -220,9 +245,12 @@ function classifyDispatchError(error: string): string {
 }
 
 /**
- * Dispatch a low-balance, spend-alert, or security push to one or more
- * recipients. Per-recipient preference gate runs before any DO call;
- * preference-read throws fail closed without calling dispatchPush.
+ * Dispatch a low-balance, spend-alert, security, or account-security push to
+ * one or more recipients. Per-recipient preference gate runs before any DO
+ * call; preference-read throws fail closed without calling dispatchPush. An
+ * account-security notice has no category gate: like its email, it cannot be
+ * turned off, so it reads no preference here (the channel still reads the
+ * preview choice).
  */
 export async function dispatchInternalPushCore(
   input: InternalDispatchRequest,
@@ -266,18 +294,34 @@ export async function dispatchInternalPushCore(
     recipients.push(input.recipientUserId);
   }
 
+  if (recipients.length === 0) {
+    return { perRecipient: [] };
+  }
+
+  const kind = input.kind;
+
+  let preferences: Map<string, UserNotificationPreferences> | undefined;
+  if (kind !== 'account_security') {
+    try {
+      preferences = await deps.readPreferencesBatch(recipients);
+    } catch {
+      return {
+        perRecipient: recipients.map(userId => ({
+          userId,
+          outcome: 'failed',
+          reason: 'preference_read_failed',
+        })),
+      };
+    }
+  }
+
   const results = await Promise.allSettled(
     recipients.map(async (userId): Promise<Omit<PerRecipientResult, 'userId'>> => {
-      let prefs: UserNotificationPreferences;
-      try {
-        const row = await deps.readPreferences(userId);
-        prefs = row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
-      } catch {
-        return { outcome: 'failed', reason: 'preference_read_failed' };
-      }
-
-      if (!categoryEnabled(prefs, input.kind)) {
-        return { outcome: 'suppressed_preference' };
+      if (kind !== 'account_security') {
+        const prefs = preferences?.get(userId) ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+        if (!categoryEnabled(prefs, kind)) {
+          return { outcome: 'suppressed_preference' };
+        }
       }
 
       const stub = deps.getRecipientDOStub(userId);

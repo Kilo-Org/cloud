@@ -1,6 +1,10 @@
 import type { CloudAgentWorkspaceSummary } from '@kilocode/session-ingest-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { organizations } from '@kilocode/db/schema';
+import { clearGitHubEgressRouteCacheForTest } from '@kilocode/worker-utils/github-egress-route';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { TRPCContext } from '../../types.js';
+import type * as GitHubEgressModule from '../../scm-broker/github-egress.js';
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
@@ -8,9 +12,15 @@ const mocks = vi.hoisted(() => ({
   resolveAuth: vi.fn(),
 }));
 
+const egressMocks = vi.hoisted(() => ({ create: vi.fn() }));
+
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 vi.mock('../../services/git-token-service-client.js', () => ({
   resolveCloudAgentGitHubAuthForRepo: mocks.resolveAuth,
+}));
+vi.mock('../../scm-broker/github-egress.js', async importOriginal => ({
+  ...(await importOriginal<typeof GitHubEgressModule>()),
+  createGitHubEgressFetchForOrganization: egressMocks.create,
 }));
 
 import { router } from '../auth.js';
@@ -106,17 +116,59 @@ function fixture(
     rows?: unknown[];
     auth?: unknown;
     userAuth?: unknown;
+    egressEnabled?: boolean;
+    egressLegacyOrganizationIds?: string;
+    egressLookupError?: boolean | 'query_failed' | 'wrapped_query_failed';
   } = {}
 ) {
   const getCloudAgentWorkspace = vi.fn(async () =>
     options.workspace === undefined ? workspace() : options.workspace
   );
+  const routeLookupError = new DrizzleQueryError(
+    'select organizations.settings from organizations where id = $1',
+    ['11111111-1111-4111-8111-111111111111'],
+    Object.assign(new Error('Hyperdrive connection timeout'), { code: 'ETIMEDOUT' })
+  );
   const select = vi.fn(() => {
+    let result: unknown[] = options.rows ?? [];
+    let failLookup = false;
     const builder = {
-      from: vi.fn(() => builder),
+      from: vi.fn((table: unknown) => {
+        if (table === organizations) {
+          result = options.egressEnabled === true ? [{ enabled: true }] : [];
+          failLookup =
+            options.egressLookupError === true ||
+            options.egressLookupError === 'query_failed' ||
+            options.egressLookupError === 'wrapped_query_failed';
+        } else {
+          result = options.rows ?? [];
+          failLookup = false;
+        }
+        return builder;
+      }),
+      innerJoin: vi.fn(() => builder),
       where: vi.fn(() => builder),
       orderBy: vi.fn(() => builder),
-      limit: vi.fn(async () => options.rows ?? []),
+      limit: vi.fn(async () => {
+        if (failLookup) {
+          if (options.egressLookupError === 'query_failed') {
+            throw new DrizzleQueryError(
+              'select organizations.settings from organizations where id = $1',
+              ['11111111-1111-4111-8111-111111111111']
+            );
+          }
+          if (options.egressLookupError === 'wrapped_query_failed') {
+            throw new Error('route lookup wrapper', {
+              cause: new DrizzleQueryError(
+                'select organizations.settings from organizations where id = $1',
+                ['11111111-1111-4111-8111-111111111111']
+              ),
+            });
+          }
+          throw routeLookupError;
+        }
+        return result;
+      }),
     };
     return builder;
   });
@@ -135,11 +187,16 @@ function fixture(
             appType: 'standard',
             accountLogin: 'bot',
             source: 'installation',
+            ownedByOrganizationId: null,
           },
         })
   );
   const context = {
-    env: { SESSION_INGEST: { getCloudAgentWorkspace }, GIT_TOKEN_SERVICE: {} } as never,
+    env: {
+      SESSION_INGEST: { getCloudAgentWorkspace },
+      GIT_TOKEN_SERVICE: {},
+      GITHUB_EGRESS_ORG_IDS: options.egressLegacyOrganizationIds,
+    } as never,
     userId,
     authToken: 'test-token',
     request: new Request('https://worker.test/trpc'),
@@ -166,6 +223,7 @@ function fetchMock(...responses: Array<Response | Error>) {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+  clearGitHubEgressRouteCacheForTest();
   resetHostedWorkspacePullRequestCachesForTest();
 });
 
@@ -222,11 +280,11 @@ describe('getHostedWorkspacePullRequest', () => {
     expect(headers.Authorization).toBe('Bearer installation-token');
     const init = fetch.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(mocks.resolveAuth).toHaveBeenCalledWith(expect.anything(), {
-      githubRepo: 'kilo-org/cloud',
-      userId,
-      allowUserAuthorization: false,
-    });
+    expect(mocks.resolveAuth).toHaveBeenCalledWith(
+      expect.anything(),
+      { githubRepo: 'kilo-org/cloud', userId, allowUserAuthorization: false },
+      undefined
+    );
   });
 
   it('reuses the file list for repeated reads at the same head', async () => {
@@ -563,5 +621,368 @@ describe('getHostedWorkspacePullRequestFile', () => {
       })
     ).resolves.toMatchObject({ status: 'not_linked', reason: 'no_pull_request' });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('hosted workspace pull request egress route', () => {
+  const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+  const enrolledWorkspace = workspace({ organizationId: ORGANIZATION });
+  let logSpy: MockInstance<typeof console.log>;
+
+  beforeEach(() => {
+    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+  });
+
+  function refusals(): Record<string, unknown>[] {
+    return logSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+  }
+
+  function installationAuth(ownedByOrganizationId: string | null | undefined) {
+    return {
+      success: true,
+      value: {
+        githubToken: 'installation-token',
+        installationId: '1',
+        appType: 'standard',
+        accountLogin: 'bot',
+        source: 'installation',
+        ...(ownedByOrganizationId === undefined ? {} : { ownedByOrganizationId }),
+      },
+    };
+  }
+
+  function egressFetchChain() {
+    return vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(livePullRequest()))
+      .mockResolvedValueOnce(jsonResponse(filesPayload))
+      .mockResolvedValueOnce(jsonResponse(livePullRequest()));
+  }
+
+  it('routes the enabled workspace organization through the egress', async () => {
+    const egressFetch = egressFetchChain();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    const result = await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result).toMatchObject({
+      status: 'linked',
+      pullRequest: { headSha },
+    });
+    expect(egressMocks.create).toHaveBeenCalledTimes(1);
+    expect(egressMocks.create.mock.calls[0]?.[1]).toBe(ORGANIZATION);
+    expect(egressFetch).toHaveBeenCalledTimes(3);
+    expect(egressFetch.mock.calls[0]?.[0]).toEqual(expect.stringContaining('/pulls/145'));
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([]);
+  });
+
+  it('routes a legacy allowlisted organization without reading the admin setting', async () => {
+    const egressFetch = egressFetchChain();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLegacyOrganizationIds: ORGANIZATION,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'linked' }
+    );
+    expect(egressMocks.create).toHaveBeenCalledTimes(1);
+    expect(egressMocks.create.mock.calls[0]?.[1]).toBe(ORGANIZATION);
+    expect(egressFetch).toHaveBeenCalledTimes(3);
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a disabled organization on the direct transport', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock(
+      jsonResponse(livePullRequest()),
+      jsonResponse(filesPayload),
+      jsonResponse(livePullRequest())
+    );
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'linked' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledTimes(3);
+    expect(refusals()).toEqual([]);
+  });
+
+  it.each([null, undefined, '22222222-2222-4222-8222-222222222222'])(
+    'does not use a direct installation owned by %s for an organization workspace',
+    async owner => {
+      const directFetch = fetchMock(
+        jsonResponse(livePullRequest()),
+        jsonResponse(filesPayload),
+        jsonResponse(livePullRequest())
+      );
+      const test = fixture({
+        rows: [cachedRow],
+        workspace: enrolledWorkspace,
+        auth: installationAuth(owner),
+      });
+
+      await expect(
+        test.caller.getHostedWorkspacePullRequest({ workspaceId })
+      ).resolves.toMatchObject({ status: 'unavailable', reason: 'installation_unavailable' });
+      expect(directFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a personal installation for an enrolled organization', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: installationAuth(null),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_owner_mismatch',
+        caller: 'cloud-agent-next',
+      },
+    ]);
+  });
+
+  it('refuses an enabled organization when the installation owner is missing', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: installationAuth(undefined),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_owner_mismatch',
+        caller: 'cloud-agent-next',
+      },
+    ]);
+  });
+
+  it('refuses an enabled organization when only a user credential exists', async () => {
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: { success: false, error: { reason: 'no_installation_found', message: '' } },
+      userAuth: {
+        success: true,
+        value: {
+          githubToken: 'connected-user-token',
+          installationId: '1',
+          appType: 'standard',
+          accountLogin: 'user',
+          source: 'user',
+          ownedByOrganizationId: ORGANIZATION,
+        },
+      },
+    });
+    const directFetch = fetchMock();
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'no_installation_found',
+      },
+    ]);
+  });
+
+  it('refuses an enabled organization when the egress cannot start', async () => {
+    egressMocks.create.mockImplementation(() => {
+      throw new TypeError('egress configuration unavailable');
+    });
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(directFetch).not.toHaveBeenCalled();
+    // The egress client already logs an invalid configuration; the handler does not repeat it.
+    expect(refusals()).toEqual([]);
+  });
+
+  it('does not duplicate the shared egress client log when the STS binding is missing', async () => {
+    egressMocks.create.mockImplementation(() => {
+      throw new Error('The STS service binding is missing');
+    });
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(directFetch).not.toHaveBeenCalled();
+    // The shared egress client already emits github_egress_client_failed for the missing binding.
+    expect(refusals()).toEqual([]);
+  });
+
+  it('fails closed without user fallback when the route lookup fails', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLookupError: true,
+      auth: installationAuth(ORGANIZATION),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    const logs = refusals();
+    expect(logs).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'ETIMEDOUT: Hyperdrive connection timeout',
+      },
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('select organizations.settings');
+    expect(serialized).not.toContain(ORGANIZATION);
+  });
+
+  it('does not leak SQL from a query error without an Error cause', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLookupError: 'query_failed',
+      auth: installationAuth(ORGANIZATION),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    const logs = refusals();
+    expect(logs).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'query_failed',
+      },
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('select organizations.settings');
+    expect(serialized).not.toContain(ORGANIZATION);
+  });
+
+  it('does not leak SQL from a wrapped query error without an Error cause', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressLookupError: 'wrapped_query_failed',
+      auth: installationAuth(ORGANIZATION),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    const logs = refusals();
+    expect(logs).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'query_failed',
+      },
+    ]);
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain('select organizations.settings');
+    expect(serialized).not.toContain(ORGANIZATION);
+  });
+
+  it('does not repeat a lookup refusal the token-service client already logged', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      auth: { success: false, error: { reason: 'rpc_error', message: '' } },
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([]);
   });
 });

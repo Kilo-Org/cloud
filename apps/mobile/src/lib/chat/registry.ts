@@ -13,6 +13,7 @@ import {
   ToolMissingError,
   type Turn,
 } from '@kilocode/harness-sdk';
+import { type Part } from '@kilocode/cloud-agent-sdk';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
 import { KILO_MCP_URL } from '@/lib/config';
@@ -26,28 +27,46 @@ import {
   moveState,
   NOTHING,
   type Question,
+  resolveSessionId,
   snapshotOf,
 } from './state';
+import {
+  type ChatFlag,
+  type ChatFlagApplication,
+  chatFlagBehind,
+  chatFlagMoving,
+  type ChatFlagName,
+  flagApplication,
+  flagPersisted,
+  flagPicked,
+  flagRefused,
+} from './chat-flag';
 import { chatLayers, type ChatOrg, organizationIdOf } from './layers';
 import { answerParts } from './answer-parts';
 import { countSessionUsage } from './chat-usage';
 import {
   ensureKiloMcp,
+  forgetMcpEnabled,
+  mcpChoiceFor,
   mcpEnabledFor,
   moveMcpEnabled,
   setMcpEnabled as persistMcpEnabled,
 } from './kilo-mcp';
+import { releaseNativeModelRound } from './native-round-slot';
 import { ensureRemoteMcp } from './remote-mcp';
 import { type ChatPlace } from './scope';
 import { questionSearches } from './web-search-budget';
 import {
   type Asked,
   askedIn,
+  firstQuestionIn,
   forgetAsked,
+  forgetQuestions,
   keptIn,
   migrateAsked,
   moveQuestions,
   newKeptId,
+  recordAskedAnswer,
   recordAskedFailure,
   rememberAsked,
   rememberFirstQuestion,
@@ -55,14 +74,17 @@ import {
 } from './pending';
 import { chatToolNames, chatToolNamesStarting } from './tools';
 import {
+  forgetWebSearchEnabled,
   moveWebSearchEnabled,
   setWebSearchEnabled as persistWebSearchEnabled,
+  webSearchChoiceFor,
   webSearchDefault,
 } from './web-search-setting';
 import { waitForChatBackends } from './backend-store';
 import { targetSupportsTools } from './backend-capabilities';
 import { backendFailureKey } from './backend-target';
 import {
+  deleteChat,
   effortOfSession,
   forgetSession,
   modelOfSession,
@@ -114,6 +136,23 @@ const questionsIn = (waiting: readonly Waiting[]): readonly Question[] =>
     ...(one.from == null ? {} : { from: one.from }),
   }));
 
+/**
+ * A tool-set change waiting for the chat to be free.
+ *
+ * `seq` identifies one change. A move copies the chat into a new object, so the
+ * acknowledgement must find the installed chat and must not clear a newer
+ * change raised while the move ran. The intent is left in place until the move
+ * that consumes it succeeds, so a failed move keeps it for the retry.
+ */
+type ToolSetIntent = { readonly kind: 'none' } | { readonly kind: 'pending'; readonly seq: number };
+
+let toolSetSeq = 0;
+
+const pendingToolsChange = (): ToolSetIntent => {
+  toolSetSeq += 1;
+  return { kind: 'pending', seq: toolSetSeq };
+};
+
 /** A chat that is open: the session behind it, and what it is doing. */
 type Chat = {
   readonly handle: SessionHandle;
@@ -127,7 +166,7 @@ type Chat = {
    * when it settles. The tool set is frozen for the life of a session, so it is
    * never changed under an answer that is still coming.
    */
-  pendingTools: boolean | undefined;
+  tools: ToolSetIntent;
   /**
    * The session's own total when the chat's usage last took from it. The SDK
    * counts from zero each time a session opens, so a new session starts here
@@ -157,13 +196,45 @@ const chats = new Map<string, Chat>();
 const askingKept = new Set<string>();
 
 /**
- * One operation at a time per chat: opening one, and letting one go.
+ * A chat's operations, one at a time, in the order they were asked for.
  *
- * A screen entering twice opens one session, and a chat that is closing has
- * finished closing before the same id is opened again — which is what keeps a
- * close from writing over the chat that replaced it.
+ * An open that ran beside a close would install a session the close then writes
+ * the old state over: the closing chat has already left the live ones, so the
+ * open reads none, opens one, and the close that lands afterwards forgets its
+ * state and settles it unavailable — a live chat saying it is not here. Queued,
+ * the open reads the live ones only after the close is done, which is the only
+ * moment its answer is final.
+ *
+ * Everything else that changes a chat takes the same turn: a flag's write and
+ * the move it causes, the move a question needs, and the move an answer's settle
+ * applies. One per logical conversation, so a chat that moved keeps one order,
+ * and nothing runs between a preference's read and its delete during a move.
  */
-const pending = new Map<string, Promise<void>>();
+type ChatTurn = {
+  /** Resolves when the last queued operation has finished, so a caller can wait for it. */
+  tail: Promise<void>;
+  /** Operations waiting for their turn; a close skips the ones that may be skipped. */
+  readonly waiting: Set<{
+    readonly skippable: boolean;
+    readonly flag: boolean;
+    skip: () => void;
+  }>;
+  forgotten: boolean;
+};
+
+const chatTurns = new Map<string, ChatTurn>();
+let flagAccount = new AbortController();
+let releasingChats: Promise<void> | undefined = undefined;
+
+function isFlagAccountActive(signal: AbortSignal): boolean {
+  return !signal.aborted;
+}
+
+function checkFlagAccount(signal: AbortSignal): void {
+  if (!isFlagAccountActive(signal)) {
+    throw new Error('The chat flag account changed');
+  }
+}
 
 /**
  * One runtime per scope, because whose credit pays is part of the wiring and a
@@ -258,6 +329,44 @@ async function discoverServers(place: ChatPlace, kiloEnabled: boolean): Promise<
 }
 
 /**
+ * Runs a step that gives something back, and lets it fail on its own.
+ *
+ * These run while a failure is already being reported, and often against the
+ * very database or store that failed: one refused undo must not hide the reason
+ * the work did not finish, nor skip the other undos.
+ */
+async function bestEffort(work: () => Promise<void> | void): Promise<void> {
+  try {
+    await work();
+  } catch {
+    /* Nothing is left to report it to: the caller is already failing. */
+  }
+}
+
+/**
+ * Gives back a session a start opened and could not install.
+ *
+ * The scope closes first: its finalizers are what tell the store to write down
+ * the conversation it still holds, and a row deleted before that would be
+ * written again by the close. What the start wrote is removed after it, each
+ * removal on its own, because the database may be the very thing that failed
+ * and one refused delete must not hide the reason the start did.
+ */
+async function abandonStart(
+  runtime: ChatRuntime,
+  sessionId: string,
+  scope: Scope.Closeable
+): Promise<void> {
+  await bestEffort(() => runtime.runPromise(Scope.close(scope, Exit.void)));
+  /* A preference is only ever written by a start that turns the tools off, so
+     removing it costs nothing on the path that wrote no preference. */
+  await bestEffort(() => forgetMcpEnabled([sessionId]));
+  await bestEffort(async () => {
+    deleteChat(await open(), sessionId);
+  });
+}
+
+/**
  * Starts a chat: a session of its own, and a row so the list has it.
  *
  * A new chat has the Kilo MCP on unless the caller says otherwise, because the
@@ -293,31 +402,46 @@ export async function startChat(
         : [],
     })
   );
-  const database = await open();
-  rememberChat(database, { sessionId: handle.id, scope: place.chatScope, at: Date.now() });
-  if (!mcpEnabled) {
-    /* The chat was opened without the tools, so its setting says so: a chat
-       that never had them is still a chat a person can turn them on for. */
-    await persistMcpEnabled(handle.id, false);
+  /* The session is open, and from here every step can fail. Nothing but this
+     map reaches a close, so a step that fails between the open and the install
+     leaves a live session nobody can end: the whole tail is guarded, and its
+     failure gives the session back rather than reporting only the reason. */
+  try {
+    const database = await open();
+    if (!mcpEnabled) {
+      /* The chat was opened without the tools, so its setting says so: a chat
+         that never had them is still a chat a person can turn them on for. */
+      await persistMcpEnabled(handle.id, false);
+    }
+    /* The row is written last, immediately before the install: a failure in the
+       setting above then leaves a session the list never named. */
+    rememberChat(database, { sessionId: handle.id, scope: place.chatScope, at: Date.now() });
+    /* Read before the install, because it is a database read and can throw: the
+       rollback is only ever for a start that installed nothing, so a chat left
+       in the map is never one holding a scope that was already closed. */
+    const record = recordOfChat(database, handle.id);
+    chats.set(handle.id, {
+      handle,
+      scope,
+      answering: undefined,
+      waiting: [],
+      tools: { kind: 'none' },
+      counted: new Map(),
+      closing: false,
+      ...place,
+    });
+    change(handle.id, {
+      ...NOTHING,
+      model,
+      effort,
+      status: 'idle',
+      record,
+    });
+    return handle.id;
+  } catch (error) {
+    await abandonStart(runtime, handle.id, scope);
+    throw error;
   }
-  chats.set(handle.id, {
-    handle,
-    scope,
-    answering: undefined,
-    waiting: [],
-    pendingTools: undefined,
-    counted: new Map(),
-    closing: false,
-    ...place,
-  });
-  change(handle.id, {
-    ...NOTHING,
-    model,
-    effort,
-    status: 'idle',
-    record: recordOfChat(database, handle.id),
-  });
-  return handle.id;
 }
 
 /**
@@ -339,39 +463,111 @@ export async function enterChat(place: ChatPlace, sessionId: string): Promise<vo
     await enterChat(place, followed);
     return;
   }
-  await oneAtATime(sessionId, () => openIn(place, sessionId));
+  await runTurn(sessionId, { skippable: false }, async () => {
+    const current = resolveSessionId(sessionId);
+    await openIn(place, current);
+    await ensureFlags(current);
+  });
+}
+
+/**
+ * The turn of the chat a caller named, following a move to the one it became.
+ *
+ * A tap made before a chat moved and one made after it are two operations on
+ * one conversation, so they share one order: the record the chat moved off is
+ * carried to the id it moved onto rather than a second queue starting there.
+ */
+function turnOf(sessionId: string): ChatTurn {
+  const current = resolveSessionId(sessionId);
+  const held = chatTurns.get(current);
+  if (held !== undefined) {
+    return held;
+  }
+  for (const [key, turn] of chatTurns) {
+    if (resolveSessionId(key) === current) {
+      chatTurns.delete(key);
+      chatTurns.set(current, turn);
+      return turn;
+    }
+  }
+  const created: ChatTurn = {
+    tail: Promise.resolve(),
+    waiting: new Set(),
+    forgotten: false,
+  };
+  chatTurns.set(current, created);
+  return created;
 }
 
 /**
  * Runs one operation on a chat after the one before it, and never two at once.
  *
- * An open that ran beside a close would install a session the close then writes
- * the old state over: the closing chat has already left the live ones, so the
- * open reads none, opens one, and the close that lands afterwards forgets its
- * state and settles it unavailable — a live chat saying it is not here. Queued,
- * the open reads the live ones only after the close is done, which is the only
- * moment its answer is final.
+ * Answers the operation's own result, or undefined when a close opened its gate
+ * as skipped. The next operation waits on this one's turn rather than on its
+ * result: an operation that failed is over either way, and whoever waits on the
+ * turn instead of calling — a question typed while a screen opens — is not its
+ * caller and must not be left holding its failure.
  */
-function oneAtATime(sessionId: string, work: () => Promise<void>): Promise<void> {
-  const previous = pending.get(sessionId);
-  /* The next operation waits on this one's turn rather than on its result: an
-     operation that failed is over either way, and whoever waits on the turn
-     instead of calling — a question typed while a screen opens — is not its
-     caller and must not be left holding its failure. */
-  const turn = Promise.withResolvers<undefined>();
-  pending.set(sessionId, turn.promise);
+function runTurn<T>(
+  sessionId: string,
+  options: { readonly skippable: boolean; readonly flag?: boolean },
+  work: () => Promise<T>
+): Promise<T | undefined> {
+  const turn = turnOf(sessionId);
+  const previous = turn.tail;
+  const gate = Promise.withResolvers<boolean>();
+  const ticket = {
+    skippable: options.skippable,
+    flag: options.flag ?? false,
+    skip: () => {
+      gate.resolve(false);
+    },
+  };
+  turn.waiting.add(ticket);
   const done = (async () => {
+    if (!(await gate.promise)) {
+      return undefined;
+    }
+    turn.waiting.delete(ticket);
+    const result = await work();
+    return result;
+  })();
+  const tail = (async () => {
     await previous;
+    gate.resolve(true);
     try {
-      await work();
+      await done;
+    } catch {
+      /* A waiter owns the ordering, not the preceding caller's failure. */
     } finally {
-      if (pending.get(sessionId) === turn.promise) {
-        pending.delete(sessionId);
+      turn.waiting.delete(ticket);
+      if (turn.forgotten && turn.waiting.size === 0) {
+        for (const [key, held] of chatTurns) {
+          if (held === turn) {
+            chatTurns.delete(key);
+          }
+        }
       }
-      turn.resolve(undefined);
     }
   })();
+  /* A skipped finalizer may finish before its predecessor, but the queue must
+     still wait for that predecessor before starting another operation. */
+  turn.tail = tail;
   return done;
+}
+
+function skipWaitingTurns(sessionId: string): void {
+  for (const ticket of turnOf(sessionId).waiting) {
+    if (ticket.skippable) {
+      ticket.skip();
+    }
+  }
+}
+
+/** Retires the queue only after its last waiter, including a reopen, finishes. */
+function forgetTurn(sessionId: string): void {
+  skipWaitingTurns(sessionId);
+  turnOf(sessionId).forgotten = true;
 }
 
 /**
@@ -555,6 +751,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
          retry: that record is the bubble, so it stays in the transcript where
          it was said and the slot draws no second one. */
       askedFrom: asked?.from ?? null,
+      askedAnswer: asked?.answer ?? null,
       displaced: kept,
       status: 'idle',
       failed: null,
@@ -576,7 +773,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       scope,
       answering: undefined,
       waiting: [],
-      pendingTools: undefined,
+      tools: { kind: 'none' },
       counted: new Map(),
       closing: false,
       ...place,
@@ -590,10 +787,8 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       asked: asked?.text ?? null,
       askedImages: asked?.images ?? [],
       askedModel: asked?.model ?? null,
-      /* The slot's question names the kept record it asks again, when it is a
-         retry: that record is the bubble, so it stays in the transcript where
-         it was said and the slot draws no second one. */
       askedFrom: asked?.from ?? null,
+      askedAnswer: asked?.answer ?? null,
       displaced: kept,
       record: recordOfChat(database, sessionId),
       askedEffort: asked?.effort ?? null,
@@ -639,18 +834,26 @@ async function keepAsked(sessionId: string): Promise<void> {
   const failureKey = recorded?.failureKey ?? held.failureKey;
   const outcome: Displaced['outcome'] = failureKey === null ? 'stopped' : 'failed';
   const askedFrom = held.askedFrom;
+  /* The words this attempt's Stop left, which replace any an earlier attempt
+     left: the bubble stands for this attempt now. */
+  const answer = held.askedAnswer === null ? {} : { answer: held.askedAnswer };
   if (askedFrom !== null) {
     /* It is already in the transcript, where it was said. This attempt is the
        one its bubble stands for now, so only how it ended is written down. */
     change(sessionId, {
-      displaced: held.displaced.map(one =>
-        one.id === askedFrom ? { ...one, outcome, failureKey } : one
-      ),
+      displaced: held.displaced.map(one => {
+        if (one.id !== askedFrom) {
+          return one;
+        }
+        const { answer: _earlier, ...question } = one;
+        return { ...question, outcome, failureKey, ...answer };
+      }),
       asked: null,
       askedImages: [],
       askedModel: null,
       askedEffort: null,
       askedFrom: null,
+      askedAnswer: null,
     });
     try {
       await replaceKept(sessionId, snapshotOf(sessionId).displaced);
@@ -660,9 +863,7 @@ async function keepAsked(sessionId: string): Promise<void> {
     return;
   }
   /* The bubble goes on screen first, so a refused write cannot take it away
-     from the reader. The identifier is made here rather than read from the
-     list: a question the list does not hold yet cannot take one another
-     question already has. */
+     from the reader. */
   const stored: Displaced = {
     id: newKeptId(),
     text: held.asked,
@@ -672,6 +873,7 @@ async function keepAsked(sessionId: string): Promise<void> {
     afterTurns: held.turns.length,
     outcome,
     failureKey,
+    ...answer,
   };
   change(sessionId, {
     displaced: [...snapshotOf(sessionId).displaced, stored],
@@ -680,6 +882,7 @@ async function keepAsked(sessionId: string): Promise<void> {
     askedModel: null,
     askedEffort: null,
     askedFrom: null,
+    askedAnswer: null,
   });
   try {
     await replaceKept(sessionId, snapshotOf(sessionId).displaced);
@@ -704,56 +907,71 @@ export async function say(
 ): Promise<void> {
   const { text, images } = question;
   const { model, effort } = target;
-  /* Where the failure below belongs. It is the chat the move landed on, not
-     the one it started from, or the report goes to a chat nobody is watching. */
-  let current = snapshotOf(sessionId).sessionId;
+  await runTurn(sessionId, { skippable: false }, () =>
+    askInTurn(sessionId, { text, images, model, effort, from: question.from }, true)
+  );
+}
+
+/**
+ * Asks one question inside the chat's turn.
+ *
+ * A typed question never overtakes one the chat is already holding: what was
+ * typed while the last answer was arriving, or during the failed attempt the
+ * Retry stands for, is what the person asked first, so the send joins the end
+ * of that line and the line's own first question is asked in its place.
+ * An ask the registry drained from the line skips that join: it is ahead of
+ * it already.
+ */
+async function askInTurn(
+  sessionId: string,
+  question: Question & ChatTarget,
+  typed: boolean
+): Promise<void> {
+  let { text, images } = question;
+  let { model, effort } = question;
+  let from = question.from;
+  let current = resolveSessionId(sessionId);
   try {
-    /* A person can type before the session has finished opening, and a
-       question asked of a chat that is not there yet used to vanish with the
-       composer reporting success. It waits for the open instead. */
-    await pending.get(current);
     const held = chats.get(current);
     if (held?.answering !== undefined) {
-      /* A session answers one question at a time, and the composer stays open
-         while it works. So a second question joins the line rather than racing
-         the first, and it is on screen while it waits. It is held in memory
-         only: an answer that is still arriving is not written down either. */
       held.waiting.push({
         text,
         images,
         model,
         effort,
-        ...(question.from === undefined ? {} : { from: question.from }),
+        ...(from === undefined ? {} : { from }),
       });
       change(current, { waiting: questionsIn(held.waiting) });
       return;
     }
-    /* One move, not two: the question is asked on the model on screen, and a
-       switch that moved while the chat sat idle is applied in the same copy.
-       The session freezes its tools, so the list sent to the model has to be
-       the one the switches name at this moment. */
     if (held === undefined) {
       throw new Error('the chat is not open');
     }
-    /* A question with no answer keeps its place in the transcript. It is done
-       before the slot is written, so the words this send takes the place of are
-       already safe if the send itself fails. */
     const before = snapshotOf(current);
+    if (typed && from == null && before.asked !== null && held.waiting.length > 0) {
+      /* A failed attempt keeps its Retry, and the line it holds is what the
+         person asked before that failure. A new send joins the line rather
+         than overtaking it, so questions reach the model in the order they
+         were typed. A Retry names the question it asks again, so it is that
+         attempt, not a newcomer: it takes the slot it already holds. */
+      held.waiting.push({ text, images, model, effort });
+      const next = held.waiting.shift();
+      if (next !== undefined) {
+        ({ text, images, model, effort, from } = next);
+        change(current, { waiting: questionsIn(held.waiting) });
+      }
+    }
     await keepAsked(current);
-    /* Nothing said in it yet, so this question is the one the chat is named for
-       while no answer is stored. A question asked again after another one took
-       its place is not the first: the name is already written. */
     if (before.turns.length === 0 && before.asked === null && before.displaced.length === 0) {
       await rememberFirstQuestion(current, text);
     }
-    /* Remember the requested target before the move can fail. The live model
-       stays unchanged until onto installs the session that actually moved. */
     change(current, {
       asked: text,
       askedImages: images,
       askedModel: model,
       askedEffort: effort,
-      askedFrom: question.from ?? null,
+      askedFrom: from ?? null,
+      askedAnswer: null,
     });
     await rememberAsked(current, {
       text,
@@ -761,7 +979,7 @@ export async function say(
       effort,
       images,
       ...(before.turns.length === 0 ? {} : { after: before.turns.length }),
-      ...(question.from == null ? {} : { from: question.from }),
+      ...(from == null ? {} : { from }),
     });
     current = await ontoForUse(current, { model, effort }, held);
     const chat = chats.get(current);
@@ -778,17 +996,14 @@ export async function say(
       askedImages: images,
       askedModel: model,
       askedEffort: effort,
-      askedFrom: question.from ?? null,
+      askedFrom: from ?? null,
+      askedAnswer: null,
       failed: null,
       failureKey: null,
       record: { ...snapshotOf(current).record, updatedAt: at },
     });
     chat.answering = runtime.runFork(reading(current, { text, images }, runtime));
   } catch (error) {
-    /* The open, the move, or the write that remembers the question failed. The
-       question is not lost: it stays on screen with a Retry under it, the same
-       as one whose answer never arrived. */
-    /* onto may have installed the new session before its cleanup failed. */
     current = snapshotOf(current).sessionId;
     const failureKey = backendFailureKey(error, model);
     await keepAskedFailure(current, failureKey);
@@ -799,7 +1014,8 @@ export async function say(
       askedImages: images,
       askedModel: model,
       askedEffort: effort,
-      askedFrom: question.from ?? null,
+      askedFrom: from ?? null,
+      askedAnswer: null,
       failed: reason(error),
       failureKey,
     });
@@ -878,7 +1094,13 @@ export async function retryChat(sessionId: string, displaced?: Displaced): Promi
     /* The slot already holds it, so asking it again takes its place back rather
        than leaving a second copy of itself in the transcript. A retry of a kept
        question stays the retry of it, so its bubble stays where it was said. */
-    change(current, { asked: null, askedImages: [], askedModel: null, askedEffort: null });
+    change(current, {
+      asked: null,
+      askedImages: [],
+      askedModel: null,
+      askedEffort: null,
+      askedAnswer: null,
+    });
     await say(
       current,
       { text: asked, images: askedImages, ...(askedFrom === null ? {} : { from: askedFrom }) },
@@ -940,7 +1162,7 @@ async function countCall(
   try {
     recordUsage(await open(), sessionId, usage);
   } catch {
-    // The tally stays in memory and the next answer's write includes it.
+    // Swallowed by design; see the doc comment above.
   }
 }
 
@@ -974,7 +1196,7 @@ function reading(sessionId: string, question: Question, runtime: ChatRuntime): E
     }
     return Effect.void;
   }).pipe(
-    Effect.provideService(questionSearches, { used: 0 }),
+    Effect.provideService(questionSearches, { used: 0, attempts: 0, answered: 0 }),
     Effect.matchCauseEffect({
       onFailure: (cause: Cause.Cause<unknown>) =>
         Effect.promise(async () => {
@@ -1124,7 +1346,8 @@ function says(turn: Turn | undefined, question: Question): boolean {
  *
  * The turns come from the session rather than from what was streamed: the store
  * holds what was written, and a question that failed was never written. That
- * question stays remembered, which is what offers the Retry.
+ * question stays remembered, which is what offers the Retry, and so do the
+ * words its answer had reached before it failed, as they do after a Stop.
  */
 async function settle(
   sessionId: string,
@@ -1150,9 +1373,6 @@ async function settle(
     Math.max(0, turns.length - held.turns.length)
   );
   if (failure !== null) {
-    /* The question keeps its place in the slot, so the reason it failed is
-       written beside it: a chat opened again then says why, instead of reading
-       as a message the person stopped. */
     await keepAskedFailure(sessionId, failure.key);
   } else if (kept !== held.displaced) {
     /* The list is written before the slot's record goes: a refused write leaves
@@ -1171,6 +1391,13 @@ async function settle(
     await forgetAsked(sessionId);
   }
   chat.answering = undefined;
+  if (failure !== null) {
+    /* A failed exchange ends without `halt`: it can fail between two tool rounds
+       — the model became unavailable while its tools ran — and the round left
+       waiting can never be answered. It is released here, or every other chat
+       on that model is refused until this one asks again. */
+    await releaseNativeModelRound(sessionId);
+  }
   change(sessionId, {
     turns,
     answering: [],
@@ -1179,10 +1406,16 @@ async function settle(
     askedImages: failed === null ? [] : held.askedImages,
     askedModel: failed === null ? null : held.askedModel,
     askedFrom: failed === null ? null : held.askedFrom,
+    askedAnswer: null,
     displaced: kept,
     failed,
     failureKey: failure?.key ?? null,
   });
+  if (failure !== null) {
+    /* In the same tick as the change above, so the screen never draws the
+       question without the words it had already shown. */
+    await keepPartialAnswer(sessionId, held.answering);
+  }
   /* The line moves only when the answer landed. A question that failed keeps
      its Retry, and asking the next one would take the place that Retry hangs
      off — so what is waiting stays waiting until the person deals with it. A
@@ -1205,18 +1438,47 @@ async function drain(sessionId: string, chat: Chat, failed: boolean): Promise<vo
      ones and its scope is closing. There is nothing left to move or to ask, and
      asking would wait on that close from inside the answer it is interrupting. */
   if (chat.closing) {
-    chat.pendingTools = undefined;
+    chat.tools = { kind: 'none' };
     chat.waiting.length = 0;
     return;
   }
   let current = sessionId;
-  if (chat.pendingTools !== undefined) {
-    chat.pendingTools = undefined;
+  if (chat.tools.kind === 'pending') {
     /* The names are computed from the switches as they stand now, so a choice
        made while the answer was arriving — the Kilo switch, a Retry, or the
-       settings group switch — all land on the same recomputation. */
+       settings group switch — all land on the same recomputation. The intent is
+       cleared only once the move lands, and on the chat the move installed. */
     try {
-      current = await ontoTools(current, chat);
+      /* Inside the chat's turn, and skippable: a close that is interrupting this
+         very answer holds that turn, so a move queued behind it would wait on
+         the close that waits on the answer's settle. The close opens the gate
+         first, which is what keeps a close from deadlocking on itself. */
+      const from = current;
+      const moved = await runTurn(from, { skippable: true }, async () => {
+        const landed = resolveSessionId(from);
+        const live = chats.get(landed);
+        if (live === undefined || live.closing) {
+          return landed;
+        }
+        const consumed = live.tools;
+        try {
+          const result = await ontoTools(landed, live);
+          const installed = chats.get(result);
+          if (
+            installed?.tools.kind === 'pending' &&
+            consumed.kind === 'pending' &&
+            installed.tools.seq === consumed.seq
+          ) {
+            installed.tools = { kind: 'none' };
+          }
+          settleFlagApplications(result, 'current');
+          return result;
+        } catch (error) {
+          settleFlagApplications(resolveSessionId(landed), 'behind');
+          throw error;
+        }
+      });
+      current = moved ?? snapshotOf(from).sessionId;
       if (!failed) {
         change(current, { failed: null, failureKey: null });
       }
@@ -1224,10 +1486,6 @@ async function drain(sessionId: string, chat: Chat, failed: boolean): Promise<vo
       /* A backend can change while its answer arrives. Keep the tool change
          and the whole line for an explicit retry or a new, valid target. */
       current = snapshotOf(current).sessionId;
-      const held = chats.get(current);
-      if (held !== undefined) {
-        held.pendingTools = true;
-      }
       change(current, {
         failed: reason(error),
         failureKey: backendFailureKey(error, snapshotOf(current).model),
@@ -1243,14 +1501,18 @@ async function drain(sessionId: string, chat: Chat, failed: boolean): Promise<vo
     return;
   }
   change(current, { waiting: questionsIn(chat.waiting) });
-  await say(
-    current,
-    {
-      text: next.text,
-      images: next.images,
-      ...(next.from === undefined ? {} : { from: next.from }),
-    },
-    { model: next.model, effort: next.effort }
+  await runTurn(current, { skippable: false }, () =>
+    askInTurn(
+      current,
+      {
+        text: next.text,
+        images: next.images,
+        model: next.model,
+        effort: next.effort,
+        from: next.from,
+      },
+      false
+    )
   );
 }
 
@@ -1300,27 +1562,116 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     model,
   });
   const database = await open();
-  moveChat(database, { from: sessionId, to: handle.id, at: Date.now() });
-  await moveQuestions(sessionId, handle.id);
-  await moveMcpEnabled(sessionId, handle.id);
-  await moveWebSearchEnabled(sessionId, handle.id);
-  const turns = await runtime.runPromise(handle.history);
-  chats.delete(sessionId);
-  chats.set(
-    handle.id,
-    chat === undefined
-      ? {
-          handle,
-          scope,
-          answering: undefined,
-          waiting: [],
-          pendingTools: undefined,
-          counted: new Map(),
-          closing: false,
-          ...place,
+  /* Read before the first durable write: a copy whose history cannot be read
+     costs the copy and nothing else, so the copy is given back here rather than
+     moved halfway onto the chat. */
+  const turns = await runtime.runPromise(handle.history).catch(async (error: unknown) => {
+    await bestEffort(() => runtime.runPromise(Scope.close(scope, Exit.void)));
+    /* The copy wrote its rows as the clone was made, and no row of the list
+       names it, so nothing else ever reaches them: a sign-out that wipes the
+       chats list would leave a copy of the conversation behind. */
+    await bestEffort(() => {
+      deleteChat(database, handle.id);
+    });
+    throw error;
+  });
+  /* Each restore that puts the session the chat stays on back as it was,
+     registered before its forward step runs, so a step refused halfway is
+     repaired too. */
+  const restores: (() => Promise<void>)[] = [];
+  const carry = async (restore: () => Promise<void>, on: () => Promise<void>) => {
+    restores.push(restore);
+    await on();
+  };
+  try {
+    /* What the session the chat stays on held before the first record moved.
+       The moves are not atomic — each removes from the source and then writes
+       the destination — so a half-applied step is undone by putting this back
+       rather than by moving the copy's records in reverse. That reverse is what
+       the moves do without it: the source's value is gone by the time the undo
+       runs, so the move back carries the copy's and the person's explicit
+       choice is lost. Read inside the guard because it can fail, and a copy
+       left running with nothing reaching it is a session nobody can end. */
+    const [askedBefore, keptBefore, nameBefore, mcpBefore, webSearchBefore] = await Promise.all([
+      askedIn(sessionId),
+      keptIn(sessionId),
+      firstQuestionIn(sessionId),
+      mcpChoiceFor(sessionId),
+      webSearchChoiceFor(sessionId),
+    ]);
+    await carry(
+      async () => {
+        await forgetQuestions(sessionId);
+        if (askedBefore !== null) {
+          await rememberAsked(sessionId, askedBefore);
         }
-      : { ...chat, handle, scope, answering: undefined, counted: new Map(), closing: false }
-  );
+        if (keptBefore.length > 0) {
+          await replaceKept(sessionId, keptBefore);
+        }
+        if (nameBefore !== null) {
+          await rememberFirstQuestion(sessionId, nameBefore);
+        }
+      },
+      () => moveQuestions(sessionId, handle.id)
+    );
+    await carry(
+      async () => {
+        if (mcpBefore === null) {
+          await forgetMcpEnabled([sessionId]);
+          return;
+        }
+        await persistMcpEnabled(sessionId, mcpBefore);
+      },
+      () => moveMcpEnabled(sessionId, handle.id)
+    );
+    await carry(
+      async () => {
+        if (webSearchBefore === null) {
+          await forgetWebSearchEnabled([sessionId]);
+          return;
+        }
+        await persistWebSearchEnabled(sessionId, webSearchBefore);
+      },
+      () => moveWebSearchEnabled(sessionId, handle.id)
+    );
+    /* The row is the last durable write, and nothing between it and the map can
+       throw, so a failure elsewhere never leaves the row naming a session the
+       map does not hold. */
+    moveChat(database, { from: sessionId, to: handle.id, at: Date.now() });
+    chats.delete(sessionId);
+    chats.set(
+      handle.id,
+      chat === undefined
+        ? {
+            handle,
+            scope,
+            answering: undefined,
+            waiting: [],
+            tools: { kind: 'none' },
+            counted: new Map(),
+            closing: false,
+            ...place,
+          }
+        : { ...chat, handle, scope, answering: undefined, counted: new Map(), closing: false }
+    );
+  } catch (error) {
+    /* The copy is live and nothing reaches it: its scope closes first, so the
+       store writes down what it still holds, and only then is the row under it
+       deleted. What moved off the source goes back before the copy is cleaned
+       up, because the copy may hold records the source no longer does. */
+    await bestEffort(() => runtime.runPromise(Scope.close(scope, Exit.void)));
+    for (const restore of restores) {
+      // eslint-disable-next-line no-await-in-loop -- the records go back one at a time: they share one database and no lock
+      await bestEffort(restore);
+    }
+    await bestEffort(() => forgetQuestions(handle.id));
+    await bestEffort(() => forgetMcpEnabled([handle.id]));
+    await bestEffort(() => forgetWebSearchEnabled([handle.id]));
+    await bestEffort(() => {
+      deleteChat(database, handle.id);
+    });
+    throw error;
+  }
   /* The record describes the session the chat is now, and the move changed its
      effort: carrying the one it moved off would make the details sheet report
      the effort of a session the conversation is no longer on. */
@@ -1428,8 +1779,8 @@ async function holdsTools(sessionId: string, names: readonly string[]): Promise<
  * names keeps its session.
  */
 async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Promise<string> {
-  const marked = chat.pendingTools !== undefined;
-  chat.pendingTools = undefined;
+  const consumed = chat.tools;
+  const marked = consumed.kind === 'pending';
   const names = targetSupportsTools(target.model)
     ? await chatToolNames(organizationIdOf(chat.org), sessionId, target.model)
     : [];
@@ -1439,10 +1790,19 @@ async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Pr
     stored.length === names.length &&
     stored.every((name, i) => name === names[i]);
   const tools = already || (stored === null && !marked) ? undefined : names;
-  return onto(chat, sessionId, {
+  const moved = await onto(chat, sessionId, {
     ...target,
     ...(tools === undefined ? {} : { tools }),
   });
+  const installed = chats.get(moved);
+  if (
+    installed?.tools.kind === 'pending' &&
+    consumed.kind === 'pending' &&
+    installed.tools.seq === consumed.seq
+  ) {
+    installed.tools = { kind: 'none' };
+  }
+  return moved;
 }
 
 /**
@@ -1483,7 +1843,7 @@ async function ontoTools(sessionId: string, place: ChatPlace): Promise<string> {
  */
 export async function refreshChatTools(): Promise<void> {
   for (const chat of chats.values()) {
-    chat.pendingTools = true;
+    chat.tools = pendingToolsChange();
   }
   /* The marking is synchronous, and that is the point: the tap moves nothing.
      The promise is what lets the sheet await the tap finishing before it
@@ -1491,60 +1851,221 @@ export async function refreshChatTools(): Promise<void> {
   await Promise.resolve();
 }
 
-/**
- * Turns the Kilo MCP tools on or off for one chat.
- *
- * The setting is written first, so it survives whatever happens to the session.
- * Turning it on reaches the server, because a chat that had the feature off
- * never ran a discovery: without asking, the session would be moved onto the
- * base tools alone, the sheet would still say the server is not available, and
- * the switch the person just turned on would snap back off. A chat that is
- * answering is not moved under the answer — the tool set would change between
- * two rounds of one question — so the choice is remembered and applied when the
- * answer settles.
- */
-export async function setMcpEnabled(sessionId: string, enabled: boolean): Promise<void> {
-  const current = snapshotOf(sessionId).sessionId;
-  if ((await mcpEnabledFor(current)) === enabled) {
-    return;
-  }
-  await persistMcpEnabled(current, enabled);
-  const chat = chats.get(current);
-  if (chat === undefined) {
-    return;
-  }
-  if (enabled && KILO_MCP_URL !== undefined) {
-    /* An open, so the four-second bound: a server that is slow or down leaves
-       the chat to be moved onto what is known rather than holding the switch. */
-    await ensureKiloMcp(chat, 'automatic');
-  }
-  if (chat.answering !== undefined) {
-    chat.pendingTools = enabled;
-    return;
-  }
-  await ontoTools(current, chat);
+/** One flag's field on a chat, chosen by name so a change stays typed. */
+function readFlagOf(flag: ChatFlagName, sessionId: string): ChatFlag {
+  return flag === 'webSearch' ? snapshotOf(sessionId).webSearch : snapshotOf(sessionId).kiloTools;
+}
+
+/** Writes one flag's field, the counterpart of `readFlagOf`. */
+function writeFlagOf(flag: ChatFlagName, sessionId: string, value: ChatFlag): void {
+  change(sessionId, flag === 'webSearch' ? { webSearch: value } : { kiloTools: value });
+}
+
+function settleFlagApplications(sessionId: string, application: 'current' | 'behind'): void {
+  const { webSearch, kiloTools } = snapshotOf(sessionId);
+  change(sessionId, {
+    webSearch: chatFlagMoving(webSearch) ? flagApplication(webSearch, application) : webSearch,
+    kiloTools: chatFlagMoving(kiloTools) ? flagApplication(kiloTools, application) : kiloTools,
+  });
 }
 
 /**
- * Turns web search on or off for one chat.
+ * Moves the chat onto the tool set its saved choice names.
  *
- * The choice is written first, so it survives whatever happens to the session,
- * and it is written even when it matches the model's default: from now on the
- * person's choice, not the model, decides. A chat that is answering is not
- * moved under the answer; the move is applied when the answer settles.
+ * The choice is on disk before this runs, so a failure here is only this
+ * session lagging: the flag stays saved and reports `behind`, and the retry is
+ * its recovery.
  */
-export async function setWebSearchEnabled(sessionId: string, enabled: boolean): Promise<void> {
-  const current = snapshotOf(sessionId).sessionId;
-  await persistWebSearchEnabled(current, enabled);
-  const chat = chats.get(current);
-  if (chat === undefined) {
+async function applyFlag(
+  flag: ChatFlagName,
+  sessionId: string,
+  context: { readonly place: ChatPlace; readonly signal: AbortSignal }
+): Promise<ChatFlagApplication> {
+  const { place, signal } = context;
+  checkFlagAccount(signal);
+  const id = snapshotOf(sessionId).sessionId;
+  const chat = chats.get(id);
+  /* Enabling a chat that never discovered tools must reach the server first. */
+  if (
+    flag === 'kiloTools' &&
+    chat !== undefined &&
+    KILO_MCP_URL !== undefined &&
+    (await mcpEnabledFor(id))
+  ) {
+    await ensureKiloMcp(chat, 'automatic');
+  }
+  checkFlagAccount(signal);
+  if (chat?.answering !== undefined) {
+    /* Never under an answer: the tool set would change between two rounds of
+       one question. The settle applies it. */
+    chat.tools = pendingToolsChange();
+    return 'moving';
+  }
+  await ontoTools(id, place);
+  return 'current';
+}
+
+/**
+ * Turns one chat flag on or off, persist and apply as one operation of the chat.
+ *
+ * Runs as the chat's turn, so nothing else touches this conversation — not
+ * another tap, not the other flag, not the move a tap causes — between the
+ * choice being written and the session being moved onto it. Publishes each
+ * step: the tap shows at once, the saved choice replaces it when the write
+ * lands, and `application` reports whether the session followed.
+ *
+ * Rejects only when the choice was not saved (the flag is left `refused`). A
+ * move that fails after the save leaves the flag `saved`/`behind` and resolves:
+ * the choice is the person's and the store holds it, so only the session lags,
+ * and `retryChatFlag` is its recovery.
+ */
+export async function setChatFlag(options: {
+  readonly sessionId: string;
+  /** Where the chat belongs; null when no place is signed in, which skips the move. */
+  readonly place: ChatPlace | null;
+  readonly flag: ChatFlagName;
+  readonly next: boolean;
+}): Promise<void> {
+  const { sessionId, place, flag, next } = options;
+  const signal = flagAccount.signal;
+  await runTurn(sessionId, { skippable: true, flag: true }, async () => {
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
+    /* Resolved inside the turn rather than at the call: a chat that moved while
+       this waited is the one the choice belongs to. */
+    const id = resolveSessionId(sessionId);
+    writeFlagOf(flag, id, flagPicked(readFlagOf(flag, id), next));
+    try {
+      await Effect.runPromise(
+        Effect.promise(() =>
+          flag === 'webSearch'
+            ? persistWebSearchEnabled(id, next, signal)
+            : persistMcpEnabled(id, next, signal)
+        ),
+        { signal }
+      );
+    } catch (error) {
+      if (!isFlagAccountActive(signal)) {
+        return;
+      }
+      /* The write was refused: the switch goes back to the stored choice and
+         the tap is reported. */
+      writeFlagOf(flag, id, flagRefused(readFlagOf(flag, id)));
+      throw error;
+    }
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
+    writeFlagOf(flag, id, flagPersisted(readFlagOf(flag, id), next));
+    if (place === null) {
+      writeFlagOf(flag, id, flagApplication(readFlagOf(flag, id), 'current'));
+      return;
+    }
+    let application: ChatFlagApplication = 'current';
+    try {
+      application = await applyFlag(flag, id, { place, signal });
+    } catch {
+      if (!isFlagAccountActive(signal)) {
+        return;
+      }
+      /* Saved, but this session is not on it. */
+      application = 'behind';
+    }
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
+    /* The move renamed the chat, and the flag travelled with its state. */
+    const landed = resolveSessionId(id);
+    writeFlagOf(flag, landed, flagApplication(readFlagOf(flag, landed), application));
+  });
+}
+
+/** Applies a saved choice to the live session again, after a move that failed. */
+export async function retryChatFlag(options: {
+  readonly sessionId: string;
+  readonly place: ChatPlace | null;
+  readonly flag: ChatFlagName;
+}): Promise<void> {
+  const { sessionId, place, flag } = options;
+  const signal = flagAccount.signal;
+  await runTurn(sessionId, { skippable: true, flag: true }, async () => {
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
+    const id = resolveSessionId(sessionId);
+    if (place === null || !chatFlagBehind(readFlagOf(flag, id))) {
+      return;
+    }
+    writeFlagOf(flag, id, flagApplication(readFlagOf(flag, id), 'moving'));
+    let application: ChatFlagApplication = 'current';
+    try {
+      application = await applyFlag(flag, id, { place, signal });
+    } catch {
+      if (!isFlagAccountActive(signal)) {
+        return;
+      }
+      application = 'behind';
+    }
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
+    const landed = resolveSessionId(id);
+    writeFlagOf(flag, landed, flagApplication(readFlagOf(flag, landed), application));
+  });
+}
+
+/** The phases that still owe a read of the stored choice. */
+const awaitingRead = (flag: ChatFlag): boolean => flag.kind === 'reading' || flag.kind === 'unread';
+
+/** A stored choice, or the fact that reading it failed. */
+type ReadChoice = { readonly ok: true; readonly choice: boolean | null } | { readonly ok: false };
+
+async function readChoice(read: () => Promise<boolean | null>): Promise<ReadChoice> {
+  try {
+    return { ok: true, choice: await read() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** A flag whose read settled: the stored choice, or `unread` when it failed. */
+function readFlag(flag: ChatFlag, read: ReadChoice): ChatFlag {
+  if (!awaitingRead(flag)) {
+    return flag;
+  }
+  if (!read.ok) {
+    return { kind: 'unread' };
+  }
+  return { kind: 'saved', choice: read.choice, application: 'current' };
+}
+
+/**
+ * Reads both stored choices once, for a chat whose flags are `reading`/`unread`.
+ *
+ * Called inside the turn an open holds, which is what makes the read safe: a
+ * tap that was enqueued before it has already written, so the read is skipped
+ * rather than putting the stored value over the tap, and a tap enqueued after it
+ * runs behind the read.
+ */
+async function ensureFlags(sessionId: string): Promise<void> {
+  const id = resolveSessionId(sessionId);
+  const held = snapshotOf(id);
+  const wantWeb = awaitingRead(held.webSearch);
+  const wantKilo = awaitingRead(held.kiloTools);
+  if (!wantWeb && !wantKilo) {
     return;
   }
-  if (chat.answering !== undefined) {
-    chat.pendingTools = true;
-    return;
+  const [web, kilo] = await Promise.all([
+    wantWeb ? readChoice(() => webSearchChoiceFor(id)) : null,
+    wantKilo ? readChoice(() => mcpChoiceFor(id)) : null,
+  ]);
+  if (web !== null) {
+    change(id, { webSearch: readFlag(snapshotOf(id).webSearch, web) });
   }
-  await ontoTools(current, chat);
+  if (kilo !== null) {
+    change(id, { kiloTools: readFlag(snapshotOf(id).kiloTools, kilo) });
+  }
 }
 
 /**
@@ -1572,20 +2093,32 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
   if (state.status !== 'ready' || state.tools.length === 0) {
     return;
   }
-  if (chat.answering !== undefined) {
-    chat.pendingTools ??= true;
-    return;
-  }
-  await ontoTools(current, chat);
+  await runTurn(current, { skippable: true }, async () => {
+    const landed = resolveSessionId(current);
+    const live = chats.get(landed);
+    if (live === undefined || live.closing) {
+      return;
+    }
+    if (live.answering !== undefined) {
+      live.tools = pendingToolsChange();
+      return;
+    }
+    await ontoTools(landed, live);
+  });
 }
 
 /**
  * Stops the answer that is arriving.
  *
  * Interrupting the reading aborts the request, so the provider stops sending.
- * The question stays remembered: nothing was answered, so the person is left
- * with what they asked and a Retry under it, rather than with a message that
- * vanished.
+ * The question stays remembered, with the words the answer had reached under
+ * it: the person is left with what they asked, what they already read, and a
+ * Retry, rather than with a message that vanished.
+ *
+ * What the session counted before the Stop is billed, so it is counted now, as
+ * a failed answer's is in `settle`: a summary, or a round whose end the reading
+ * had not passed on yet. The round the Stop cut off reported no usage, so it
+ * adds nothing.
  */
 export async function stopChat(sessionId: string): Promise<void> {
   const chat = chats.get(sessionId);
@@ -1593,27 +2126,59 @@ export async function stopChat(sessionId: string): Promise<void> {
     return;
   }
   const stopped = await halt(sessionId, chat);
-  if (stopped) {
+  if (stopped !== null) {
+    await keepPartialAnswer(sessionId, stopped);
+    const runtime = await runtimeFor(chat);
+    await countCall(sessionId, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
     await drain(sessionId, chat, false);
   }
 }
 
 /**
- * Interrupts the answer arriving, and answers whether there was one.
+ * Keeps the words an answer had reached when it was stopped or failed, beside
+ * the question it answers.
+ *
+ * They go on screen first, so a refused write costs only a restart. Only the
+ * words are kept: a tool call the end cut off has no result to show, and the
+ * reasoning is folded away on screen already.
+ */
+async function keepPartialAnswer(sessionId: string, parts: readonly Part[]): Promise<void> {
+  const answer = parts
+    .flatMap(part => (part.type === 'text' && part.text.trim() !== '' ? [part.text] : []))
+    .join('\n\n');
+  if (answer === '') {
+    return;
+  }
+  change(sessionId, { askedAnswer: answer });
+  try {
+    await recordAskedAnswer(sessionId, answer);
+  } catch {
+    /* The words stay on screen for as long as this chat is open. */
+  }
+}
+
+/**
+ * Interrupts the answer arriving, and answers with what of it was on screen,
+ * or null when no answer was arriving.
  *
  * Interrupting the reading aborts the request, so the provider stops sending.
- * It is deliberately only the interrupt: a chat being stopped goes on to ask
- * what is waiting, and a chat being closed does not.
+ * It is deliberately only the interrupt: a chat being stopped goes on to keep
+ * what arrived and ask what is waiting, and a chat being closed does neither.
  */
-async function halt(sessionId: string, chat: Chat): Promise<boolean> {
+async function halt(sessionId: string, chat: Chat): Promise<readonly Part[] | null> {
   if (chat.answering === undefined) {
-    return false;
+    return null;
   }
   const runtime = await runtimeFor(chat);
   await runtime.runPromise(Fiber.interrupt(chat.answering));
   chat.answering = undefined;
+  const arrived = snapshotOf(sessionId).answering;
   change(sessionId, { status: 'idle', answering: [] });
-  return true;
+  /* An answer interrupted while its tools ran leaves an on-device generation
+     waiting for results nothing will supply. It is released here, the one place
+     Stop, a close, a deletion and a sign-out all pass through. */
+  await releaseNativeModelRound(sessionId);
+  return arrived;
 }
 
 /**
@@ -1632,30 +2197,42 @@ async function halt(sessionId: string, chat: Chat): Promise<boolean> {
 async function endChat(sessionId: string, chat: Chat): Promise<void> {
   chat.closing = true;
   chats.delete(sessionId);
+  /* A move queued behind this close would wait for the turn this close holds,
+     so its gate is opened first: it resolves without running, the answer's
+     settle finishes, and the interrupt returns. Without this the close waits on
+     a turn only it can release. */
+  skipWaitingTurns(sessionId);
   await halt(sessionId, chat);
   /* Whatever was still waiting goes with the chat. Asking it now would open a
      round on a session whose scope is closing under it. */
   chat.waiting.length = 0;
   const runtime = await runtimeFor(chat);
-  await runtime.runPromise(Scope.close(chat.scope, Exit.void));
-  forgetState(sessionId);
+  try {
+    await runtime.runPromise(Scope.close(chat.scope, Exit.void));
+  } finally {
+    /* The chat has left the live ones, and nothing reaches this again: a queue
+       or a state left behind would never be retired. A refused close still
+       reports itself; what it forgot is not the caller's to see. */
+    forgetTurn(sessionId);
+    forgetState(sessionId);
+  }
 }
 
 /**
- * Ends a chat, whether it is being deleted or the account is going. Closing the
- * scope is what tells the store to write down whatever it still holds.
+ * Ends a chat, whether it is being deleted or the account is going.
  *
  * The id may be one a chat moved off — a route or a list row can still name it.
  * It resolves to the chat that carried on, or releasing it would leave that
  * chat running and the old id pointing at one nobody ended.
  */
 export async function releaseChat(sessionId: string): Promise<void> {
-  const current = snapshotOf(sessionId).sessionId;
-  await oneAtATime(current, async () => {
+  await runTurn(sessionId, { skippable: false }, async () => {
+    const current = resolveSessionId(sessionId);
     const chat = chats.get(current);
     if (chat === undefined) {
       /* Deleting a chat that was never opened still has a state subscribed by
          the row that was tapped, so it is forgotten here too. */
+      forgetTurn(current);
       forgetState(current);
       return;
     }
@@ -1663,15 +2240,66 @@ export async function releaseChat(sessionId: string): Promise<void> {
   });
 }
 
-/** Ends every chat, which is what signing out does before the wipe. */
-export async function releaseEveryChat(): Promise<void> {
+/**
+ * Ends every chat, which is what signing out does before the wipe.
+ *
+ * Each chat and each runtime is let go on its own, because sign-out runs what
+ * comes next: a store that refuses one close must not leave every later chat
+ * live, nor the runtimes undisposed, nor reach the caller as a failed sign-out
+ * that never wipes the chats — the sessions the wipe is meant to outlive.
+ */
+async function closeAccountChats(): Promise<void> {
   for (const sessionId of chats.keys()) {
-    // eslint-disable-next-line no-await-in-loop -- one scope closes after another: the store has no lock, and two closes at once would write over each other
-    await releaseChat(sessionId);
+    try {
+      // eslint-disable-next-line no-await-in-loop -- one scope closes after another: the store has no lock, and two closes at once would write over each other
+      await releaseChat(sessionId);
+    } catch (error) {
+      // eslint-disable-next-line no-console -- sign-out runs with no screen left to report a refused close on
+      console.warn(`[chats] ${sessionId} could not be closed: ${reason(error)}`);
+    }
+  }
+  /* A chat with a queued flag write but no live session is drained too: the
+     preferences are deleted after this returns, and a write that landed after
+     that would restore a choice the sign-out just removed. */
+  for (const sessionId of chatTurns.keys()) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- each chat's queue finishes before the next is waited on: their writes share one database
+      await releaseChat(sessionId);
+    } catch (error) {
+      // eslint-disable-next-line no-console -- sign-out runs with no screen left to report a refused close on
+      console.warn(`[chats] ${sessionId} could not be closed: ${reason(error)}`);
+    }
   }
   for (const runtime of runtimes.values()) {
-    // eslint-disable-next-line no-await-in-loop -- close each runtime after all of its sessions
-    await runtime.dispose();
+    try {
+      // eslint-disable-next-line no-await-in-loop -- close each runtime after all of its sessions
+      await runtime.dispose();
+    } catch (error) {
+      // eslint-disable-next-line no-console -- sign-out runs with no screen left to report a refused dispose on
+      console.warn(`[chats] a runtime could not be disposed: ${reason(error)}`);
+    }
   }
   runtimes.clear();
+}
+
+export async function releaseEveryChat(): Promise<void> {
+  if (releasingChats !== undefined) {
+    await releasingChats;
+    return;
+  }
+  flagAccount.abort();
+  for (const turn of chatTurns.values()) {
+    for (const ticket of turn.waiting) {
+      if (ticket.flag) {
+        ticket.skip();
+      }
+    }
+  }
+  releasingChats = closeAccountChats();
+  try {
+    await releasingChats;
+  } finally {
+    flagAccount = new AbortController();
+    releasingChats = undefined;
+  }
 }

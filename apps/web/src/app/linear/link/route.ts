@@ -1,14 +1,18 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
 import { createLinearBotLinkState } from '@/lib/bot/linear-link-state';
 import { verifyLinearLinkToken } from '@/lib/bot/linear-link-token';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { getLinearUserOAuthUrl } from '@/lib/integrations/linear-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
@@ -45,7 +49,7 @@ function errorPage(title: string, message: string, status: number): Response {
  */
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
-  const verifiedToken = verifyLinearLinkToken(token);
+  const verifiedToken = await verifyLinearLinkToken(token);
 
   if (!verifiedToken) {
     return errorPage(
@@ -55,13 +59,14 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const auth = await getUserFromAuth({ adminOnly: false });
 
-  if (authFailedResponse) {
+  if (auth.authFailedResponse) {
     const signInUrl = new URL('/users/sign_in', APP_URL);
     signInUrl.searchParams.set('callbackPath', `/linear/link?token=${token}`);
     return NextResponse.redirect(signInUrl);
   }
+  const user = auth.user;
 
   const integration = await getPlatformIntegrationById(verifiedToken.platformIntegrationId).catch(
     () => null
@@ -79,7 +84,17 @@ export async function GET(request: NextRequest) {
     return errorPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
-  if (!botPlatforms.require(PLATFORM.LINEAR).isEnabledForBot(integration)) {
+  try {
+    assertSignedOrganizationScope(auth, integration.owned_by_organization_id);
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
+    if (error.code === 'FORBIDDEN') {
+      return errorPage('Access Denied', error.message, 403);
+    }
+    throw error;
+  }
+
+  if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return errorPage(
       'Link Unavailable',
       'Linear linking is not enabled for this integration.',
@@ -91,7 +106,25 @@ export async function GET(request: NextRequest) {
     return errorPage('Access Denied', 'You do not have access to this Linear integration.', 403);
   }
 
-  const state = createLinearBotLinkState({
+  if (integration.owned_by_organization_id) {
+    try {
+      await assertOrganizationSso(
+        buildInteractiveOrganizationSsoContext(auth),
+        integration.owned_by_organization_id
+      );
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      if (error.code === 'FORBIDDEN') {
+        return errorPage('SSO Required', error.message, 403);
+      }
+      if (error.code === 'SERVICE_UNAVAILABLE') {
+        return errorPage('Link Unavailable', error.message, 503);
+      }
+      throw error;
+    }
+  }
+
+  const state = await createLinearBotLinkState({
     userId: user.id,
     platformIntegrationId: integration.id,
     organizationId: verifiedToken.organizationId,

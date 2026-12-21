@@ -324,11 +324,34 @@ describe('searchCatalog', () => {
   });
 
   it('still returns the ordinary rows and result shape through searchCatalogDetailed', async () => {
-    const { results, hiddenGuardedMatches } = await searchCatalogDetailed('balance', {
+    const { results, hiddenGuardedMatches, usedSemantic } = await searchCatalogDetailed('balance', {
       catalog: testCatalog,
     });
     expect(results[0]?.path).toBe('user.getBalance');
     expect(hiddenGuardedMatches).toBe(false);
+    expect(usedSemantic).toBe(false);
+  });
+
+  it('reports usedSemantic accurately when semantic search succeeds vs degrades', async () => {
+    const ok = await searchCatalogDetailed('balance', {
+      catalog: testCatalog,
+      semanticCandidates: async () => [{ path: 'user.getBalance', score: 0.9 }],
+    });
+    expect(ok.usedSemantic).toBe(true);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const degraded = await searchCatalogDetailed('balance', {
+        catalog: testCatalog,
+        semanticCandidates: async () => {
+          throw new Error('vectorize down');
+        },
+      });
+      expect(degraded.usedSemantic).toBe(false);
+      expect(degraded.results[0]?.path).toBe('user.getBalance');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('keeps later searches on one catalog ranked by their own query', async () => {

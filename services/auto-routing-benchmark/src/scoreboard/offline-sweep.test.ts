@@ -1,16 +1,132 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
-import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { DECIDER_CASES } from '../datasets/decider-cases';
+import { runOfflineSweep } from './offline-sweep';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
-import { selectSweepCases } from './sweep';
+import { selectSweepCases, summarizeSweep } from './sweep';
 
-const execute = promisify(execFile);
+it('requires a control token before starting agentic container cases', async () => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENROUTER_API_KEY: 'fixture-key',
+    KILO_TOKEN: 'fixture-token',
+    KILO_CLI_API_URL: 'https://api.example.test',
+  };
+  delete env.KILO_BENCHMARK_CONTROL_TOKEN;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+  try {
+    await expect(
+      runOfflineSweep(
+        [
+          '--pairs',
+          'pairs.json',
+          '--catalog',
+          'catalog.json',
+          '--container-url',
+          'https://container.example.test',
+          '--max-usd',
+          '0',
+          '--out',
+          'sweep.json',
+        ],
+        env
+      )
+    ).rejects.toThrow('KILO_BENCHMARK_CONTROL_TOKEN');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('sends the configured control token on agentic container runs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sweep-container-token-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const cases = selectSweepCases();
+    const completed = cases.filter(row => row.taskType !== 'agentic_execution');
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: completed.map(row => ({
+            caseId: row.id,
+            rep: 0,
+            routeKey: `${row.taskType}/${row.subtaskType}`,
+            split:
+              createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
+                ? 'train'
+                : 'heldOut',
+            score: 1,
+            costUsd: 0,
+            graderCostUsd: 0,
+            latencyMs: 1,
+            ttftMs: null,
+            error: null,
+          })),
+        },
+      ],
+      summaries: [],
+    };
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [] }));
+    try {
+      await runOfflineSweep(
+        [
+          '--pairs',
+          join(directory, 'pairs.json'),
+          '--catalog',
+          join(directory, 'catalog.json'),
+          '--container-url',
+          'https://container.example.test',
+          '--reps',
+          '1',
+          '--max-usd',
+          '100',
+          '--resume',
+          join(directory, 'resume.json'),
+          '--out',
+          join(directory, 'out.json'),
+        ],
+        {
+          ...process.env,
+          OPENROUTER_API_KEY: 'fixture-key',
+          KILO_TOKEN: 'fixture-token',
+          KILO_CLI_API_URL: 'https://api.example.test',
+          KILO_BENCHMARK_CONTROL_TOKEN: 'fixture-control-token',
+        }
+      );
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      const [url, init] = fetchSpy.mock.calls[0];
+      if (!(url instanceof URL)) throw new Error('expected a URL request target');
+      expect(url.href).toBe('https://container.example.test/run');
+      expect(init?.method).toBe('POST');
+      expect(init?.headers).toMatchObject({
+        'Content-Type': 'application/json',
+        'x-kilo-benchmark-control-token': 'fixture-control-token',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it.each([1, 2])(
   'retains the unknown-cost stop when resuming with %i repetitions',
@@ -47,48 +163,39 @@ it.each([1, 2])(
         ],
         summaries: [],
       };
+      const egressMarker = join(directory, 'egress');
       await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
       await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
       await writeFile(
         join(directory, 'catalog.json'),
         JSON.stringify({ data: [{ id: pair.model }] })
       );
-      await writeFile(
-        join(directory, 'network.mjs'),
-        "import {writeFile} from 'node:fs/promises'; globalThis.fetch=async()=>{await writeFile(process.env.SWEEP_EGRESS_MARKER,'attempted');throw new Error('Unexpected network request');};"
-      );
-      await execute(
-        process.execPath,
-        [
-          '--import',
-          join(directory, 'network.mjs'),
-          '--import',
-          'tsx',
-          'scripts/offline-sweep.ts',
-          '--pairs',
-          join(directory, 'pairs.json'),
-          '--catalog',
-          join(directory, 'catalog.json'),
-          '--skip-agentic',
-          '--reps',
-          String(repetitions),
-          '--max-usd',
-          '1',
-          '--resume',
-          join(directory, 'resume.json'),
-          '--out',
-          join(directory, 'out.json'),
-        ],
-        {
-          cwd: fileURLToPath(new URL('../../', import.meta.url)),
-          env: {
-            ...process.env,
-            OPENROUTER_API_KEY: 'fixture-key',
-            SWEEP_EGRESS_MARKER: join(directory, 'egress'),
-          },
-          timeout: 10_000,
-        }
-      );
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        await writeFile(egressMarker, 'attempted');
+        throw new Error('Unexpected network request');
+      });
+      try {
+        await runOfflineSweep(
+          [
+            '--pairs',
+            join(directory, 'pairs.json'),
+            '--catalog',
+            join(directory, 'catalog.json'),
+            '--skip-agentic',
+            '--reps',
+            String(repetitions),
+            '--max-usd',
+            '1',
+            '--resume',
+            join(directory, 'resume.json'),
+            '--out',
+            join(directory, 'out.json'),
+          ],
+          { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
       const resumed = OfflineSweepSchema.parse(
         JSON.parse(await readFile(join(directory, 'out.json'), 'utf8'))
       );
@@ -98,9 +205,77 @@ it.each([1, 2])(
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  },
-  15_000
+  }
 );
+
+it('persists refreshed summaries in an atomically formatted checkpoint', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-summaries-'));
+  try {
+    const pair = { model: 'fixture/model', variant: null };
+    const cases = selectSweepCases().filter(row => row.taskType !== 'agentic_execution');
+    const sweep: OfflineSweep = {
+      startedAt: '2026-01-01T00:00:00.000Z',
+      suite: 'efficient',
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: cases.map(row => ({
+            caseId: row.id,
+            rep: 0,
+            routeKey: `${row.taskType}/${row.subtaskType}`,
+            split:
+              createHash('sha256').update(row.id).digest().readUInt8(0) % 2 === 0
+                ? 'train'
+                : 'heldOut',
+            score: 1,
+            costUsd: 0,
+            graderCostUsd: 0,
+            latencyMs: 1,
+            ttftMs: null,
+            error: null,
+          })),
+        },
+      ],
+      summaries: [],
+    };
+    const outputPath = join(directory, 'out.json');
+    await writeFile(join(directory, 'resume.json'), JSON.stringify(sweep));
+    await writeFile(join(directory, 'pairs.json'), JSON.stringify([pair]));
+    await writeFile(
+      join(directory, 'catalog.json'),
+      JSON.stringify({ data: [{ id: pair.model }] })
+    );
+    await runOfflineSweep(
+      [
+        '--pairs',
+        join(directory, 'pairs.json'),
+        '--catalog',
+        join(directory, 'catalog.json'),
+        '--skip-agentic',
+        '--reps',
+        '1',
+        '--max-usd',
+        '0',
+        '--resume',
+        join(directory, 'resume.json'),
+        '--out',
+        outputPath,
+      ],
+      { ...process.env, OPENROUTER_API_KEY: 'fixture-key' }
+    );
+    const raw = await readFile(outputPath, 'utf8');
+    const persisted = OfflineSweepSchema.parse(JSON.parse(raw));
+    expect(persisted.summaries).toEqual(summarizeSweep(sweep.pairs));
+    expect(persisted.summaries.length).toBeGreaterThan(0);
+    expect(raw).toBe(`${JSON.stringify(persisted, null, 2)}\n`);
+    expect(await readdir(directory)).not.toContain('out.json.partial');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it('preserves distinct variants from a pairs file and resumes their results independently', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'offline-sweep-variants-'));
@@ -119,10 +294,7 @@ it('preserves distinct variants from a pairs file and resumes their results inde
         data: [{ id: 'fixture/model', opencode: { variants: { low: {}, high: {} } } }],
       })
     );
-    const args = [
-      '--import',
-      'tsx',
-      new URL('../../scripts/offline-sweep.ts', import.meta.url).pathname,
+    const argv = [
       '--pairs',
       pairsPath,
       '--catalog',
@@ -133,11 +305,10 @@ it('preserves distinct variants from a pairs file and resumes their results inde
       outputPath,
       '--skip-agentic',
     ];
-    const options = { env: { ...process.env, OPENROUTER_API_KEY: 'unused-zero-budget-key' } };
-    await execute(process.execPath, args, options);
+    const env = { ...process.env, OPENROUTER_API_KEY: 'unused-zero-budget-key' };
+    await runOfflineSweep(argv, env);
     const sweep = OfflineSweepSchema.parse(JSON.parse(await readFile(outputPath, 'utf8')));
     expect(sweep.pairs).toEqual(pairs.map(pair => ({ ...pair, results: [] })));
-
     const benchCase = DECIDER_CASES.find(item => item.taskType !== 'agentic_execution');
     if (!benchCase) throw new Error('Expected a non-agentic benchmark case');
     const result = {
@@ -157,7 +328,7 @@ it('preserves distinct variants from a pairs file and resumes their results inde
     sweep.pairs[0].results.push(result);
     await writeFile(outputPath, JSON.stringify(sweep));
     await writeFile(pairsPath, JSON.stringify([...pairs].reverse()));
-    await execute(process.execPath, [...args, '--resume', outputPath], options);
+    await runOfflineSweep([...argv, '--resume', outputPath], env);
     const resumed = OfflineSweepSchema.parse(JSON.parse(await readFile(outputPath, 'utf8')));
     expect(resumed.pairs).toEqual([
       { ...pairs[1], results: [] },
@@ -166,4 +337,4 @@ it('preserves distinct variants from a pairs file and resumes their results inde
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}, 20_000);
+});

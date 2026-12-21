@@ -9,6 +9,7 @@ import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
 import { invalidateClaudeOperatorToken } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import {
+  CLAUDE_BILLING_REFUSALS,
   claudeBillingRefusalCodeFor,
   isClaudeBillingConnectionDead,
   isClaudeBillingRefusedStatus,
@@ -19,9 +20,11 @@ import {
   recordClaudeBillingRefusal,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  isChatGptTokenRevoked,
   isChatGptUserNotEligible,
   OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
+import { OPENAI_CHATGPT_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   clearOpenAiChatGptUsageLimit,
@@ -29,16 +32,39 @@ import {
   recordOpenAiChatGptUsageLimit,
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import { readChatGptUsageLimit } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import {
+  readChatGptUsageLimit,
+  chatGptUsageLimitFromMetadata,
+  type ChatGptSharingLimitCode,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import {
+  readAdmissionError,
+  type StreamAdmissionError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/stream-admission-error';
+import {
+  hasEncryptedReasoning,
+  INVALID_ENCRYPTED_CONTENT,
+  stripEncryptedReasoning,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/encrypted-reasoning';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import {
+  ANTHROPIC_USER_PROFILE_HEADER,
+  isAnthropicUserProfileRoute,
+} from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
+import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import { upstreamRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  MIN_RETRY_BUDGET_MS,
+  upstreamRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { enforceRequestCostLimit } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
@@ -61,14 +87,30 @@ export type SendUpstreamAttemptInput = {
   dataRegion: OrganizationDataRegion | null;
   /** What remains of `UPSTREAM_DURATION_BUDGET_MS` for this attempt. */
   upstreamDurationBudgetMs: number;
+  /** Whether another route is authorized to serve the request on an admission failure. */
+  hasFailoverRoute?: boolean;
+  /** Keep later attempts from restoring the rejected history. */
+  onEncryptedReasoningStripped?: () => void;
+  /** Sent on Kilo-paid Claude attempts; BYOK and subscription routes never carry it. */
+  anthropicUserProfileId?: string | null;
 };
 
 export type SendUpstreamAttemptResult =
   | { type: 'unknown-gateway-model' }
-  | { type: 'error'; response: NextResponse }
+  | {
+      type: 'error';
+      response: NextResponse;
+      /** The gateway proved nothing was dialled; see `UpstreamFetchResult['notInvoked']`. */
+      notInvoked?: true;
+      /** No route can serve the requested model under the admitted terms. */
+      modelUnavailable?: true;
+    }
   | {
       type: 'success';
       response: Response;
+      streamErrorCode?: string;
+      /** A limit seen while forwarding the final response updates the notice, never triggers a retry. */
+      onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
       toolsAvailable: string[];
       toolsUsed: string[];
     };
@@ -85,7 +127,14 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
   }
 }
 
-/** Sends one upstream attempt and mutates the request with provider-specific transforms. */
+function isLikelySubscription(route: ProviderRoute): boolean {
+  return (
+    route.provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
+    route.userByok?.some(key => key.providerId === 'opencode-go') === true
+  );
+}
+
+/** Sends one route's attempt and mutates the request with provider-specific transforms. */
 export async function sendUpstreamAttempt({
   providerContext,
   requestedModel,
@@ -103,24 +152,59 @@ export async function sendUpstreamAttempt({
   costLimit,
   dataRegion,
   upstreamDurationBudgetMs,
+  hasFailoverRoute,
+  onEncryptedReasoningStripped,
+  anthropicUserProfileId,
 }: SendUpstreamAttemptInput): Promise<SendUpstreamAttemptResult> {
+  if (
+    !isAutoSmallFreeModel(requestedModel) &&
+    !(await gatewayServesModel(providerContext.provider, requestedModel))
+  ) {
+    return { type: 'unknown-gateway-model' };
+  }
+
   const extraHeaders: Record<string, string> = {};
-  await applyProviderSpecificLogic(
-    providerContext.provider,
-    requestedModel,
-    request,
-    extraHeaders,
-    providerContext.userByok,
-    fraudHeaders,
-    userId,
-    organizationId,
-    sessionId,
-    taskId,
-    isNonTrialEnterprise,
-    dataRegion
-  );
-  // This bound limits Kilo debits. The connected Claude organization pays its own bill.
-  if (costLimit && providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID) {
+  try {
+    const rejection = await applyProviderSpecificLogic({
+      provider: providerContext.provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders,
+      userByok: providerContext.userByok,
+      originalHeaders: fraudHeaders,
+      userId,
+      organizationId,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise,
+      dataRegion,
+    });
+    if (rejection)
+      return { type: 'error', response: rejection, notInvoked: true, modelUnavailable: true };
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return {
+        type: 'error',
+        response: temporarilyUnavailableResponse(),
+        notInvoked: true,
+      };
+    }
+    throw error;
+  }
+  if (
+    anthropicUserProfileId &&
+    isAnthropicUserProfileRoute(providerContext) &&
+    isClaudeModel(requestedModel)
+  ) {
+    extraHeaders[ANTHROPIC_USER_PROFILE_HEADER] = anthropicUserProfileId;
+  }
+  // This bound limits Kilo debits. The connected Claude organization pays its own bill, and a
+  // free route debits nothing.
+  if (
+    costLimit &&
+    providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID &&
+    !providerContext.isFree
+  ) {
     const decision = await enforceRequestCostLimit(
       costLimit.maximumMicrodollars,
       requestedModel,
@@ -135,46 +219,119 @@ export async function sendUpstreamAttempt({
       return {
         type: 'error',
         response: NextResponse.json({ error: decision.refusal }, { status: 402 }),
+        // The bound is enforced before the send, so the provider was never dialled.
+        notInvoked: true,
       };
     if (decision.providerConfig) request.body.provider = decision.providerConfig;
   }
 
-  if (
-    !isAutoSmallFreeModel(requestedModel) &&
-    !(await gatewayServesModel(providerContext.provider, requestedModel))
-  ) {
-    return { type: 'unknown-gateway-model' };
-  }
-
-  const result = await upstreamRequest({
-    chatApi: request.kind,
+  const startedAt = performance.now();
+  const upstream = {
+    request,
     search,
     method,
-    body: request.body,
     extraHeaders,
     provider: providerContext.provider,
     signal,
     vercelRequestId,
     reasoningEffort: getReasoningEffort(request),
     durationBudgetMs: upstreamDurationBudgetMs,
-  });
+  };
+  let result = await upstreamRequest(upstream);
   if (result.type === 'error') return result;
 
-  if (providerContext.provider.type === OPENAI_CHATGPT_PROVIDER_ID) {
-    const owner = providerContext.provider.chatGptOwner;
-    // The token that served this request names the connection the report
-    // belongs to; a reconnect during the request replaces it.
-    const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
-    await syncChatGptUsageLimit(result.response, owner, accessToken);
-    await recordChatGptNotEligible(result.response, owner, accessToken);
+  const { provider } = providerContext;
+  const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
+  const tracksNotices =
+    (provider.type === OPENAI_CHATGPT_PROVIDER_ID && provider.chatGptOwner && accessToken) ||
+    (provider.type === CLAUDE_BILLING_PROVIDER_ID && provider.claudeBillingUserProfileId);
+  // A new inference provider may not be able to decrypt earlier turns. Only a
+  // confirmed rejection before any output or usage permits a same-route retry.
+  const encrypted = hasEncryptedReasoning(request);
+  const subscriptionFailover = !!hasFailoverRoute && isLikelySubscription(providerContext);
+  let probe =
+    encrypted || hasFailoverRoute || tracksNotices
+      ? readAdmissionError(request, result.response, {
+          signal,
+          subscriptionFailover,
+          encryptedReasoning: encrypted ? 'retry' : undefined,
+        })
+      : undefined;
+  if (encrypted && (await probe)?.code === INVALID_ENCRYPTED_CONTENT) {
+    const durationBudgetMs = Math.floor(upstreamDurationBudgetMs - (performance.now() - startedAt));
+    if (!signal?.aborted && durationBudgetMs >= MIN_RETRY_BUDGET_MS) {
+      const removed = stripEncryptedReasoning(request);
+      onEncryptedReasoningStripped?.();
+      console.warn('[ai-gateway] Stripped rejected encrypted reasoning; retrying once', {
+        providerType: provider.type,
+        apiKind: request.kind,
+        code: INVALID_ENCRYPTED_CONTENT,
+        removed,
+        vercelRequestId,
+      });
+      void result.response.body?.cancel().catch(() => {});
+      result = await upstreamRequest({ ...upstream, durationBudgetMs });
+      // The first attempt was dialled even if the retry never opened a connection.
+      if (result.type === 'error') return { type: 'error', response: result.response };
+      probe =
+        hasFailoverRoute || tracksNotices
+          ? readAdmissionError(request, result.response, {
+              signal,
+              subscriptionFailover,
+              encryptedReasoning: tracksNotices ? 'notice' : undefined,
+            })
+          : undefined;
+    }
   }
-  if (providerContext.provider.type === CLAUDE_BILLING_PROVIDER_ID) {
-    await recordClaudeBillingRefusalResponse(result.response, providerContext.provider);
+  const refusal = hasFailoverRoute ? await probe : undefined;
+  let onUsageLimit: ((code: ChatGptSharingLimitCode) => void) | undefined;
+  if (
+    provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
+    provider.type === CLAUDE_BILLING_PROVIDER_ID
+  ) {
+    let observedLimit: StreamAdmissionError | undefined;
+    const syncConnection = async () => {
+      const error = await probe;
+      if (provider.type === CLAUDE_BILLING_PROVIDER_ID) {
+        await recordClaudeBillingRefusalResponse(result.response, provider, error);
+      } else {
+        await syncChatGptUsageLimit(
+          result.response,
+          provider.chatGptOwner,
+          accessToken,
+          error ?? observedLimit
+        );
+        await recordChatGptCredentialRefusal(
+          result.response,
+          provider.chatGptOwner,
+          accessToken,
+          provider.chatGptCredentialKeyId
+        );
+      }
+    };
+    if (!result.response.ok || refusal) {
+      await syncConnection();
+    } else if (tracksNotices) {
+      // The bounded probe may have stopped before the error. The rewrite sees it before after() runs.
+      if (provider.type === OPENAI_CHATGPT_PROVIDER_ID) {
+        onUsageLimit = code => {
+          observedLimit = { code };
+        };
+      }
+      try {
+        after(syncConnection);
+      } catch {
+        // No request scope. The next observation can update the notice.
+      }
+    }
   }
 
   return {
     type: 'success',
     response: result.response,
+    // A history rejection preserves the connection notice but never authorizes a credential switch.
+    ...(refusal && refusal.code !== INVALID_ENCRYPTED_CONTENT && { streamErrorCode: refusal.code }),
+    ...(onUsageLimit && { onUsageLimit }),
     toolsAvailable: getToolsAvailable(request),
     toolsUsed: getToolsUsed(request),
   };
@@ -182,30 +339,40 @@ export async function sendUpstreamAttempt({
 
 /**
  * Keeps the stored Claude billing connection in step with Anthropic's answer.
- * A `user_profile_not_billable` response means the connection can no longer
- * bill, so later requests fail without an upstream call; the other refusals
- * leave it usable and are recorded for the owner to explain. A billed request
- * that succeeds clears the record. Best-effort: a database failure never
- * changes the upstream response the caller already has.
+ * A `user_profile_not_billable` or `user_profile_billing_not_authorized`
+ * response means the connection can no longer bill, so later requests fail
+ * without an upstream call; the other refusals leave it usable and are recorded
+ * for the owner to explain. A billed request that succeeds clears the record.
+ * Best-effort: a database failure never changes the upstream response the
+ * caller already has.
  */
 async function recordClaudeBillingRefusalResponse(
   response: Response,
-  provider: Provider
+  provider: Provider,
+  refusal?: StreamAdmissionError
 ): Promise<void> {
-  if (response.status === 401) invalidateClaudeOperatorToken();
+  if (response.status === 401 || refusal?.code === 'authentication_error')
+    invalidateClaudeOperatorToken();
   const userProfileId = provider.claudeBillingUserProfileId;
   const connectedAt = provider.claudeBillingConnectedAt;
   if (!userProfileId || !connectedAt) return;
 
   try {
-    if (response.status < 400) {
-      after(async () => {
-        try {
-          await clearClaudeBillingRefusal(userProfileId, connectedAt);
-        } catch {
-          // Best-effort, like the refusal paths below.
-        }
-      });
+    if (refusal) {
+      const { code } = refusal;
+      if (
+        code === CLAUDE_BILLING_REFUSALS.spendingLimit ||
+        code === CLAUDE_BILLING_REFUSALS.billingUnavailable ||
+        code === CLAUDE_BILLING_REFUSALS.paymentRequiredWithoutCode
+      ) {
+        await recordClaudeBillingRefusal(userProfileId, code, connectedAt);
+      }
+      return;
+    }
+    if (response.ok) {
+      if (provider.claudeBillingHasRefusal !== false) {
+        await clearClaudeBillingRefusal(userProfileId, connectedAt);
+      }
       return;
     }
     if (!isClaudeBillingRefusedStatus(response.status)) return;
@@ -255,30 +422,20 @@ async function recordClaudeBillingRefusalResponse(
 async function syncChatGptUsageLimit(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
-  accessToken: string | undefined
+  accessToken: string | undefined,
+  refusal?: StreamAdmissionError
 ): Promise<void> {
   if (!owner || !accessToken) return;
 
-  if (response.status < 400) {
-    try {
-      after(async () => {
-        try {
-          await clearOpenAiChatGptUsageLimit(owner, accessToken);
-        } catch {
-          // Best-effort, exactly like the record path below.
-        }
-      });
-    } catch {
-      // `after` needs a request scope. Without one the request keeps its
-      // outcome, and the next request through the connection clears the record.
-    }
-    return;
-  }
-
-  if (response.status !== 429) return;
-
   try {
-    const limit = readChatGptUsageLimit(response.status, await response.clone().json());
+    if (!refusal && response.ok) {
+      await clearOpenAiChatGptUsageLimit(owner, accessToken);
+      return;
+    }
+    if (!refusal && response.status !== 429) return;
+    const limit = refusal
+      ? chatGptUsageLimitFromMetadata(refusal)
+      : readChatGptUsageLimit(response.status, await response.clone().json());
     if (!limit) return;
     await recordOpenAiChatGptUsageLimit(owner, accessToken, limit);
   } catch {
@@ -287,22 +444,36 @@ async function syncChatGptUsageLimit(
 }
 
 /**
- * Disables the connection when OpenAI refuses the connected account. OpenAI
- * says the same account fails every later request and every reconnect, so the
- * card must explain the restriction instead of letting the person retry. The
- * refused response still reaches the caller unchanged. Best-effort, like the
- * usage-limit record above.
+ * Marks the connection errored when OpenAI refuses the credential for good, so
+ * routing tells every later request to reconnect instead of sending it again.
+ * A not-eligible account fails every later request and every reconnect, so the
+ * card explains the restriction. A revoked access token fails every later
+ * request until the person signs in again, so the card asks them to reconnect.
+ * Any other 401 or 403 leaves the connection alone. The refused response still
+ * reaches the caller unchanged. Best-effort, like the usage-limit record above.
  */
-async function recordChatGptNotEligible(
+async function recordChatGptCredentialRefusal(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
-  accessToken: string | undefined
+  accessToken: string | undefined,
+  credentialKeyId: string | undefined
 ): Promise<void> {
-  if (!owner || !accessToken || response.status !== 403) return;
+  const { status } = response;
+  if (!owner || !accessToken || (status !== 401 && status !== 403)) return;
 
   try {
-    if (!isChatGptUserNotEligible(response.status, await response.clone().json())) return;
-    await markOpenAiChatGptNotEligible(owner, accessToken, OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE);
+    const body: unknown = await response.clone().json();
+    const message = isChatGptUserNotEligible(status, body)
+      ? OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE
+      : isChatGptTokenRevoked(status, body)
+        ? OPENAI_CHATGPT_RECONNECT_MESSAGE
+        : null;
+    if (!message) return;
+    await markOpenAiChatGptNotEligible(owner, {
+      accessToken,
+      credentialKeyId: credentialKeyId ?? null,
+      message,
+    });
   } catch {
     // Best-effort: the caller still receives the upstream response.
   }

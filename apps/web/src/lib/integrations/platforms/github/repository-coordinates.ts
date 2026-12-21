@@ -4,22 +4,22 @@
  * caller applies before those values leave the process.
  *
  * The parsers return `null` for a value outside the charset, so a caller never
- * receives an owner or repo that GitHub could not have issued itself.
+ * receives an owner or repo that GitHub could not have issued itself. The
+ * charset rules are shared with the Worker through `@kilocode/app-shared/cloud-agent`.
  */
+import {
+  GITHUB_OWNER_PATTERN,
+  GITHUB_REPOSITORY_PATTERN,
+  isGitHubOwnerName,
+  isGitHubRepositoryName,
+} from '@kilocode/app-shared/cloud-agent';
 
-/** GitHub owner (user or organization) names: alphanumerics and hyphens. */
-export const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9-]+$/;
-
-/** GitHub repository names: alphanumerics, hyphens, underscores and dots. */
-export const GITHUB_REPOSITORY_PATTERN = /^[A-Za-z0-9._-]+$/;
-
-export function isGitHubOwnerName(value: string): boolean {
-  return GITHUB_OWNER_PATTERN.test(value);
-}
-
-export function isGitHubRepositoryName(value: string): boolean {
-  return GITHUB_REPOSITORY_PATTERN.test(value);
-}
+export {
+  GITHUB_OWNER_PATTERN,
+  GITHUB_REPOSITORY_PATTERN,
+  isGitHubOwnerName,
+  isGitHubRepositoryName,
+};
 
 /**
  * Parse a git URL into `{ owner, repo }` when it points at GitHub and both

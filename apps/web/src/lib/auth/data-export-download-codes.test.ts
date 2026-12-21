@@ -46,7 +46,7 @@ describe('data export download codes', () => {
       .from(magic_link_tokens)
       .where(eq(magic_link_tokens.challenge_id, challengeId));
     expect(row.purpose).toBe('data_export_download');
-    expect(row.token_hash).toBe(__test__.hashDownloadCode(testEmail, exportId, code));
+    expect(row.token_hash).toBe(await __test__.hashDownloadCode(testEmail, exportId, code));
     expect(row.token_hash).not.toContain(code);
   });
 

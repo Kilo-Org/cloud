@@ -32,8 +32,18 @@ export const CODE_REVIEW_STATUS_LABELS: Record<CodeReviewStatus, string> = {
 // everywhere this was duplicated (mobile's CANCELLABLE_STATUSES, web's
 // polling/cancel-button gates) — one underlying set, two names for the two
 // call-site meanings.
-const IN_FLIGHT_STATUSES = new Set<CodeReviewStatus>(['pending', 'queued', 'running']);
-const RETRIGGERABLE_STATUSES = new Set<CodeReviewStatus>(['failed', 'cancelled', 'interrupted']);
+export const CODE_REVIEW_IN_FLIGHT_STATUSES = ['pending', 'queued', 'running'] as const;
+export const CODE_REVIEW_TERMINAL_STATUSES = [
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const;
+export const CODE_REVIEW_RETRIGGERABLE_STATUSES = ['failed', 'cancelled', 'interrupted'] as const;
+
+const IN_FLIGHT_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_IN_FLIGHT_STATUSES);
+const TERMINAL_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_TERMINAL_STATUSES);
+const RETRIGGERABLE_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_RETRIGGERABLE_STATUSES);
 
 export function isCodeReviewStatus(status: string): status is CodeReviewStatus {
   return (CODE_REVIEW_STATUSES as readonly string[]).includes(status);
@@ -43,16 +53,41 @@ export function isInFlightReviewStatus(status: string): boolean {
   return isCodeReviewStatus(status) && IN_FLIGHT_STATUSES.has(status);
 }
 
-// Same semantics as isInFlightReviewStatus today — kept as a separate,
-// clearly-named predicate since the two call sites (polling vs. showing a
-// Cancel button) are conceptually distinct even though the sets currently
-// match exactly.
 export const isCancellableReviewStatus = isInFlightReviewStatus;
 
 export function isRetriggerableReviewStatus(status: string): boolean {
   return isCodeReviewStatus(status) && RETRIGGERABLE_STATUSES.has(status);
 }
 
+export type TerminalCodeReviewStatus = (typeof CODE_REVIEW_TERMINAL_STATUSES)[number];
+
+export function isTerminalReviewStatus(status: string): status is TerminalCodeReviewStatus {
+  return isCodeReviewStatus(status) && TERMINAL_STATUSES.has(status);
+}
+
+// A cancelled review whose `terminal_reason` is `superseded` was replaced by a
+// newer commit, so there is no head to re-review and the server refuses the
+// retry. The Retry control must not be offered for it.
+export function canRetriggerReview(review: {
+  status: string;
+  terminal_reason: string | null | undefined;
+}): boolean {
+  return isRetriggerableReviewStatus(review.status) && review.terminal_reason !== 'superseded';
+}
+
 export function hasInFlightReview(reviews: readonly { status: string }[]): boolean {
   return reviews.some(review => isInFlightReviewStatus(review.status));
 }
+
+/**
+ * The terminal reasons a cancellation request may carry. This matches the type
+ * the code review database layer uses when it cancels a review row: a user
+ * cancel, a supersede, or a pull request that closed. Every other terminal
+ * reason describes a failure or an exclusion, so the cancel endpoint rejects it.
+ */
+export const CANCEL_REVIEW_TERMINAL_REASONS = [
+  'user_cancelled',
+  'superseded',
+  'pull_request_closed',
+] as const;
+export type CancelReviewTerminalReason = (typeof CANCEL_REVIEW_TERMINAL_REASONS)[number];

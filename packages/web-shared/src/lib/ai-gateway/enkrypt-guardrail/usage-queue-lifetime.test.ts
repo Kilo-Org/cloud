@@ -18,9 +18,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  ENKRYPT_USAGE_QUEUE_ENABLED: true,
   USAGE_INGEST_URL: 'https://ingest.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-usage-ingest-secret',
 }));
 
 // Next's runtime reads this global when it builds the request async stores, so the real `after()`,
@@ -76,6 +74,10 @@ function requestLifetime() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-usage-ingest-secret',
+  });
   mockFetch.mockReset();
   mockFetch.mockImplementation(async () => new Response(null, { status: 202 }));
   globalThis.fetch = mockFetch;

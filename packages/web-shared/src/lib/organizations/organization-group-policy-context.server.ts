@@ -10,10 +10,10 @@ import {
 } from '@kilocode/db/schema';
 import { type OrganizationGroupPolicies } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import {
-  DEFAULT_ORGANIZATION_GROUP_POLICIES,
-  parseOrganizationGroupPolicies,
+  parseGroupPolicies,
+  canonicalSettingsFrom,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -33,48 +33,17 @@ export type OrganizationPolicySubject =
     }
   | { type: 'defaultAccess' };
 
+export type OrganizationGroupPolicyEntry = {
+  id: string;
+  policies: OrganizationGroupPolicies;
+};
+
 export type OrganizationGroupPolicyContext = {
   organization: Organization;
   defaultPolicies: OrganizationGroupPolicies;
-  groupIds: string[];
-  groupPolicies: OrganizationGroupPolicies[];
+  groups: OrganizationGroupPolicyEntry[];
   policyRevision: number;
 };
-
-/**
- * Resolve the organization the policy is evaluated against.
- *
- * Callers that already loaded and authorized the row pass it in, so the policy
- * reflects the same organization the request authorized instead of a second read
- * that could disagree with it.
- */
-async function resolveOrganization(
-  client: DrizzleTransaction,
-  params: { organizationId: string; organization?: Organization }
-): Promise<Organization> {
-  if (params.organization) {
-    if (params.organization.id !== params.organizationId) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Organization group policy context received a mismatched organization',
-      });
-    }
-    // Soft-deleted organizations must fail closed here too.
-    if (params.organization.deleted_at) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
-    return params.organization;
-  }
-  const [organization] = await client
-    .select()
-    .from(organizations)
-    .where(and(eq(organizations.id, params.organizationId), isNull(organizations.deleted_at)))
-    .limit(1);
-  if (!organization) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  return organization;
-}
 
 export async function getOrganizationGroupPolicyContext(params: {
   organizationId: string;
@@ -85,85 +54,101 @@ export async function getOrganizationGroupPolicyContext(params: {
   /** Ignored when `tx` is given. AI gateway callers pass `readDb`. */
   fromDb?: typeof db;
 }): Promise<OrganizationGroupPolicyContext> {
-  if (!params.tx) {
-    return await (params.fromDb ?? db).transaction(
-      async tx => await getOrganizationGroupPolicyContext({ ...params, tx }),
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
-  }
-  const client = params.tx;
-  const organization = await resolveOrganization(client, params);
-
-  let isDirectMember = false;
-  if (params.subject.type === 'member') {
-    const [membership] = await client
-      .select({ userId: organization_memberships.kilo_user_id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, params.organizationId),
-          eq(organization_memberships.kilo_user_id, params.subject.kiloUserId)
-        )
-      )
-      .limit(1);
-    isDirectMember = Boolean(membership);
-    if (!isDirectMember && !params.subject.allowNonMember) {
+  if (params.organization) {
+    if (params.organization.id !== params.organizationId) {
       throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'You do not have direct access to this organization',
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Organization group policy context received a mismatched organization',
       });
     }
+    if (params.organization.deleted_at) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+  }
+  const memberSubject = params.subject.type === 'member' ? params.subject : null;
+  const organizationCondition = params.organization
+    ? sql`false`
+    : and(eq(organizations.id, params.organizationId), isNull(organizations.deleted_at));
+  const membershipCondition = memberSubject
+    ? and(
+        eq(organization_memberships.organization_id, params.organizationId),
+        eq(organization_memberships.kilo_user_id, memberSubject.kiloUserId)
+      )
+    : sql`false`;
+  const groupMembershipCondition = memberSubject
+    ? and(
+        eq(organization_group_memberships.organization_id, params.organizationId),
+        eq(organization_group_memberships.kilo_user_id, memberSubject.kiloUserId)
+      )
+    : sql`false`;
+
+  // A single PostgreSQL SELECT reads one MVCC snapshot, so standalone calls run
+  // directly on `fromDb ?? db` instead of wrapping it in a read-only transaction.
+  const client = params.tx ?? params.fromDb ?? db;
+  const rows = await client
+    .select({
+      organization: organizations,
+      settings: organization_group_policy_settings,
+      membershipUserId: organization_memberships.kilo_user_id,
+      groupId: organization_groups.id,
+      groupPolicies: organization_groups.policies,
+    })
+    .from(sql`(select 1) as policy_context_base`)
+    .leftJoin(organizations, organizationCondition)
+    .leftJoin(
+      organization_group_policy_settings,
+      eq(organization_group_policy_settings.organization_id, params.organizationId)
+    )
+    .leftJoin(organization_memberships, membershipCondition)
+    .leftJoin(organization_group_memberships, groupMembershipCondition)
+    .leftJoin(
+      organization_groups,
+      and(
+        eq(organization_groups.organization_id, organization_group_memberships.organization_id),
+        eq(organization_groups.id, organization_group_memberships.group_id)
+      )
+    );
+
+  const row = rows[0];
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  const organization = params.organization ?? (row.organization?.id ? row.organization : undefined);
+  if (!organization) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
 
-  const [settings] = await client
-    .select()
-    .from(organization_group_policy_settings)
-    .where(eq(organization_group_policy_settings.organization_id, params.organizationId))
-    .limit(1);
+  const isDirectMember = Boolean(row.membershipUserId);
+  if (memberSubject && !isDirectMember && !memberSubject.allowNonMember) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have direct access to this organization',
+    });
+  }
 
-  const defaultPolicies = settings
-    ? parseOrganizationGroupPolicies(settings.default_policies, {
-        organizationId: params.organizationId,
-        source: 'default',
-      })
-    : DEFAULT_ORGANIZATION_GROUP_POLICIES;
+  const { defaultPolicies, policyRevision } = canonicalSettingsFrom(
+    row.settings?.organization_id ? row.settings : undefined,
+    params.organizationId
+  );
 
-  let groupIds: string[] = [];
-  let groupPolicies: OrganizationGroupPolicies[] = [];
-  // A non-member caller belongs to no group, so only organization-level policy
-  // applies to them.
-  if (params.subject.type === 'member' && isDirectMember) {
-    const groups = await client
-      .select({ id: organization_groups.id, policies: organization_groups.policies })
-      .from(organization_group_memberships)
-      .innerJoin(
-        organization_groups,
-        and(
-          eq(organization_groups.organization_id, organization_group_memberships.organization_id),
-          eq(organization_groups.id, organization_group_memberships.group_id)
-        )
-      )
-      .where(
-        and(
-          eq(organization_group_memberships.organization_id, params.organizationId),
-          eq(organization_group_memberships.kilo_user_id, params.subject.kiloUserId)
-        )
-      );
-    groupIds = groups.map(group => group.id);
-    groupPolicies = groups.map(group =>
-      parseOrganizationGroupPolicies(group.policies, {
-        organizationId: params.organizationId,
-        groupId: group.id,
-        source: 'group',
-      })
-    );
+  const groups: OrganizationGroupPolicyEntry[] = [];
+  if (memberSubject && isDirectMember) {
+    for (const snapshotRow of rows) {
+      if (!snapshotRow.groupId) continue;
+      groups.push({
+        id: snapshotRow.groupId,
+        policies: parseGroupPolicies(
+          { id: snapshotRow.groupId, policies: snapshotRow.groupPolicies },
+          params.organizationId
+        ),
+      });
+    }
   }
 
   return {
     organization,
     defaultPolicies,
-    groupIds,
-    groupPolicies,
-    policyRevision: settings?.policy_revision ?? 0,
+    groups,
+    policyRevision,
   };
 }

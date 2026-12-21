@@ -19,14 +19,33 @@ type SdkDeliveryReason = Extract<MessageDeliveryState, { status: 'failed' }>['re
 export const CREDITS_DELIVERY_REASON = 'credits';
 
 /**
+ * The reason a chat reports for a question whose answer failed. A chat runs no
+ * agent, so the bubble names the cause the chat classified (`detailKey`, a fixed
+ * catalog key such as a lost connection) instead of the agent-run copy the
+ * SDK's `execution` reason states, and that one statement is the only place the
+ * failure is shown.
+ */
+export const CHAT_RESPONSE_DELIVERY_REASON = 'chat-response';
+
+/**
  * What a bubble is told about a turn that failed: the SDK's delivery record, or
- * the chat's own credits statement above.
+ * one of the chat's own statements above.
  */
 export type MessageDeliveryStatement =
   | MessageDeliveryState
-  | { status: 'failed'; error: string; reason: typeof CREDITS_DELIVERY_REASON };
+  | { status: 'failed'; error: string; reason: typeof CREDITS_DELIVERY_REASON }
+  | {
+      status: 'failed';
+      error: string;
+      reason: typeof CHAT_RESPONSE_DELIVERY_REASON;
+      /** The cause's fixed copy, or null when the title alone says it. */
+      detailKey: string | null;
+    };
 
-type DeliveryReason = SdkDeliveryReason | typeof CREDITS_DELIVERY_REASON;
+type DeliveryReason =
+  | SdkDeliveryReason
+  | typeof CREDITS_DELIVERY_REASON
+  | typeof CHAT_RESPONSE_DELIVERY_REASON;
 
 /**
  * The row a delivery failure draws, keyed by its `reason`. A message the person
@@ -40,8 +59,8 @@ type DeliveryReason = SdkDeliveryReason | typeof CREDITS_DELIVERY_REASON;
  * its second line names the run as the thing that failed.
  *
  * `error` marks a row that reports an error, so the row carries the destructive
- * marker beside its title. A message the person stopped reports a neutral
- * status rather than an error, so it carries none.
+ * marker beside its title and the destructive ink. A message the person stopped
+ * reports a neutral status rather than an error, so it carries neither.
  */
 const DELIVERY_FAILURE_ROW = {
   interrupted: {
@@ -72,6 +91,15 @@ const DELIVERY_FAILURE_ROW = {
     titleKey: 'modelChat.creditsRequired',
     detailKey: null,
   },
+  /* A chat's answer failed: stated like `execution`, in the assistant's column,
+     but the second line is the chat's classified cause (the statement's own
+     `detailKey`), never the agent-run copy. */
+  'chat-response': {
+    side: 'assistant',
+    error: true,
+    titleKey: 'agentChat.messageFailure.assistantTitle',
+    detailKey: null,
+  },
 } as const satisfies Record<
   DeliveryReason,
   { side: 'user' | 'assistant'; error: boolean; titleKey: string; detailKey: string | null }
@@ -99,6 +127,13 @@ export const NON_RETRYABLE_ASSISTANT_ERRORS: readonly string[] = [
 ];
 
 /**
+ * The assistant error the person's own Stop writes. The runtime reports the
+ * generation as `aborted`, and `kilo2-source-messages.ts` names it with this
+ * error, so the row can tell a stop from a failure.
+ */
+const STOPPED_ASSISTANT_ERROR = 'MessageAbortedError';
+
+/**
  * Whether the gateway itself marked the failure terminal. An `APIError` carries
  * the retryability it decided (a billing refusal, a rejected credential), so a
  * Retry on it only spends another round trip on the same refusal. Only an
@@ -118,7 +153,7 @@ function assistantErrorMarkedNonRetryable(
 /**
  * The HTTP status the Kilo AI gateway answers a paid request with when the
  * account cannot pay (no balance, no allowance). See
- * `usageLimitExceededResponse` in packages/web-shared (`llm-proxy-helpers.ts`).
+ * `usageLimitExceededResponse` in packages/web-shared (`credits-blocked-responses.ts`).
  */
 const PAYMENT_REQUIRED = 402;
 
@@ -176,9 +211,6 @@ function assistantDetailKey(errorName: string, nonRetryableByProvider: boolean):
     case 'ProviderAuthError': {
       return 'agentChat.messageFailure.assistantProviderRejected';
     }
-    case 'MessageAbortedError': {
-      return 'agentChat.messageFailure.assistantStopped';
-    }
     case 'ContextOverflowError': {
       return 'agentChat.messageFailure.assistantContextOverflow';
     }
@@ -218,10 +250,11 @@ export type MessageFailure = {
   side: 'user' | 'assistant';
   /**
    * Whether the row reports an error, so it carries the destructive marker
-   * beside its title. Every failure does except a message the person stopped:
-   * stopping is a neutral status, not an error. The message bubble itself keeps
-   * the same fill and ink in every state, so the marker does not touch the ink
-   * its 15px copy reads at.
+   * beside its title and the destructive ink. Every failure does except a stop:
+   * a message the person stopped and a response the person stopped report a
+   * neutral status, so they carry neither. The message bubble itself keeps the
+   * same fill and ink in every state, so the marker does not touch the ink its
+   * 15px copy reads at.
    */
   error: boolean;
   /**
@@ -309,6 +342,11 @@ export function composeFailureLabel(title: string, template: string): string {
  * The failed row's accessibility label: the failure title, then the retry line
  * when the row offers one.
  *
+ * A neutral row draws one line and speaks one line: the failure templates open
+ * with an error word in several catalogs ("خطأ:", "Error:", "오류:") and the
+ * retry line repeats an action whose button is announced on its own, so a stop
+ * speaks its own title and never reads as a failure.
+ *
  * The catalog value is read before interpolation (`getResource`), so the
  * decision to drop the title's terminator is made against the template as
  * translated rather than against a copy of the rule.
@@ -317,12 +355,15 @@ export function composeFailureLabel(title: string, template: string): string {
  * language switch even when a caller holds a failure selected earlier.
  */
 export function messageFailureLabel(
-  failure: Pick<MessageFailure, 'titleKey' | 'canRetry'>
+  failure: Pick<MessageFailure, 'titleKey' | 'canRetry' | 'error'>
 ): string {
+  const title = i18n.t(failure.titleKey);
+  if (!failure.error) {
+    return title;
+  }
   const key = failure.canRetry
     ? 'agentChat.messageBubble.failureRetryAvailable'
     : 'agentChat.messageBubble.failure';
-  const title = i18n.t(failure.titleKey);
   // The catalogs hold a string at every key they define; an absent one falls
   // back to i18next's own interpolation, which then keeps the title unchanged.
   const template =
@@ -334,8 +375,8 @@ export function messageFailureLabel(
  * The detail keys of the statement that says only that the response failed: an
  * unclassified assistant error carries none, and a question whose run failed
  * carries `deliveryExecution`. Every classified cause — a provider refusal, a
- * spent balance, an aborted or overflowing turn — names something the reader
- * cannot get anywhere else, so it is not generic.
+ * spent balance, an overflowing turn — names something the reader cannot get
+ * anywhere else, so it is not generic.
  */
 const GENERIC_RESPONSE_FAILURE_DETAIL_KEYS: ReadonlySet<string | null> = new Set([
   null,
@@ -372,25 +413,38 @@ export function selectMessageFailure(input: {
   const { deliveryState, info } = input;
   const retryAvailable = input.retryAvailable ?? true;
 
-  if (info.role === 'user' && deliveryState?.status === 'failed') {
+  // A chat's own statements (a failed answer, a refused send) can also hang off
+  // the words an answer had reached before it ended, which is an assistant row:
+  // the failure is stated there, under what the person read.
+  const chatStatement =
+    deliveryState?.status === 'failed' &&
+    (deliveryState.reason === CHAT_RESPONSE_DELIVERY_REASON ||
+      deliveryState.reason === CREDITS_DELIVERY_REASON);
+  if (deliveryState?.status === 'failed' && (info.role === 'user' || chatStatement)) {
     // A failed response and a send the balance refused state their own cause
     // rather than the transport's; both keep Copy to composer. The credits row
     // drops the Retry its cause would make pointless and carries the one action
     // that settles it.
     if (
       deliveryState.reason === AGENT_EXECUTION_DELIVERY_REASON ||
-      deliveryState.reason === CREDITS_DELIVERY_REASON
+      deliveryState.reason === CREDITS_DELIVERY_REASON ||
+      deliveryState.reason === CHAT_RESPONSE_DELIVERY_REASON
     ) {
       const credits = deliveryState.reason === CREDITS_DELIVERY_REASON;
-      const copy = credits ? DELIVERY_FAILURE_ROW.credits : DELIVERY_FAILURE_ROW.execution;
+      const copy = DELIVERY_FAILURE_ROW[deliveryState.reason];
+      const detailKey =
+        deliveryState.reason === CHAT_RESPONSE_DELIVERY_REASON
+          ? deliveryState.detailKey
+          : copy.detailKey;
       return {
         kind: 'delivery',
-        side: copy.side,
+        // Under an answer's words the row stays in the answer's column.
+        side: info.role === 'assistant' ? 'assistant' : copy.side,
         error: copy.error,
         titleKey: copy.titleKey,
         title: i18n.t(copy.titleKey),
-        detailKey: copy.detailKey,
-        detail: copy.detailKey === null ? null : i18n.t(copy.detailKey),
+        detailKey,
+        detail: detailKey === null ? null : i18n.t(detailKey),
         copyDetail: deliveryState.error,
         canRetry: credits ? false : retryAvailable,
         canAddCredits: credits,
@@ -419,9 +473,28 @@ export function selectMessageFailure(input: {
     };
   }
 
+  // A chat draws the words a stopped answer had reached as the answer, and the
+  // stop is stated under them instead of under the question. The chat can ask
+  // that question again, so this stop keeps the Retry and the Copy to composer
+  // the question had, which a session's stop has no use for.
+  if (
+    info.role === 'assistant' &&
+    deliveryState?.status === 'failed' &&
+    deliveryState.reason === 'interrupted'
+  ) {
+    return stoppedAnswerFailure(retryAvailable, true);
+  }
+
   if (info.role === 'assistant' && info.error) {
     const { error } = info;
     const errorName = error.name;
+    // The person stopped the generation: the row states that as a neutral
+    // status, with no error title, no marker and no second line, exactly as a
+    // message the person stopped does (`DELIVERY_FAILURE_ROW.interrupted`). The
+    // stop is the recovery that was already taken, so the row offers none.
+    if (errorName === STOPPED_ASSISTANT_ERROR) {
+      return stoppedAnswerFailure(false, false);
+    }
     // A terminal gateway verdict drops the Retry and changes the detail line;
     // the name set still covers the errors whose class is terminal on every
     // transport.
@@ -456,4 +529,21 @@ export function selectMessageFailure(input: {
   }
 
   return null;
+}
+
+/** The neutral row under an answer the person stopped: no error marker and no second line. */
+function stoppedAnswerFailure(canRetry: boolean, canCopy: boolean): MessageFailure {
+  return {
+    kind: 'assistant',
+    side: 'assistant',
+    error: false,
+    titleKey: 'agentChat.messageFailure.assistantStopped',
+    title: i18n.t('agentChat.messageFailure.assistantStopped'),
+    detailKey: null,
+    detail: null,
+    copyDetail: '',
+    canRetry,
+    canAddCredits: false,
+    canCopy,
+  };
 }

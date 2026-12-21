@@ -1,21 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
+  kilocode_users,
   mode,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
+  organization_memberships,
+  organization_user_usage,
   organizations,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
-import {
-  mutateOrganizationUsage,
-  updateOrganizationUserLimit,
-} from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 import { demoOrganizationSettings, SALES_DEMO_REMAINING_MICRODOLLARS } from './sales-demo-settings';
 import type { FEATURE_VALUES } from '@kilocode/web-shared/lib/feature-detection';
@@ -35,7 +34,6 @@ const FEATURES = [
   'vscode-extension',
   'jetbrains-extension',
   'cli',
-  'autocomplete',
   'cloud-agent',
 ] as const satisfies ReadonlyArray<(typeof FEATURE_VALUES)[number]>;
 const MODES = ['code', 'build', 'architect', 'ask', 'debug', 'plan'] as const;
@@ -52,18 +50,32 @@ const DAY_MS = 86_400_000;
 const DAY_COUNT = 30;
 const INSERT_CHUNK_SIZE = 500;
 
+type PlannedRawRow = {
+  id: string;
+  kilo_user_id: string;
+  organization_id: string;
+  cost: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_tokens: number;
+  cache_hit_tokens: number;
+  created_at: string;
+  provider: string;
+  model: string;
+  requested_model: string;
+  has_error: boolean;
+  inference_provider: string;
+  project_id: string | null;
+};
+
 type PlannedMetadataRow = {
   id: string;
-  message_id: string;
-  system_prompt_length: number;
-  max_tokens: number;
-  has_middle_out_transform: boolean;
   feature: string;
   mode: string;
 };
 
 type PlannedUsage = {
-  rawRows: (typeof microdollar_usage.$inferInsert)[];
+  rawRows: PlannedRawRow[];
   metadataRows: PlannedMetadataRow[];
   seededMicrodollars: number;
   perUserDayTotals: { kiloUserId: string; usageDate: string; total: number }[];
@@ -160,7 +172,7 @@ export function buildSalesDemoUsagePlan(
     const inputCost = Math.floor((inputTokens / 1000) * model.inputPer1k);
     const outputCost = Math.floor((outputTokens / 1000) * model.outputPer1k);
     const cost = inputCost + outputCost;
-    const id = randomUUID();
+    const id = createUsageId();
     const featureValue = pick(rand, FEATURES);
     const modeValue = pick(rand, MODES);
     const projectId = rand() < 0.9 ? pick(rand, PROJECT_IDS) : null;
@@ -188,18 +200,12 @@ export function buildSalesDemoUsagePlan(
       provider: modelProvider(model.id),
       model: model.id,
       requested_model: model.id,
-      cache_discount: null,
-      abuse_classification: 0,
       has_error: false,
       inference_provider: modelProvider(model.id),
       project_id: projectId,
     });
     metadataRows.push({
       id,
-      message_id: randomUUID(),
-      system_prompt_length: randInt(rand, 100, 1000),
-      max_tokens: randInt(rand, 1000, 4000),
-      has_middle_out_transform: false,
       feature: featureValue,
       mode: modeValue,
     });
@@ -291,6 +297,121 @@ async function upsertLookupIds(
 }
 
 /**
+ * Applies the planned per-user-day usage totals to a sales demo organization in
+ * a single SQL statement: expands each member-day into its daily row and (for
+ * bot members) monthly row, filters by direct membership in a live
+ * organization, groups duplicate keys before the additive upsert, and updates
+ * the organization balance once.
+ *
+ * The per-user rows are written in deterministic `(kilo_user_id, limit_type,
+ * usage_date)` order and the balance update depends on the upsert's output, so
+ * all `organization_user_usage` locks are acquired before the `organizations`
+ * row. This preserves the lock ordering of `mutateOrganizationUsage`.
+ */
+export async function applySalesDemoOrganizationUsage(
+  txn: Pick<DrizzleTransaction, 'execute'>,
+  organizationId: string,
+  perUserDayTotals: PlannedUsage['perUserDayTotals']
+): Promise<void> {
+  if (perUserDayTotals.length === 0) return;
+
+  const kiloUserIds = perUserDayTotals.map(entry => entry.kiloUserId);
+  const usageDates = perUserDayTotals.map(entry => entry.usageDate);
+  const costs = perUserDayTotals.map(entry => entry.total);
+  const totalCost = perUserDayTotals.reduce((acc, entry) => acc + entry.total, 0);
+
+  await txn.execute(sql`
+    WITH input AS (
+      SELECT *
+      FROM unnest(
+        ${sql.param(kiloUserIds)}::text[],
+        ${sql.param(usageDates)}::date[],
+        ${sql.param(costs)}::bigint[]
+      ) AS t(kilo_user_id, usage_date, cost)
+    ),
+    expanded AS (
+      SELECT
+        input.kilo_user_id,
+        period.limit_type,
+        CASE
+          WHEN period.bot_only THEN date_trunc('month', input.usage_date::timestamp)::date
+          ELSE input.usage_date
+        END AS usage_date,
+        input.cost
+      FROM input
+      CROSS JOIN (
+        VALUES
+          ('daily'::text, false),
+          ('monthly'::text, true)
+      ) AS period(limit_type, bot_only)
+      WHERE EXISTS (
+        SELECT 1
+        FROM ${organization_memberships}
+        WHERE ${organization_memberships.organization_id} = ${organizationId}
+          AND ${organization_memberships.kilo_user_id} = input.kilo_user_id
+      )
+        AND EXISTS (
+          SELECT 1
+          FROM ${organizations}
+          WHERE ${organizations.id} = ${organizationId}
+            AND ${organizations.deleted_at} IS NULL
+        )
+        AND (
+          NOT period.bot_only
+          OR EXISTS (
+            SELECT 1
+            FROM ${kilocode_users}
+            WHERE ${kilocode_users.id} = input.kilo_user_id
+              AND ${kilocode_users.is_bot} = true
+          )
+        )
+    ),
+    aggregated AS (
+      SELECT
+        kilo_user_id,
+        limit_type,
+        usage_date,
+        SUM(cost)::bigint AS cost
+      FROM expanded
+      GROUP BY kilo_user_id, limit_type, usage_date
+    ),
+    member_usage AS (
+      INSERT INTO ${organization_user_usage} (
+        organization_id,
+        kilo_user_id,
+        usage_date,
+        limit_type,
+        microdollar_usage,
+        created_at,
+        updated_at
+      )
+      SELECT
+        ${organizationId},
+        kilo_user_id,
+        usage_date,
+        limit_type,
+        cost,
+        NOW(),
+        NOW()
+      FROM aggregated
+      ORDER BY kilo_user_id, limit_type, usage_date
+      ON CONFLICT (organization_id, kilo_user_id, limit_type, usage_date)
+      DO UPDATE SET
+        microdollar_usage = ${organization_user_usage.microdollar_usage} + EXCLUDED.microdollar_usage,
+        updated_at = NOW()
+      RETURNING 1
+    )
+    UPDATE ${organizations}
+    SET
+      microdollars_used = ${organizations.microdollars_used} + ${totalCost},
+      microdollars_balance = ${organizations.microdollars_balance} - ${totalCost},
+      updated_at = NOW()
+    WHERE ${organizations.id} = ${organizationId}
+      AND (SELECT count(*) FROM member_usage) >= 0
+  `);
+}
+
+/**
  * Populates a sales demo org with 30 days of deterministic seeded usage, grants
  * the credit row covering seeded spend plus the $25.03 remaining balance, and
  * writes the daily limits for members 01..03. Runs entirely on the given txn.
@@ -342,49 +463,37 @@ export async function populateSalesDemoUsage(
     throw new Error(`Failed to grant credits: ${creditResult.message}`);
   }
 
-  for (let i = 0; i < plan.rawRows.length; i += INSERT_CHUNK_SIZE) {
-    await txn.insert(microdollar_usage).values(plan.rawRows.slice(i, i + INSERT_CHUNK_SIZE));
-  }
-
-  const metadataInserts = plan.metadataRows.map(row => ({
-    id: row.id,
-    message_id: row.message_id,
-    system_prompt_length: row.system_prompt_length,
-    max_tokens: row.max_tokens,
-    has_middle_out_transform: row.has_middle_out_transform,
-    feature_id: featureIds.get(row.feature) ?? null,
-    mode_id: modeIds.get(row.mode) ?? null,
-  }));
-  for (let i = 0; i < metadataInserts.length; i += INSERT_CHUNK_SIZE) {
-    await txn
-      .insert(microdollar_usage_metadata)
-      .values(metadataInserts.slice(i, i + INSERT_CHUNK_SIZE));
-  }
-
-  for (const { kiloUserId, usageDate, total } of plan.perUserDayTotals) {
+  // A Drizzle insert names every column the schema declares, including retired ones a later
+  // migration drops, so these inserts name their columns explicitly.
+  const rawValues = plan.rawRows.map(
+    row =>
+      sql`(${row.id}::uuid, ${row.kilo_user_id}, ${row.organization_id}::uuid, ${row.cost}::bigint, ${row.input_tokens}::bigint, ${row.output_tokens}::bigint, ${row.cache_write_tokens}::bigint, ${row.cache_hit_tokens}::bigint, ${row.created_at}::timestamptz, ${row.provider}, ${row.model}, ${row.requested_model}, ${row.has_error}::boolean, ${row.inference_provider}, ${row.project_id})`
+  );
+  for (let i = 0; i < rawValues.length; i += INSERT_CHUNK_SIZE) {
     await txn.execute(sql`
-      INSERT INTO ${microdollar_usage_daily} (
-        kilo_user_id, organization_id, usage_date, total_cost_microdollars
+      INSERT INTO ${microdollar_usage} (
+        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+        inference_provider, project_id
       )
-      SELECT
-        ${kiloUserId},
-        ${organization.id}::uuid,
-        ${usageDate}::date,
-        ${total}::bigint
-      ON CONFLICT (kilo_user_id, organization_id, usage_date) WHERE organization_id IS NOT NULL
-      DO UPDATE SET
-        total_cost_microdollars =
-          ${microdollar_usage_daily.total_cost_microdollars} + EXCLUDED.total_cost_microdollars,
-        updated_at = NOW()
+      VALUES ${sql.join(rawValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
     `);
-
-    await mutateOrganizationUsage(txn, {
-      kilo_user_id: kiloUserId,
-      organization_id: organization.id,
-      cost: total,
-      created_at: `${usageDate}T12:00:00.000Z`,
-    });
   }
+
+  const metadataValues = plan.metadataRows.map(
+    row =>
+      sql`(${row.id}::uuid, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
+  );
+  for (let i = 0; i < metadataValues.length; i += INSERT_CHUNK_SIZE) {
+    await txn.execute(sql`
+      INSERT INTO ${microdollar_usage_metadata} (
+        id, feature_id, mode_id
+      )
+      VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+    `);
+  }
+
+  await applySalesDemoOrganizationUsage(txn, organization.id, plan.perUserDayTotals);
 
   await txn
     .update(organizations)

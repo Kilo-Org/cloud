@@ -3,6 +3,7 @@ import {
   ContainerUsageAdmissionError,
   ContainerUsageClient,
   ContainerUsageContractError,
+  isNonRetryableAdmissionError,
   isNonRetryableSkuAdmissionError,
 } from './client';
 import type { ContainerUsageRpcMethods } from './contracts';
@@ -179,6 +180,32 @@ describe('ContainerUsageClient', () => {
       code: 'sku_not_found',
       message: 'SKU is not configured',
     });
+    expect(recordStart).toHaveBeenCalledOnce();
+  });
+
+  it('throws a non-retryable admission error for shadow_not_admitted without a contract error', async () => {
+    const recordStart = vi.fn<ContainerUsageRpcMethods['recordStart']>().mockResolvedValue({
+      success: false,
+      error: {
+        code: 'shadow_not_admitted',
+        message: 'Compute billing shadow admission is not allowed',
+      },
+    });
+    const client = new ContainerUsageClient(binding({ recordStart }), {
+      service: 'cloud-agent-next',
+      retry: { attempts: 3, initialDelayMs: 0 },
+    });
+
+    const error = await client.recordStart({ ...context, startEpochMs: 123 }).catch(error => error);
+
+    expect(error).toBeInstanceOf(ContainerUsageAdmissionError);
+    expect(error).not.toBeInstanceOf(ContainerUsageContractError);
+    expect(error).toMatchObject({
+      code: 'shadow_not_admitted',
+      message: 'Compute billing shadow admission is not allowed',
+    });
+    expect(isNonRetryableAdmissionError(error)).toBe(true);
+    expect(isNonRetryableSkuAdmissionError(error)).toBe(false);
     expect(recordStart).toHaveBeenCalledOnce();
   });
 

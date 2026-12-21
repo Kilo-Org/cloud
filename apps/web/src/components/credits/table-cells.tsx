@@ -33,7 +33,7 @@ export function TableCell({
 }>) {
   return (
     <td
-      className={`type-body px-4 py-3 sm:px-6 ${wrap ? 'whitespace-normal' : 'whitespace-nowrap'} ${align === 'right' ? 'text-right' : ''} ${numeric ? 'tabular-nums' : ''} ${className}`}
+      className={`type-body px-4 py-3 sm:px-6 ${wrap ? 'whitespace-normal' : 'whitespace-nowrap'} ${align === 'right' ? 'text-right' : ''} ${numeric ? 'font-mono tabular-nums' : ''} ${className}`}
     >
       {children}
     </td>

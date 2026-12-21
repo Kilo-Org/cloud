@@ -1,12 +1,7 @@
-/**
- * Sets up gogcli credentials by extracting a pre-built config tarball.
- *
- * When the container starts with KILOCLAW_GOG_CONFIG_TARBALL env var, this module:
- * 1. Base64-decodes the tarball to a temp file
- * 2. Extracts it to /root/.config/ (produces /root/.config/gogcli/)
- * 3. Sets GOG_KEYRING_BACKEND, GOG_KEYRING_PASSWORD, GOG_ACCOUNT env vars
- */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
 const GOG_CONFIG_DIR = '/root/.config/gogcli';
 
@@ -43,8 +38,6 @@ export function patchGogHistoryId(opts: {
   if (opts.deps) {
     deps = opts.deps;
   } else {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require('node:fs') as typeof import('node:fs');
     deps = {
       readFileSync: (p, enc) => fs.readFileSync(p, enc),
       writeFileSync: (p, data) => fs.writeFileSync(p, data),
@@ -56,7 +49,7 @@ export function patchGogHistoryId(opts: {
   const stateFilePath = path.join(configDir, 'state', 'gmail-watch', `${sanitized}.json`);
 
   if (!deps.existsSync(stateFilePath)) {
-    console.warn(`[gog] State file not found, skipping historyId patch: ${stateFilePath}`);
+    console.warn('[gog] Watch state file not found');
     return;
   }
 
@@ -65,7 +58,7 @@ export function patchGogHistoryId(opts: {
     const raw = deps.readFileSync(stateFilePath, 'utf-8');
     parsed = JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    console.warn(`[gog] Failed to parse state file, skipping historyId patch: ${stateFilePath}`);
+    console.warn('[gog] Invalid watch state file');
     return;
   }
 
@@ -87,21 +80,110 @@ export function patchGogHistoryId(opts: {
   parsed.historyId = historyId;
   try {
     deps.writeFileSync(stateFilePath, JSON.stringify(parsed, null, 2));
-    console.log(
-      `[gog] Patched historyId in ${stateFilePath}: ${String(fileHistoryId)} → ${historyId}`
-    );
+    console.log('[gog] Updated watch history ID');
   } catch {
-    console.warn(`[gog] Failed to write state file: ${stateFilePath}`);
+    console.warn('[gog] Failed to write watch state file');
   }
 }
 
-export type GogCredentialsDeps = {
-  mkdirSync: (dir: string, opts: { recursive: boolean }) => void;
-  writeFileSync: (path: string, data: Buffer) => void;
-  unlinkSync: (path: string) => void;
-  rmSync: (path: string, opts: { recursive: boolean; force: boolean }) => void;
-  execFileSync: (file: string, args: string[]) => void;
-};
+const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 256;
+
+export function isGogArchivePath(entry: string): boolean {
+  return (
+    (entry === 'gogcli' || entry.startsWith('gogcli/')) &&
+    !entry.includes('\\') &&
+    !entry.split('/').includes('..')
+  );
+}
+
+function validateStagedConfig(root: string) {
+  if (!fs.lstatSync(root).isDirectory()) throw new Error('Missing gogcli config directory');
+  const pending = [root];
+  let totalBytes = 0;
+  let entries = 0;
+  while (pending.length > 0) {
+    const dir = pending.pop();
+    if (dir === undefined) break;
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (++entries > MAX_ARCHIVE_ENTRIES) throw new Error('Too many gog config entries');
+      if (stat.isDirectory()) {
+        pending.push(file);
+      } else if (stat.isFile() && stat.nlink === 1) {
+        totalBytes += stat.size;
+        if (totalBytes > MAX_ARCHIVE_BYTES) throw new Error('Gog config exceeds its size limit');
+      } else {
+        throw new Error('Unsupported gog config entry type');
+      }
+    }
+  }
+}
+
+function installGogArchive(tarballBase64: string, configDir: string) {
+  const parentDir = path.dirname(configDir);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(parentDir, '.gog-config-'));
+  let keepBackup = false;
+  try {
+    const archive = path.join(staging, 'config.tar');
+    const unpacked = gunzipSync(Buffer.from(tarballBase64, 'base64'), {
+      maxOutputLength: MAX_ARCHIVE_BYTES,
+    });
+    fs.writeFileSync(archive, unpacked, { mode: 0o600 });
+    // Minimal env keeps container secrets out of the tar subprocess; services/kiloclaw globally
+    // augments NodeJS.ProcessEnv with deployment-only keys that tar does not read.
+    const tarEnv = { PATH: process.env.PATH, LC_ALL: 'C' } as unknown as NodeJS.ProcessEnv;
+    const options = {
+      encoding: 'utf8' as const,
+      env: tarEnv,
+      maxBuffer: MAX_ARCHIVE_BYTES,
+      stdio: 'pipe' as const,
+      timeout: 5_000,
+    };
+    const entries = execFileSync('tar', ['-tPf', archive, '--quoting-style=escape'], options)
+      .trimEnd()
+      .split('\n');
+    if (entries.length > MAX_ARCHIVE_ENTRIES || entries.some(entry => !isGogArchivePath(entry))) {
+      throw new Error('Invalid gog archive paths');
+    }
+    const metadata = execFileSync(
+      'tar',
+      ['-tvPf', archive, '--numeric-owner', '--quoting-style=escape'],
+      options
+    )
+      .trimEnd()
+      .split('\n');
+    if (metadata.length !== entries.length || metadata.some(entry => !/^[d-]/.test(entry))) {
+      throw new Error('Unsupported gog config entry type');
+    }
+
+    execFileSync(
+      'tar',
+      ['-xf', archive, '-C', staging, '--no-same-owner', '--no-same-permissions'],
+      options
+    );
+    const extracted = path.join(staging, 'gogcli');
+    validateStagedConfig(extracted);
+
+    const backup = path.join(staging, 'previous');
+    const hadConfig = fs.lstatSync(configDir, { throwIfNoEntry: false }) !== undefined;
+    if (hadConfig) fs.renameSync(configDir, backup);
+    try {
+      fs.renameSync(extracted, configDir);
+    } catch (error) {
+      if (hadConfig) {
+        keepBackup = true;
+        fs.renameSync(backup, configDir);
+        keepBackup = false;
+      }
+      throw error;
+    }
+  } finally {
+    if (!keepBackup) fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
 
 /**
  * Extract gog config tarball if the corresponding env var is set.
@@ -110,60 +192,20 @@ export type GogCredentialsDeps = {
  * Side effect: mutates the passed `env` record by setting
  * GOG_KEYRING_BACKEND, GOG_KEYRING_PASSWORD, and GOG_ACCOUNT.
  */
-export async function writeGogCredentials(
-  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
-  configDir = GOG_CONFIG_DIR,
-  deps?: Partial<GogCredentialsDeps>
-): Promise<boolean> {
-  const fs = await import('node:fs');
-  const cp = await import('node:child_process');
-  const d: GogCredentialsDeps = {
-    mkdirSync: deps?.mkdirSync ?? ((dir, opts) => fs.default.mkdirSync(dir, opts)),
-    writeFileSync: deps?.writeFileSync ?? ((p, data) => fs.default.writeFileSync(p, data)),
-    unlinkSync: deps?.unlinkSync ?? (p => fs.default.unlinkSync(p)),
-    rmSync: deps?.rmSync ?? ((p, opts) => fs.default.rmSync(p, opts)),
-    execFileSync:
-      deps?.execFileSync ??
-      ((file, args) =>
-        cp.default.execFileSync(file, args, {
-          stdio: ['pipe', 'pipe', 'pipe'],
-        })),
-  };
-
+export function writeGogCredentials(
+  env: Record<string, string | undefined> = process.env,
+  configDir = GOG_CONFIG_DIR
+): boolean {
   const tarballBase64 = env.KILOCLAW_GOG_CONFIG_TARBALL;
-
   if (!tarballBase64) {
-    // Clean up stale config from a previous run (e.g. after disconnect)
-    d.rmSync(configDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
     delete env.GOG_KEYRING_BACKEND;
     delete env.GOG_KEYRING_PASSWORD;
     delete env.GOG_ACCOUNT;
     return false;
   }
 
-  // Remove stale config from a previous connection before extracting the new bundle.
-  // Without this, files present in the old tarball but absent from the new one linger.
-  d.rmSync(configDir, { recursive: true, force: true });
-
-  // Decode tarball and extract to /root/.config/
-  const parentDir = path.dirname(configDir);
-  d.mkdirSync(parentDir, { recursive: true });
-
-  const tarballBuffer = Buffer.from(tarballBase64, 'base64');
-
-  const tmpTarball = path.join(parentDir, 'gogcli-config.tar.gz');
-  d.writeFileSync(tmpTarball, tarballBuffer);
-
-  try {
-    d.execFileSync('tar', ['xzf', tmpTarball, '-C', parentDir]);
-    console.log(`[gog] Extracted config tarball to ${configDir}`);
-  } finally {
-    try {
-      d.unlinkSync(tmpTarball);
-    } catch {
-      // ignore cleanup errors
-    }
-  }
+  installGogArchive(tarballBase64, configDir);
 
   // Set env vars for gog runtime.
   // GOG_KEYRING_PASSWORD is NOT a secret. The 99designs/keyring file backend

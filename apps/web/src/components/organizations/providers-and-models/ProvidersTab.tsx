@@ -6,19 +6,22 @@ import { RadioButtonGroup } from '@/components/ui/RadioGroup';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
 import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
+import { ProviderCountry } from './ProviderCountry';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyTag,
-  ProviderPolicyTag,
+  ProviderPolicyTags,
+  ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 
+// Filter values refer to training and retention, the inverse of the displayed protections.
 const providerPolicyFilterOptions = [
   { value: 'all', label: 'All' },
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
+  { value: 'no', label: 'Reported' },
+  { value: 'yes', label: 'Not guaranteed' },
 ] satisfies Array<{ value: ProviderPolicyFilter; label: string }>;
 
 function parseProviderPolicyFilter(value: string): ProviderPolicyFilter | null {
@@ -29,6 +32,7 @@ function parseProviderPolicyFilter(value: string): ProviderPolicyFilter | null {
 export function ProvidersTab({
   isLoading,
   canEdit,
+  isSaving = false,
   search,
   enabledOnly,
   providerTrainsFilter,
@@ -51,6 +55,7 @@ export function ProvidersTab({
 }: {
   isLoading: boolean;
   canEdit: boolean;
+  isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
   providerTrainsFilter: ProviderPolicyFilter;
@@ -83,12 +88,13 @@ export function ProvidersTab({
       <div className="text-muted-foreground space-y-1 text-sm">
         <p>
           {scope === 'organization'
-            ? 'Enable which providers organization members can use.'
+            ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
             : 'Grant models offered by enabled providers through this policy.'}
         </p>
         <p>
-          Provider policy badges and filters reflect provider defaults. Training and prompt
-          retention policies can differ for individual models.
+          Badges and filters show provider defaults for no training and zero data retention (ZDR).
+          Policies can differ by model. ZDR can include retention for abuse monitoring or legal
+          obligations.
         </p>
         {filteredProviderRows.some(row => row.byokOnly) ? (
           <p>BYOK only: {BYOK_ONLY_DESCRIPTION}</p>
@@ -107,7 +113,7 @@ export function ProvidersTab({
                 <div className="text-sm font-medium">Filters</div>
                 <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
                   <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Trains</div>
+                    <div className="text-muted-foreground text-xs">No training</div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}
                       value={providerTrainsFilter}
@@ -120,7 +126,9 @@ export function ProvidersTab({
                     />
                   </div>
                   <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Retains prompts</div>
+                    <div className="text-muted-foreground text-xs" title={ZDR_DESCRIPTION}>
+                      ZDR
+                    </div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}
                       value={providerRetainsPromptsFilter}
@@ -139,6 +147,7 @@ export function ProvidersTab({
                 <CollapsibleFilterSection title="Provider location" defaultExpanded={false}>
                   <CollapsibleCheckboxFilter
                     options={providerLocationOptions}
+                    renderOption={code => <ProviderCountry code={code} />}
                     selected={providerLocationsFilter}
                     onChange={onProviderLocationsFilterChange}
                     maxVisible={12}
@@ -173,7 +182,7 @@ export function ProvidersTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!canEdit || providersToEnable.length === 0}
+                      disabled={!canEdit || isSaving || providersToEnable.length === 0}
                       onClick={() => onSetProvidersEnabled(providersToEnable, true)}
                     >
                       Enable all shown ({providersToEnable.length})
@@ -182,7 +191,7 @@ export function ProvidersTab({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!canEdit || providersToDisable.length === 0}
+                      disabled={!canEdit || isSaving || providersToDisable.length === 0}
                       onClick={() => onSetProvidersEnabled(providersToDisable, false)}
                     >
                       Disable all shown ({providersToDisable.length})
@@ -204,7 +213,7 @@ export function ProvidersTab({
                       >
                         <Checkbox
                           checked={checked}
-                          disabled={!canEdit || (unavailable && !checked)}
+                          disabled={!canEdit || isSaving || (unavailable && !checked)}
                           onCheckedChange={nextChecked => {
                             onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
                           }}
@@ -229,11 +238,7 @@ export function ProvidersTab({
                                   {row.providerDisplayName}
                                 </div>
                                 <ByokOnlyTag value={row.byokOnly} />
-                                <ProviderPolicyTag value={row.trains} variant="trains" />
-                                <ProviderPolicyTag
-                                  value={row.retainsPrompts}
-                                  variant="retainsPrompts"
-                                />
+                                <ProviderPolicyTags provider={row} />
                               </div>
                               <div className="text-muted-foreground mt-0.5 truncate text-xs">
                                 {row.providerSlug}

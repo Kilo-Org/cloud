@@ -119,7 +119,13 @@ way, including Apple from connected accounts.
 3. The system MUST NOT send the notice for the test login.
 4. A notice send failure MUST NOT fail the link.
 5. The notice MUST name the provider and the linked identity, and MUST
-   tell the reader to remove the method if they did not add it.
+   tell the reader to remove the method if they did not add it, except
+   for enterprise SSO (rule 6).
+6. When an enterprise SSO sign-in settles onto the account, the notice
+   MUST say every browser was signed out, MUST name the other sign-in
+   methods it removed when there were any, and MUST tell the reader to
+   contact support instead of removing the method, since they cannot
+   remove the SSO method themselves.
 
 ### Mobile contract
 
@@ -150,6 +156,23 @@ way, including Apple from connected accounts.
    email addresses beyond what existing sign-in code already records.
 3. Unknown input at a pending-link boundary MUST be validated before use.
 
+### ChatGPT identities after account deletion
+
+To combat account pooling, deleting a blocked account must not free its
+ChatGPT identity for use on another Kilo account.
+
+1. If an account was already blocked when deletion disabled access, its
+   linked ChatGPT identity MUST remain unavailable for signup or linking
+   until an administrator releases the reservation. Changing the identity's
+   email MUST NOT bypass the reservation.
+2. The block applied by deletion itself MUST NOT prevent future reuse of
+   a ChatGPT identity. Explicit unlinking does not reserve the identity.
+3. A refusal due to this reservation MUST log the operation and an opaque
+   reservation ID, without the provider subject, email, or identity hash.
+4. Administrators MUST be able to look up that ID and release that specific
+   reservation after verification. Releases MUST be audited. A previous ID
+   MUST NOT release a subsequent reservation for the same identity.
+
 ## Error Handling
 
 1. When a pending link is expired, the system MUST show a start-again
@@ -172,3 +195,17 @@ None.
 - Created for pending account linking.
 - Added confirmation before attach, host-only cookie, link-code binding,
   send cap, and device approval consent.
+
+### 2026-11-26 -- Enterprise SSO notice
+
+- Security notice rule 6 now covers every enterprise SSO settlement,
+  including one that replaced only an earlier SSO row, and reports the
+  browser sign-out apart from the replaced methods.
+
+### 2026-12-17 -- ChatGPT identity reuse
+
+- Defined when a ChatGPT identity remains blocked after account deletion.
+
+### 2026-12-18 -- Account pooling prevention
+
+- Added enforcement logging and administrator lookup and release of reservations.

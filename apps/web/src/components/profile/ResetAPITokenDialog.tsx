@@ -15,17 +15,26 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useRouter } from 'next/navigation';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 
 export function ResetAPITokenDialog() {
   const trpc = useTRPC();
-  const router = useRouter();
+  const signOutBrowser = useBrowserSignOut();
 
   const resetAPIKeyMutation = useMutation(
     trpc.user.resetAPIKey.mutationOptions({
-      onSuccess: () => {
-        toast.success('API token reset successfully. Refreshing token...');
-        router.refresh();
+      onSuccess: async () => {
+        toast.success(
+          'All API tokens revoked and all sessions signed out. Redirecting to sign-in page...'
+        );
+        await signOutBrowser({ callbackUrl: '/users/sign_in' });
+      },
+      onError: async error => {
+        // The session is already gone, typically because an earlier reset
+        // committed but its response never arrived.
+        if (error.data?.code === 'UNAUTHORIZED') {
+          await signOutBrowser({ callbackUrl: '/users/sign_in' });
+        }
       },
     })
   );
@@ -48,9 +57,18 @@ export function ResetAPITokenDialog() {
             <strong className="text-foreground">This action cannot be undone.</strong>
             <br />
             <br />
-            Resetting your API token will invalidate all existing CLI, VS Code, JetBrains, and other
-            API tokens. Browser sessions will stay signed in.
+            Resetting API tokens immediately revokes all Personal Access Tokens (PATs), all
+            unexpired legacy API keys (JWTs), and existing CLI, VS Code, JetBrains, and other API
+            tokens. It also signs out every browser and mobile session, including this one, so you
+            will need to sign in again. To revoke a single Personal Access Token without resetting
+            all tokens or signing out, revoke it in the Personal access tokens section instead.
           </DialogDescription>
+          {resetAPIKeyMutation.isError &&
+            resetAPIKeyMutation.error.data?.code !== 'UNAUTHORIZED' && (
+              <p className="text-destructive text-sm">
+                The reset may not have completed. Reload the page and try again.
+              </p>
+            )}
         </DialogHeader>
         <DialogFooter className="gap-2 sm:gap-0">
           <DialogClose asChild>

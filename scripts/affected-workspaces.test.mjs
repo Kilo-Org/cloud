@@ -4,8 +4,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  LINT_GROUPS,
   isModuleSpecifier,
   isNeutral,
+  lintGroupForWorkspace,
+  packageTypecheckGroups,
+  packageTypecheckGroupsForRepository,
   selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
@@ -37,7 +41,12 @@ const references = [
 ];
 const select = (changedFiles, dependencyDirs = []) =>
   selectAffected({ items, changedFiles, dependencyDirs, references });
-const noTests = { test_only_dirs: [], test_only_packages: [], test_only_files: [] };
+const noTests = {
+  test_only_dirs: [],
+  test_only_packages: [],
+  test_only_files: [],
+  own_test_only_dirs: [],
+};
 
 test('a leaf change selects only the leaf', () => {
   assert.deepEqual(select(['services/leaf/src/index.ts']), {
@@ -45,6 +54,7 @@ test('a leaf change selects only the leaf', () => {
     reasons: [],
     full_checks: [],
     dirs: ['services/leaf'],
+    deploy_dirs: ['services/leaf'],
     packages: ['leaf'],
     ...noTests,
   });
@@ -58,6 +68,34 @@ test('a web .env change selects ai-gateway, which builds with those files', () =
     references: [],
   });
   assert.ok(result.packages.includes('ai-gateway'));
+  assert.ok(result.deploy_dirs.includes('apps/ai-gateway'));
+});
+
+test('a Worker config change in any workspace selects the STS and UTS repository suites', () => {
+  const workers = [
+    ...items,
+    workspace('cloudflare-sts', 'services/sts'),
+    workspace('cloudflare-uts', 'services/uts'),
+    workspace('o11y', 'services/o11y'),
+  ];
+  const run = changedFiles =>
+    selectAffected({ items: workers, changedFiles, dependencyDirs: [], references: [] });
+  for (const [file, expectedDeploy] of [
+    ['services/o11y/wrangler.jsonc', ['services/o11y']],
+    ['services/o11y/worker/wrangler.jsonc', ['services/o11y']],
+    ['services/o11y/wrangler.test.jsonc', []],
+    ['services/leaf/wrangler.json', ['services/leaf']],
+    ['services/agent/wrapper/wrangler.toml', ['services/agent', 'services/agent/wrapper']],
+  ]) {
+    const result = run([file]);
+    assert.ok(result.dirs.includes('services/sts'), file);
+    assert.ok(result.dirs.includes('services/uts'), file);
+    assert.deepEqual(result.deploy_dirs, expectedDeploy, file);
+  }
+  // Editing STS's own wrangler config or policy still deploys STS (and not UTS).
+  assert.deepEqual(run(['services/sts/wrangler.jsonc']).deploy_dirs, ['services/sts']);
+  assert.deepEqual(run(['services/sts/policy/o11y.yaml']).deploy_dirs, ['services/sts']);
+  assert.deepEqual(run(['services/o11y/src/index.ts']).dirs, ['services/o11y']);
 });
 
 test('a change reaches workspace dependents and relative-import readers', () => {
@@ -88,19 +126,57 @@ test('documentation and unchecked root paths select nothing', () => {
     'services/leaf/README.md',
     'docs/a.ts',
     '.github/workflows/deploy.yml',
-    'dev/a.ts',
   ]) {
     assert.deepEqual(select([file]).dirs, [], file);
   }
 });
 
 test('a root path read by a workspace selects its reader', () => {
-  assert.deepEqual(select(['tools/shared/setup.ts']).packages, ['leaf']);
-  assert.deepEqual(select(['scripts/web-env/plan.ts']).packages, [
-    '@kilocode/trpc',
-    'kilo-app',
-    'web',
-  ]);
+  const result = select(['tools/shared/setup.ts']);
+  assert.deepEqual(result.packages, ['leaf']);
+  assert.deepEqual(result.deploy_dirs, ['services/leaf']);
+});
+
+test('the shared tool helpers are attributed to the app that runs them', () => {
+  // `i18n-leftover` runs the catalog, class and walk checks that read these
+  // helpers. Without the `tools/lib` entry in `OWNED` the path selects every
+  // workspace instead, which still reports `mobile: true` and runs the suite
+  // this attribution exists to scope.
+  assert.deepEqual(select(['tools/lib/source-files.mjs']).packages, ['kilo-app']);
+  assert.deepEqual(select(['tools/lib/catalogs.mjs']).packages, ['kilo-app']);
+});
+
+test('the dev scripts the web typecheck reads select the web workspace', () => {
+  // `dev/tsconfig.json` is one of the programs the web typecheck group runs, so a
+  // change to the program or to a file it includes selects that group. The shared
+  // fixture's readers widen `dirs`, so the attribution itself is checked
+  // against the web workspace alone.
+  const attributed = file =>
+    selectAffected({
+      items: [workspace('web', 'apps/web')],
+      changedFiles: [file],
+      dependencyDirs: [],
+      references: [],
+    });
+  for (const file of ['dev/discord-gateway-cron.ts', 'dev/tsconfig.json']) {
+    const selection = attributed(file);
+    assert.deepEqual(selection.dirs, ['apps/web'], file);
+    assert.deepEqual(
+      selectGroups({
+        full_checks: selection.full_checks,
+        dirs: selection.dirs,
+        packages: selection.packages,
+      }),
+      { typecheck_groups: ['web'], lint_groups: ['web'] },
+      file
+    );
+  }
+  assert.deepEqual(selectGroups(select(['dev/discord-gateway-cron.ts'])).typecheck_groups, ['web']);
+  // No program covers the `dev/` subtrees, a file that is not TypeScript, or a
+  // second tsconfig beside the program.
+  for (const file of ['dev/local/infra-env.ts', 'dev/grafana/a.json', 'dev/tsconfig.probe.json']) {
+    assert.deepEqual(select([file]).dirs, [], file);
+  }
 });
 
 test('an unattributable or global change selects everything', () => {
@@ -133,6 +209,7 @@ test('a single-package build action selects its package and that package readers
       reasons: [],
       full_checks: [],
       dirs: ['apps/mobile', 'packages/trpc'],
+      deploy_dirs: ['apps/mobile', 'packages/trpc'],
       packages: ['@kilocode/trpc', 'kilo-app'],
       ...noTests,
     });
@@ -145,10 +222,10 @@ test('a single-package build action selects its package and that package readers
     assert.deepEqual(select([file]).dirs, ['apps/mobile', 'packages/harness-sdk'], file);
   }
   // The trpc rows run only on a full check, so the key change starts no
-  // typecheck row; the rest lint group still covers every workspace it lints.
+  // typecheck row; the packages lint group still covers every workspace it lints.
   assert.deepEqual(selectGroups(select(['scripts/trpc-declaration-key.mjs'])), {
     typecheck_groups: [],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
 });
 
@@ -176,6 +253,7 @@ test('a check script change runs only that check everywhere', () => {
     reasons: [],
     full_checks: ['lint'],
     dirs: [],
+    deploy_dirs: [],
     packages: [],
     ...noTests,
   });
@@ -201,6 +279,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
         reasons: [],
         full_checks: ['lint'],
         dirs: [],
+        deploy_dirs: [],
         packages: [],
         ...noTests,
       },
@@ -208,7 +287,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
     );
     assert.deepEqual(
       selectGroups(result),
-      { typecheck_groups: [], lint_groups: ['trpc', 'rest'] },
+      { typecheck_groups: [], lint_groups: ['trpc', 'web', 'packages', 'services'] },
       file
     );
   }
@@ -232,6 +311,7 @@ test('a formatter config change selects no check', () => {
     reasons: [],
     full_checks: [],
     dirs: [],
+    deploy_dirs: [],
     packages: [],
     ...noTests,
   });
@@ -256,14 +336,14 @@ test('a selection that affects the extension leaves both trpc rows out', () => {
   };
   assert.deepEqual(groups(reachedFromMobile), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['web', 'packages'],
   });
   assert.deepEqual(
     groups({
       dirs: ['apps/extension', 'packages/trpc'],
       packages: ['@kilocode/trpc', 'kilo-extension'],
     }),
-    { typecheck_groups: [], lint_groups: ['rest'] }
+    { typecheck_groups: [], lint_groups: ['packages'] }
   );
 });
 
@@ -274,45 +354,81 @@ test('a full check keeps every group, including both trpc rows', () => {
       dirs: ['apps/extension', 'apps/mobile', 'apps/web'],
       packages: ['kilo-app', 'kilo-extension', 'web'],
     }),
-    { typecheck_groups: ['web', 'trpc', 'packages'], lint_groups: ['trpc', 'rest'] }
+    {
+      typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+      lint_groups: ['trpc', 'web', 'packages', 'services'],
+    }
   );
 });
 
 test('a check-script change keeps that check full and leaves the other quiet', () => {
   assert.deepEqual(groups({ full_checks: ['typecheck'] }), {
-    typecheck_groups: ['web', 'trpc', 'packages'],
+    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: [],
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'rest'],
+    lint_groups: ['trpc', 'web', 'packages', 'services'],
   });
 });
 
 test('a partial selection keeps only the groups its workspaces need', () => {
   assert.deepEqual(groups({ packages: ['web'], dirs: ['apps/web'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['web'],
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
+  const dbGroup = packageTypecheckGroupsForRepository()['packages-1'].includes('@kilocode/db')
+    ? 'packages-1'
+    : 'packages-2';
   assert.deepEqual(groups({ packages: ['@kilocode/db'], dirs: ['packages/db'] }), {
-    typecheck_groups: ['packages'],
-    lint_groups: ['rest'],
+    typecheck_groups: [dbGroup],
+    lint_groups: ['packages'],
   });
   // @kilocode/trpc is built by the trpc-declarations producer, and kilo-app
   // typechecks and lints in kilo-app CI: neither selects a typecheck row, and
-  // only the trpc package's own sources reach the rest lint group.
+  // only the trpc package's own sources reach the packages lint group.
   assert.deepEqual(groups({ packages: ['@kilocode/trpc'], dirs: ['packages/trpc'] }), {
     typecheck_groups: [],
-    lint_groups: ['rest'],
+    lint_groups: ['packages'],
   });
   assert.deepEqual(groups({ packages: ['kilo-app'], dirs: ['apps/mobile'] }), {
     typecheck_groups: [],
     lint_groups: [],
   });
+  assert.deepEqual(groups({ dirs: ['services/leaf'] }), {
+    typecheck_groups: [],
+    lint_groups: ['services'],
+  });
+  assert.deepEqual(groups({ dirs: ['services/leaf', 'packages/db'] }), {
+    typecheck_groups: [],
+    lint_groups: ['packages', 'services'],
+  });
+});
+
+test('the lint groups cover every workspace exactly once', () => {
+  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services']);
+  const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
+  const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
+  for (const dir of dirs) {
+    const group = lintGroupForWorkspace(dir);
+    assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
+    byGroup.get(group).push(dir);
+  }
+  assert.deepEqual(
+    [...byGroup.values()].flat().sort(),
+    [...dirs].sort(),
+    'the groups cover every workspace once with no gap'
+  );
+  assert.deepEqual(byGroup.get('trpc'), ['apps/mobile', 'apps/extension']);
+  assert.deepEqual(byGroup.get('web'), ['apps/web']);
+  assert.ok(byGroup.get('packages').every(dir => !dir.startsWith('services/')));
+  assert.ok(byGroup.get('services').every(dir => dir.startsWith('services/')));
+  assert.ok(byGroup.get('services').includes('services/agent/wrapper'));
+  assert.deepEqual(groups({ full_checks: ['lint'] }).lint_groups, LINT_GROUPS);
 });
 
 test('the groups mode prints the groups for a selection on standard input', () => {
@@ -331,8 +447,26 @@ test('the groups mode prints the groups for a selection on standard input', () =
     encoding: 'utf8',
   });
   assert.deepEqual(JSON.parse(full), {
-    typecheck_groups: ['web', 'trpc', 'packages'],
-    lint_groups: ['trpc', 'rest'],
+    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+    lint_groups: ['trpc', 'web', 'packages', 'services'],
+  });
+});
+
+test('the packages typecheck groups partition sorted package names alternately', () => {
+  const partitioned = packageTypecheckGroups([
+    'z-package',
+    'web',
+    'b-package',
+    'a-package',
+    '@kilocode/trpc',
+    'kilo-extension',
+    'kilo-app',
+    '@kilocode/storybook',
+    'c-package',
+  ]);
+  assert.deepEqual(partitioned, {
+    'packages-1': ['a-package', 'c-package'],
+    'packages-2': ['b-package', 'z-package'],
   });
 });
 
@@ -343,6 +477,7 @@ test('dependency manifest changes select the workspaces whose dependencies chang
       reasons: [],
       full_checks: [],
       dirs: ['services/leaf'],
+      deploy_dirs: ['services/leaf'],
       packages: ['leaf'],
       ...noTests,
     });
@@ -371,6 +506,7 @@ test('a dependency patch selects the workspaces that carry it', () => {
     reasons: [],
     full_checks: [],
     dirs: ['apps/mobile'],
+    deploy_dirs: ['apps/mobile'],
     packages: ['kilo-app'],
     ...noTests,
   });
@@ -451,6 +587,8 @@ test('a file inside a workspace selects it, including a test file', () => {
     // workspace keeps its own checks and selects no reader.
     assert.deepEqual(result.dirs, [dir], file);
     assert.deepEqual(result.test_only_dirs, [], file);
+    // Nothing but its own test files changed, so a build consumer can skip it.
+    assert.deepEqual(result.own_test_only_dirs, [dir], file);
   }
 });
 
@@ -469,6 +607,9 @@ test('a test-only change keeps the full selection for a workspace without tests'
     references: [],
   });
   assert.deepEqual(result.packages, ['consumer', 'host', 'host-part']);
+  // A workspace without a test script keeps the fan-out, so it is not a
+  // skip-able test-only workspace either.
+  assert.deepEqual(result.own_test_only_dirs, []);
 });
 
 test('a test file beside a source file in the same workspace keeps the fan-out', () => {
@@ -495,6 +636,9 @@ test('a test-only workspace that reads a changed workspace still selects its rea
     references: [],
   });
   assert.deepEqual(result.packages, ['a', 'b', 'c']);
+  // `b` entered the selection through its test file but reads a changed
+  // workspace, so its build is not test-only.
+  assert.deepEqual(result.own_test_only_dirs, []);
 });
 
 test('a test-only change does not run a reader test that reads other files', () => {
@@ -507,6 +651,7 @@ test('a test-only change does not run a reader test that reads other files', () 
   });
   assert.deepEqual(testOnly.dirs, ['apps/mobile']);
   assert.deepEqual(testOnly.test_only_dirs, []);
+  assert.deepEqual(testOnly.own_test_only_dirs, ['apps/mobile']);
   // The workspace-level read rule stays for a change that is not test-only.
   const source = selectAffected({
     items: dataItems,
@@ -563,10 +708,13 @@ test('a test that reads another workspace as data runs only its tests', () => {
     reasons: [],
     full_checks: [],
     dirs: ['apps/mobile'],
+    deploy_dirs: ['apps/mobile'],
     packages: ['kilo-app'],
     test_only_dirs: ['services/leaf'],
     test_only_packages: ['leaf'],
     test_only_files: ['services/leaf/src/slash-commands.test.ts'],
+    // apps/mobile changed a source file, so it is not a test-only workspace.
+    own_test_only_dirs: [],
   });
   for (const file of ['services/leaf/src/__tests__/copy.ts', 'services/leaf/src/copy.spec.tsx']) {
     const result = selectData(['apps/mobile/README.md'], [[file, 'apps/mobile/README.md', true]]);
@@ -670,4 +818,328 @@ test('commented imports keep the reader and its dependents fully affected', () =
     assert.deepEqual(result.packages, ['kilo-app', 'leaf', 'leaf-reader'], text);
     assert.deepEqual(result.test_only_dirs, [], text);
   }
+});
+
+test('deploy_dirs excludes test-file imports and test-only changes while keeping runtime imports', () => {
+  const repoItems = [
+    workspace('@kilocode/web-shared', 'packages/web-shared'),
+    workspace('@kilocode/worker-utils', 'packages/worker-utils'),
+    workspace('cloudflare-uts', 'services/uts'),
+    workspace('kilo-mcp', 'services/kilo-mcp'),
+  ];
+  const repoRefs = [
+    [
+      'services/uts/test/runtime/bot-token.test.ts',
+      'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access',
+      false,
+    ],
+    ['services/kilo-mcp/src/auth.ts', 'packages/worker-utils/src/cloud-agent-authority', false],
+    ['services/uts/test/runtime/root-import.test.ts', 'tools/fixtures', false],
+  ];
+  const run = changedFiles =>
+    selectAffected({ items: repoItems, changedFiles, dependencyDirs: [], references: repoRefs });
+
+  // A test-only cross-workspace module import keeps CI checks on services/uts,
+  // but does not select services/uts for deployment.
+  const webShared = run(['packages/web-shared/src/lib/ai-gateway/openai-chatgpt/routing.ts']);
+  assert.deepEqual(webShared.dirs, ['packages/web-shared', 'services/uts']);
+  assert.deepEqual(webShared.deploy_dirs, ['packages/web-shared']);
+
+  // A non-test relative module import keeps the reader in both dirs and deploy_dirs.
+  const workerUtils = run(['packages/worker-utils/src/cloud-agent-authority.ts']);
+  assert.deepEqual(workerUtils.dirs, ['packages/worker-utils', 'services/kilo-mcp']);
+  assert.deepEqual(workerUtils.deploy_dirs, ['packages/worker-utils', 'services/kilo-mcp']);
+
+  // A test-only edit inside a workspace stays out of deploy_dirs.
+  const testOnly = run(['services/uts/test/runtime/bot-token.test.ts']);
+  assert.deepEqual(testOnly.dirs, ['services/uts']);
+  assert.deepEqual(testOnly.own_test_only_dirs, ['services/uts']);
+  assert.deepEqual(testOnly.deploy_dirs, []);
+
+  // A test-file module import of a root path selects CI checks, not deploy_dirs.
+  const rootImport = run(['tools/fixtures/config.ts']);
+  assert.deepEqual(rootImport.dirs, ['services/uts']);
+  assert.deepEqual(rootImport.deploy_dirs, []);
+
+  // A global input widens deploy_dirs alongside dirs.
+  const globalChange = run(['package.json']);
+  assert.equal(globalChange.full, true);
+  assert.deepEqual(globalChange.deploy_dirs, globalChange.dirs);
+});
+
+const closure = (files, workspaces = []) => ({ files, workspaces });
+const graphItems = [
+  workspace('@kilocode/db', 'packages/db'),
+  workspace('@kilocode/worker-utils', 'packages/worker-utils'),
+  workspace('@kilocode/trpc', 'packages/trpc', { '@kilocode/db': 'workspace:*' }),
+  workspace('web', 'apps/web', { '@kilocode/db': 'workspace:*' }),
+  workspace('cloud-agent-next', 'services/cloud-agent-next', {
+    '@kilocode/worker-utils': 'workspace:*',
+  }),
+  workspace('sandbox-egress', 'services/sandbox-egress', {
+    '@kilocode/worker-utils': 'workspace:*',
+  }),
+  workspace('cloudflare-sts', 'services/sts'),
+  workspace('cloudflare-uts', 'services/uts'),
+  workspace('kilo-chat', 'services/kilo-chat', { 'cloudflare-sts': 'workspace:*' }),
+  workspace('session-sync', 'services/session-sync', { 'cloudflare-sts': 'workspace:*' }),
+];
+const graphReferences = [
+  ['apps/web/tsconfig.json', 'services/cloud-agent-next/src/shared', true],
+  ['packages/trpc/tsconfig.json', 'services/cloud-agent-next/src/shared', true],
+  ['packages/trpc/src/index.ts', 'apps/web/src/routers/root-router', false],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/stack-proxy',
+    true,
+  ],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/proxy-claim',
+    true,
+  ],
+  [
+    'services/cloud-agent-next/deploy/aws/ec2-image/build-bundle.mjs',
+    'services/sandbox-egress/src/proxy-updater',
+    true,
+  ],
+  ['services/sts/test/worker/policy.test.ts', 'apps/web/src/production-secret-names', false],
+  ['services/sts/test/worker/uts-policy.test.ts', 'services/uts/src/secret-names', false],
+  [
+    'services/uts/test/repo/worker-configs.test.ts',
+    'apps/web/src/lib/auth/webauthn-related-origins',
+    false,
+  ],
+  ['services/cloud-agent-next/vitest.config.ts', 'apps/web/src', true],
+  [
+    'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts',
+    'apps/web/src/lib/active-sessions-list',
+    false,
+  ],
+];
+const graphClosures = {
+  'services/cloud-agent-next/src/shared': closure(
+    ['services/cloud-agent-next/src/shared/protocol.ts'],
+    ['packages/worker-utils']
+  ),
+  'apps/web/src/routers/root-router': closure(
+    ['apps/web/src/routers/root-router.ts'],
+    ['packages/db']
+  ),
+  'services/sandbox-egress/src/stack-proxy': closure([
+    'services/sandbox-egress/src/stack-proxy.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'services/sandbox-egress/src/proxy-claim': closure([
+    'services/sandbox-egress/src/proxy-claim.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'services/sandbox-egress/src/proxy-updater': closure([
+    'services/sandbox-egress/src/proxy-updater.ts',
+    'services/sandbox-egress/src/http-message.ts',
+  ]),
+  'apps/web/src/production-secret-names': closure(['apps/web/src/production-secret-names.ts']),
+  'services/uts/src/secret-names': closure(['services/uts/src/secret-names.ts']),
+  'apps/web/src/lib/auth/webauthn-related-origins': closure([
+    'apps/web/src/lib/auth/webauthn-related-origins.ts',
+  ]),
+  'apps/web/src/lib/active-sessions-list': closure(
+    ['apps/web/src/lib/active-sessions-list.ts'],
+    ['packages/db']
+  ),
+};
+const graphSelect = changedFiles =>
+  selectAffected({
+    items: graphItems,
+    changedFiles,
+    dependencyDirs: [],
+    references: graphReferences,
+    targetClosures: graphClosures,
+  });
+
+test('scoped relative references trigger only on their target closure', () => {
+  const unrelated = graphSelect(['apps/web/src/lib/unrelated.ts']);
+  assert.equal(unrelated.full, false);
+  assert.ok(unrelated.dirs.includes('apps/web'));
+  assert.ok(!unrelated.dirs.includes('services/sts'));
+  assert.ok(!unrelated.dirs.includes('services/uts'));
+  assert.ok(!unrelated.dirs.includes('services/kilo-chat'));
+  assert.ok(!unrelated.dirs.includes('services/session-sync'));
+
+  const secret = graphSelect(['apps/web/src/production-secret-names.ts']);
+  assert.ok(secret.dirs.includes('apps/web'));
+  assert.ok(secret.dirs.includes('services/sts'));
+  assert.ok(!secret.dirs.includes('services/uts'));
+  assert.ok(!secret.dirs.includes('services/kilo-chat'));
+  assert.ok(!secret.dirs.includes('services/session-sync'));
+  assert.ok(!secret.deploy_dirs.includes('services/sts'));
+
+  const utsSecret = graphSelect(['services/uts/src/secret-names.ts']);
+  assert.ok(utsSecret.dirs.includes('services/uts'));
+  assert.ok(utsSecret.dirs.includes('services/sts'));
+  assert.ok(!utsSecret.dirs.includes('services/kilo-chat'));
+  assert.ok(!utsSecret.dirs.includes('services/session-sync'));
+  assert.ok(!utsSecret.deploy_dirs.includes('services/sts'));
+
+  const origins = graphSelect(['apps/web/src/lib/auth/webauthn-related-origins.ts']);
+  assert.ok(origins.dirs.includes('apps/web'));
+  assert.ok(origins.dirs.includes('services/uts'));
+  assert.ok(!origins.dirs.includes('services/sts'));
+});
+
+test('a sandbox-egress proxy dependency reaches cloud-agent-next alone', () => {
+  const result = graphSelect(['services/sandbox-egress/src/http-message.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
+  assert.deepEqual(result.deploy_dirs, ['services/cloud-agent-next', 'services/sandbox-egress']);
+  for (const dir of [
+    'apps/web',
+    'packages/trpc',
+    'services/sts',
+    'services/uts',
+    'services/kilo-chat',
+    'services/session-sync',
+  ]) {
+    assert.ok(!result.dirs.includes(dir), dir);
+  }
+});
+
+test('a cloud-agent-next shared change reaches web and trpc readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/src/shared/protocol.ts']);
+  for (const dir of ['apps/web', 'packages/trpc', 'services/cloud-agent-next']) {
+    assert.ok(result.dirs.includes(dir), dir);
+  }
+  assert.deepEqual(result.deploy_dirs, ['apps/web', 'packages/trpc', 'services/cloud-agent-next']);
+});
+
+test('an unrelated cloud-agent-next file does not reach its shared readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/src/byoc/aws.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next']);
+  assert.deepEqual(result.deploy_dirs, ['services/cloud-agent-next']);
+});
+
+test('an unresolved target closure fails closed to the whole workspace edge', () => {
+  const failItems = [
+    workspace('provider', 'services/provider'),
+    workspace('consumer', 'services/consumer'),
+    workspace('consumer-reader', 'services/consumer-reader', { consumer: 'workspace:*' }),
+  ];
+  const failReferences = [['services/consumer/src/index.ts', 'services/provider/src/entry', false]];
+  const resolved = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: {
+      'services/provider/src/entry': closure(['services/provider/src/entry.ts']),
+    },
+  });
+  assert.deepEqual(resolved.dirs, ['services/provider']);
+  const failed = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: { 'services/provider/src/entry': null },
+  });
+  assert.deepEqual(failed.dirs, [
+    'services/consumer',
+    'services/consumer-reader',
+    'services/provider',
+  ]);
+  assert.deepEqual(failed.deploy_dirs, [
+    'services/consumer',
+    'services/consumer-reader',
+    'services/provider',
+  ]);
+});
+
+test('an unresolved test-only reference keeps its workspace narrow', () => {
+  const failItems = [
+    workspace('provider', 'services/provider'),
+    workspace('specs', 'services/specs'),
+    workspace('specs-reader', 'services/specs-reader', { specs: 'workspace:*' }),
+  ];
+  const failReferences = [['services/specs/src/dep.test.ts', 'services/provider/src/entry', false]];
+  const result = selectAffected({
+    items: failItems,
+    changedFiles: ['services/provider/src/unrelated.ts'],
+    dependencyDirs: [],
+    references: failReferences,
+    targetClosures: { 'services/provider/src/entry': null },
+  });
+  assert.deepEqual(result.dirs, ['services/provider', 'services/specs']);
+  assert.deepEqual(result.deploy_dirs, ['services/provider']);
+  assert.ok(!result.dirs.includes('services/specs-reader'));
+});
+
+test('a test runner config change never reaches deployment or readers', () => {
+  const result = graphSelect(['services/cloud-agent-next/vitest.config.ts']);
+  assert.deepEqual(result.dirs, ['services/cloud-agent-next']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.own_test_only_dirs, ['services/cloud-agent-next']);
+});
+
+test('deleted files, manifests, and test-named closure files trigger scoped edges', () => {
+  const delResult = selectAffected({
+    items: graphItems,
+    changedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    deletedFiles: ['services/cloud-agent-next/src/deleted-impl.ts'],
+    dependencyDirs: [],
+    references: graphReferences,
+    targetClosures: graphClosures,
+  });
+  assert.ok(delResult.dirs.includes('apps/web'));
+
+  const pkgResult = graphSelect(['services/cloud-agent-next/package.json']);
+  assert.ok(pkgResult.dirs.includes('apps/web'));
+
+  const testFixtureItems = [
+    workspace('provider', 'services/provider', {}, {}),
+    workspace('consumer', 'services/consumer'),
+  ];
+  const fixtureResult = selectAffected({
+    items: testFixtureItems,
+    changedFiles: ['services/provider/src/__tests__/fixture.ts'],
+    dependencyDirs: [],
+    references: [
+      ['services/consumer/src/a.test.ts', 'services/provider/src/__tests__/fixture', false],
+    ],
+    targetClosures: {
+      'services/provider/src/__tests__/fixture': closure([
+        'services/provider/src/__tests__/fixture.ts',
+      ]),
+    },
+  });
+  assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
+});
+
+test('unknown-closure fallback propagates cross-workspace test-named edits without breaking same-workspace test-only narrowing', () => {
+  const items = [
+    workspace('provider', 'services/provider', {}, { test: 'node --test' }),
+    workspace('consumer', 'services/consumer', {}, { test: 'node --test' }),
+  ];
+
+  // Cross-workspace unknown closure (e.g. dir/package.json): a test-named file
+  // inside provider must reach a non-test consumer for both checks and deploy.
+  const crossResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/feature/__tests__/helper.cjs'],
+    dependencyDirs: [],
+    references: [['services/consumer/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.ok(crossResult.dirs.includes('services/consumer'));
+  assert.ok(crossResult.deploy_dirs.includes('services/consumer'));
+
+  // Same-workspace relative import: changing only a test file inside provider
+  // must keep provider out of deploy_dirs and inside own_test_only_dirs.
+  const sameResult = selectAffected({
+    items,
+    changedFiles: ['services/provider/src/other.test.ts'],
+    dependencyDirs: [],
+    references: [['services/provider/src/index.ts', 'services/provider/src/feature', false]],
+    targetClosures: {},
+  });
+  assert.deepEqual(sameResult.deploy_dirs, []);
+  assert.deepEqual(sameResult.own_test_only_dirs, ['services/provider']);
 });

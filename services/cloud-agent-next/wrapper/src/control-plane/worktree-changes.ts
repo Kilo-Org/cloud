@@ -20,7 +20,7 @@ import {
   refreshChangesRemotes,
   WorktreeGitError,
 } from '../control/worktree-git-operations.js';
-import { runDirectoryOperation } from '../control/worktree-operations.js';
+import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
 import { captureRootSnapshots } from './root-changes.js';
 import { managedGitHubPreparationGitArgs } from './repository-preparation.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
@@ -172,7 +172,7 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
         }
       });
     } catch (error) {
-      if (messageOf(error) === 'worktree_deleting') {
+      if (error instanceof WorktreeDeletingError) {
         deps.emit(fail(requestId, 'not_ready', 'Session directory is not attached', false));
         return;
       }

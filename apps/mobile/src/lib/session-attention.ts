@@ -24,9 +24,19 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
  * existing navigation to the session detail.
  *
  * The encrypted KV is loaded lazily so the synchronous store API stays free
- * of the native SQLCipher chain (and importable in node tests). Until
- * hydration completes the store is empty, so badges render from server status
- * alone; a restored ack then suppresses its raise.
+ * of the native SQLCipher chain (and importable in node tests). Beside the
+ * entries the store publishes one hydration phase: `loading` from module init
+ * until the KV read settles, `ready` once the persisted entries (or a
+ * genuinely empty store) are readable, and `failed` when the KV is
+ * unavailable, the read rejects, or the blob does not parse. Consumers hold
+ * their needs-input affordance while the phase is `loading`: an unloaded store
+ * answers "not acked" for every raise, so drawing then would show a badge for
+ * a raise the person already dismissed and withdraw it a moment later. A
+ * `failed` phase is settled — it is never retried and never hangs — so
+ * consumers stop holding, and it answers exactly as `ready` does: an ack this
+ * run recorded still hides its raise, and with no ack the badge derives from
+ * the server status. Failing that way can add a badge the person dismissed,
+ * but it can never suppress a genuine raise.
  *
  * No backend or tRPC imports: this is a mobile-local module so the web client
  * can keep its own copy. The one shared import is the pure timestamp reader,
@@ -79,29 +89,74 @@ export function sameRaise(a: string | null, b: string | null): boolean {
 }
 
 /**
- * One durable ack entry. `sessionId` is the map key and is added to the
- * persisted form at serialization time.
- *
- * `raiseId` names the raise the user answered (`statusUpdatedAt ?? status`), so
- * the ack can only ever suppress that raise. A null `raiseId` only appears in a
- * blob written before acks carried a raise; hydration drops those.
- * `ackedAt === null` marks a cleared ack (a same-session re-raise replaced
- * the raise and cleared the ack so the badge returns).
+ * What an ack names: the raise the person answered, or only the kind of raise
+ * it was.
  */
-type AttentionEntry = {
+type AckIdentity =
+  | { readonly kind: 'raise'; readonly raiseId: string }
+  | { readonly kind: 'status'; readonly status: string };
+
+/**
+ * True when a raise id dates at or before `ackedAt`. A raise id that is not a
+ * timestamp says nothing about order, so it answers false.
+ */
+function orderedAtOrBefore(raiseId: string | null, ackedAt: number): boolean {
+  if (raiseId === null) {
+    return false;
+  }
+  const at = parseTimestamp(raiseId).getTime();
+  return !Number.isNaN(at) && at <= ackedAt;
+}
+
+/** True when a raise id is not a timestamp, which is what "the status alone" is written as. */
+function isUndatedRaise(raiseId: string | null): boolean {
+  return raiseId === null || Number.isNaN(parseTimestamp(raiseId).getTime());
+}
+
+/**
+ * One durable entry: the answer a person gave, or the raise a re-raise cleared.
+ *
+ * `answered` names what the answer was about. A `raise` identity suppresses
+ * that raise only; a `status` identity names the kind of raise the person
+ * answered when the surface that answered carried no row time.
+ * `expiresAt === null` only appears in a blob written before acks expired, and
+ * those are kept.
+ */
+type AttentionEntry =
+  | {
+      readonly kind: 'acked';
+      readonly answered: AckIdentity;
+      readonly status: string | null;
+      readonly ackedAt: number;
+      readonly expiresAt: number | null;
+    }
+  | { readonly kind: 'cleared'; readonly raiseId: string | null; readonly status: string | null };
+
+/** The flat shape the blob stores, and the shape the old type had. */
+type PersistedAttentionEntry = {
+  sessionId: string;
   raiseId: string | null;
   status: string | null;
   ackedAt: number | null;
   expiresAt: number | null;
 };
 
-/** Serialized shape: one entry per session, `sessionId` included. */
-type PersistedAttentionEntry = AttentionEntry & { sessionId: string };
+/**
+ * The one hydration phase the store publishes beside its entries.
+ *
+ * `loading` — module init until the KV read settles.
+ * `ready` — the read completed: persisted entries applied, or genuinely empty.
+ * `failed` — the KV is unavailable, the read rejected, or the blob does not
+ * parse. Settled: never retried, so consumers must not wait on it; they fail
+ * open instead.
+ */
+export type SessionAttentionHydration = 'loading' | 'ready' | 'failed';
 
 type AttentionStore = {
   listeners: Set<() => void>;
   entries: Map<string, AttentionEntry>;
   revision: number;
+  hydration: SessionAttentionHydration;
 };
 
 const STORE_KEY = '__kiloSessionAttentionStore__';
@@ -110,6 +165,7 @@ const store: AttentionStore = (globalScope[STORE_KEY] ??= {
   listeners: new Set<() => void>(),
   entries: new Map<string, AttentionEntry>(),
   revision: 0,
+  hydration: 'loading',
 });
 
 // ── Encrypted KV (lazy) ─────────────────────────────────────────────────────
@@ -140,10 +196,26 @@ async function loadKv(): Promise<AttentionKv | null> {
 
 // ── Persistence ─────────────────────────────────────────────────────────────
 
+/**
+ * The flat entry the blob stores: the shape a reader of an older build wrote
+ * and the one this build reads back.
+ */
+function projectedEntry(entry: AttentionEntry): Omit<PersistedAttentionEntry, 'sessionId'> {
+  if (entry.kind === 'cleared') {
+    return { raiseId: entry.raiseId, status: entry.status, ackedAt: null, expiresAt: null };
+  }
+  return {
+    raiseId: entry.answered.kind === 'raise' ? entry.answered.raiseId : entry.answered.status,
+    status: entry.status,
+    ackedAt: entry.ackedAt,
+    expiresAt: entry.expiresAt,
+  };
+}
+
 function serializeEntries(): string {
   const entries: PersistedAttentionEntry[] = [];
   for (const [sessionId, entry] of store.entries) {
-    entries.push({ sessionId, ...entry });
+    entries.push({ sessionId, ...projectedEntry(entry) });
   }
   return JSON.stringify(entries);
 }
@@ -188,36 +260,94 @@ function parseEntries(raw: string): PersistedAttentionEntry[] | null {
   }
 }
 
-function applyHydratedEntries(raw: string): boolean {
+/** What a stored blob did to the in-memory entries. */
+type HydrationApply = 'applied' | 'unchanged' | 'invalid';
+
+function applyHydratedEntries(raw: string): HydrationApply {
   const entries = parseEntries(raw);
   if (!entries) {
-    return false;
+    return 'invalid';
   }
   const now = Date.now();
-  // An ack that names no raise (written before acks carried one) suppresses
-  // nothing: dropping it keeps a raise the user has not answered visible.
-  const fresh = entries.filter(
-    entry => entry.raiseId !== null && (entry.expiresAt === null || entry.expiresAt > now)
-  );
   let applied = false;
-  for (const entry of fresh) {
-    // A mutation that landed after hydration began must win over the stale
-    // persisted entry: a present in-memory entry means this session already
-    // changed this run, so the persisted snapshot is out of date.
-    if (!store.entries.has(entry.sessionId)) {
-      store.entries.set(entry.sessionId, {
-        raiseId: entry.raiseId,
-        status: entry.status,
-        ackedAt: entry.ackedAt,
-        expiresAt: entry.expiresAt,
-      });
+  for (const entry of entries) {
+    const raiseId = entry.raiseId;
+    const live = entry.expiresAt === null || entry.expiresAt > now;
+    /* A mutation that landed after hydration began must win over the stale
+       persisted entry: a present in-memory entry means this session already
+       changed this run, so the persisted snapshot is out of date. An ack that
+       names no raise (written before acks carried one) suppresses nothing. */
+    const fresh = raiseId !== null && !store.entries.has(entry.sessionId);
+    if (fresh && live) {
+      store.entries.set(entry.sessionId, hydratedEntry(entry, raiseId));
       applied = true;
     }
   }
-  return applied;
+  return applied ? 'applied' : 'unchanged';
+}
+
+/** The one entry a stored row describes: a cleared raise, or the answer it recorded. */
+function hydratedEntry(entry: PersistedAttentionEntry, raiseId: string): AttentionEntry {
+  if (entry.ackedAt === null) {
+    return { kind: 'cleared', raiseId, status: entry.status };
+  }
+  return {
+    kind: 'acked',
+    /* A row whose raise id is its status was answered from a surface with no
+       row time: it names the kind of raise, not the raise. */
+    answered:
+      raiseId === entry.status ? { kind: 'status', status: raiseId } : { kind: 'raise', raiseId },
+    status: entry.status,
+    ackedAt: entry.ackedAt,
+    expiresAt: entry.expiresAt,
+  };
 }
 
 let hydrationPromise: Promise<void> | null = null;
+
+// Dev-only: a bundle-time delay so the loading window is observable on a
+// device (`EXPO_PUBLIC_*` is inlined by Metro, so the value is baked into the
+// bundle and never read at runtime). Default 0 keeps the shipped timing; a
+// value that is not a positive finite number is ignored.
+const configuredHydrationDelayMs = __DEV__
+  ? Number(process.env.EXPO_PUBLIC_SESSION_ATTENTION_HYDRATION_DELAY_MS ?? 0)
+  : 0;
+const devHydrationDelayMs =
+  Number.isFinite(configuredHydrationDelayMs) && configuredHydrationDelayMs > 0
+    ? configuredHydrationDelayMs
+    : 0;
+
+/**
+ * Settle the hydration phase, bumping the revision when the phase changed — or
+ * when the same settle also changed the entries, so a restored ack still
+ * notifies subscribers exactly once.
+ */
+function settleHydration(next: SessionAttentionHydration, entriesChanged = false): void {
+  const changed = store.hydration !== next;
+  store.hydration = next;
+  if (!changed && !entriesChanged) {
+    return;
+  }
+  // Restored acks (and the settled phase itself) change badge decisions:
+  // notify subscribers so rows re-render and re-evaluate `isAttentionAcked`.
+  bumpRevision();
+}
+
+/** The one persisted read: the stored blob, the absence of one, or a failed read. */
+type PersistedRead =
+  | { readonly kind: 'read'; readonly raw: string | null }
+  | { readonly kind: 'error' };
+
+async function readPersistedEntries(kv: AttentionKv): Promise<PersistedRead> {
+  try {
+    return {
+      kind: 'read',
+      raw: await kv.getItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY),
+    };
+  } catch {
+    return { kind: 'error' };
+  }
+}
 
 // eslint-disable-next-line require-await, @typescript-eslint/require-await -- single-flight must memoize hydration synchronously before any await; the awaits live inside the memoized hydration chain (same pattern as openDatabase in encrypted-kv.ts)
 async function hydrate(): Promise<void> {
@@ -225,26 +355,40 @@ async function hydrate(): Promise<void> {
     return hydrationPromise;
   }
   hydrationPromise = (async () => {
+    if (devHydrationDelayMs > 0) {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+      setTimeout(resolve, devHydrationDelayMs);
+      await promise;
+    }
     const kv = await loadKv();
     if (!kv) {
+      // No encrypted KV on this build: settled and empty, and it never retries.
+      settleHydration('failed');
       return;
     }
-    try {
-      const raw = await kv.getItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY);
-      if (raw !== null && applyHydratedEntries(raw)) {
-        // Restored acks change badge decisions: notify subscribers so rows
-        // re-render and re-evaluate `isAttentionAcked`.
-        bumpRevision();
-      }
-    } catch {
-      // Unreadable KV: start empty; badges re-derive from server status.
+    const read = await readPersistedEntries(kv);
+    if (read.kind === 'error') {
+      // Unreadable KV: settled, so consumers fail open on the server status.
+      settleHydration('failed');
+      return;
     }
+    if (read.raw === null) {
+      // No blob is a genuinely empty store, not a failure.
+      settleHydration('ready');
+      return;
+    }
+    // The single hydration bump: applying entries and settling to `ready` are
+    // the same transition, so an applied blob still notifies exactly once.
+    const applied = applyHydratedEntries(read.raw);
+    if (applied === 'invalid') {
+      settleHydration('failed');
+      return;
+    }
+    settleHydration('ready', applied === 'applied');
   })();
   return hydrationPromise;
 }
 
-// Hydrate at module init, before the first read. The store stays empty until
-// this completes, so badges render from server status in the meantime.
 void hydrate();
 
 // ── Store ───────────────────────────────────────────────────────────────────
@@ -278,12 +422,61 @@ export function getRevisionSnapshot(): number {
   return store.revision;
 }
 
+/** The settled/unsettled hydration phase. Stable primitive, safe as a store snapshot. */
+export function getHydrationSnapshot(): SessionAttentionHydration {
+  return store.hydration;
+}
+
 /**
  * Server snapshot for `useSyncExternalStore`. Stable across calls so the
  * hook is SSR / RN-safe; the real revision is read on the client.
  */
 function getServerSnapshot(): number {
   return 0;
+}
+
+/** Server snapshot for the hydration phase: nothing has hydrated on the server. */
+function getHydrationServerSnapshot(): SessionAttentionHydration {
+  return 'loading';
+}
+
+/**
+ * Enders for the settle waits a caller armed, so a test reset can end them
+ * instead of leaving a timer (or a latch nobody resolves) behind for the next
+ * case.
+ */
+const settledWaitReleases = new Set<() => void>();
+
+/**
+ * Resolves once hydration has settled (`ready` or `failed`), or after
+ * `deadlineMs`, whichever comes first. A background process that republishes
+ * the glanceable surfaces must not be withheld indefinitely by a store that
+ * has not settled, so the deadline is the caller's; the state is unchanged by
+ * the wait, so a caller that times out can still read `getHydrationSnapshot()`.
+ *
+ * Never rejects: `hydrationPromise` settles its own read failures into
+ * `failed` instead of throwing.
+ */
+export async function whenSessionAttentionHydrationSettled(deadlineMs: number): Promise<void> {
+  if (store.hydration !== 'loading') {
+    return;
+  }
+  const inFlight = hydrationPromise;
+  const { promise: deadline, resolve: deadlineReached } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(deadlineReached, deadlineMs);
+  function release(): void {
+    clearTimeout(timer);
+    deadlineReached(undefined);
+  }
+  settledWaitReleases.add(release);
+  try {
+    // No read in flight (only a test reset leaves that): the phase has not
+    // settled and nothing will settle it, so only the deadline ends the wait.
+    await (inFlight === null ? deadline : Promise.race([inFlight, deadline]));
+  } finally {
+    settledWaitReleases.delete(release);
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -310,20 +503,33 @@ export function ackSessionAttention(
   const entry = store.entries.get(sessionId);
   // Only a cleared entry tracks the raise still waiting for an answer; an acked
   // entry's raise was answered already and must not be reused for a new one.
-  const trackedRaise = entry?.ackedAt === null && entry.status === status ? entry.raiseId : null;
+  const trackedRaise = entry?.kind === 'cleared' && entry.status === status ? entry.raiseId : null;
   const raiseId = statusUpdatedAt ?? trackedRaise ?? status;
+  let knownRaise: string | null = null;
+  if (entry !== undefined) {
+    if (entry.kind === 'cleared') {
+      knownRaise = entry.raiseId;
+    } else if (entry.answered.kind === 'raise') {
+      knownRaise = entry.answered.raiseId;
+    } else {
+      knownRaise = entry.answered.status;
+    }
+  }
   if (
-    entry?.raiseId != null &&
-    parseTimestamp(entry.raiseId).getTime() > parseTimestamp(raiseId).getTime()
+    knownRaise !== null &&
+    parseTimestamp(knownRaise).getTime() > parseTimestamp(raiseId).getTime()
   ) {
     return;
   }
-  if (entry && entry.ackedAt !== null && sameRaise(entry.raiseId, raiseId)) {
+  if (entry?.kind === 'acked' && sameRaise(knownRaise, raiseId)) {
     return;
   }
   const now = Date.now();
   store.entries.set(sessionId, {
-    raiseId,
+    kind: 'acked',
+    /* A raise id equal to the status is the status alone: the answer carried no
+       row time, so it names the kind of raise, not the raise. */
+    answered: raiseId === status ? { kind: 'status', status } : { kind: 'raise', raiseId },
     status,
     ackedAt: now,
     expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
@@ -354,7 +560,11 @@ export function reconcileSessionAttention(
   statusUpdatedAt: string | null | undefined
 ): void {
   const existing = store.entries.get(sessionId);
-  if (existing && existing.expiresAt !== null && existing.expiresAt <= Date.now()) {
+  if (
+    existing?.kind === 'acked' &&
+    existing.expiresAt !== null &&
+    existing.expiresAt <= Date.now()
+  ) {
     store.entries.delete(sessionId);
     commit();
     return;
@@ -373,29 +583,33 @@ export function reconcileSessionAttention(
     return;
   }
 
-  if (entry.ackedAt === null) {
+  if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.
     if (!sameRaise(entry.raiseId, raiseId)) {
-      store.entries.set(sessionId, {
-        raiseId,
-        status: status ?? null,
-        ackedAt: null,
-        expiresAt: null,
-      });
+      store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
       commit();
     }
     return;
   }
 
-  if (sameRaise(entry.raiseId, raiseId)) {
+  const answeredRaise =
+    entry.answered.kind === 'raise' ? entry.answered.raiseId : entry.answered.status;
+  if (sameRaise(answeredRaise, raiseId)) {
     return;
   }
 
-  if (entry.raiseId !== null && entry.raiseId === entry.status && entry.status === status) {
-    // Acked with the status alone: the first observation of that status is the
-    // raise the user answered. Learn it, so the next raise is told apart.
+  if (
+    entry.answered.kind === 'status' &&
+    entry.answered.status === status &&
+    (isUndatedRaise(raiseId) || orderedAtOrBefore(raiseId, entry.ackedAt))
+  ) {
+    /* Acked with the status alone: an observation that cannot be ordered after
+       the answer is the raise the user answered. Learn it, so a later dated
+       raise is told apart. An undateable id is the status string in production,
+       so learning it can never steal a later dated raise. */
     store.entries.set(sessionId, {
-      raiseId,
+      kind: 'acked',
+      answered: { kind: 'raise', raiseId: raiseId ?? entry.answered.status },
       status,
       ackedAt: entry.ackedAt,
       expiresAt: entry.expiresAt,
@@ -405,19 +619,10 @@ export function reconcileSessionAttention(
   }
 
   if (statusUpdatedAt == null && entry.status === status) {
-    // The observer has no timestamp for the acked status, so it cannot tell
-    // this raise from the answered one. Keeping the ack is what hides the
-    // badge the user already dismissed.
     return;
   }
 
-  // Different raise: replace the raise and clear the ack so the badge returns.
-  store.entries.set(sessionId, {
-    raiseId,
-    status: status ?? null,
-    ackedAt: null,
-    expiresAt: null,
-  });
+  store.entries.set(sessionId, { kind: 'cleared', raiseId, status: status ?? null });
   commit();
 }
 
@@ -431,11 +636,19 @@ export function reconcileSessionAttention(
  * re-persist the blob afterwards, and hydration is re-armed so the next
  * signed-in account starts from an empty store.
  *
+ * The hydration phase settles to `ready`, never back to `loading`: the store is
+ * now authoritatively empty for the next account, and nothing re-runs hydrate
+ * for this run. Returning to `loading` would hold every badge until some read
+ * that never comes.
+ *
  * Best effort: a storage failure is swallowed so it can never abort sign-out.
  */
 export async function clearSessionAttentionForSignOut(): Promise<void> {
   store.entries.clear();
-  bumpRevision();
+  // One bump, through the settle helper: the phase moves to `ready` (or, when it
+  // already is, the cleared entries are the change). Nothing re-runs hydrate for
+  // this run, so the phase must never move back to `loading`.
+  settleHydration('ready', true);
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     const kv = await loadKv();
     if (!kv) {
@@ -444,8 +657,7 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
     try {
       await kv.clearScope(SESSION_ATTENTION_KEY);
     } catch {
-      // Swallow: the in-memory store is already empty; a stale blob is
-      // discarded by the next hydration's identity-free reset at worst.
+      // Swallow: sign-out must not abort because a clear failed.
     }
   });
   await lastWrite;
@@ -475,34 +687,85 @@ export type AttentionRaise = {
  */
 export function isAttentionAcked(sessionId: string, raise: AttentionRaise): boolean {
   const entry = store.entries.get(sessionId);
-  if (!entry || entry.ackedAt === null) {
+  if (entry?.kind !== 'acked') {
     return false;
   }
-  if (sameRaise(entry.raiseId, raise.raiseId)) {
+  const answeredRaise =
+    entry.answered.kind === 'raise' ? entry.answered.raiseId : entry.answered.status;
+  if (sameRaise(answeredRaise, raise.raiseId)) {
     return true;
   }
   if (raise.raiseId === null || entry.status === null) {
     return false;
   }
-  // The row could not be dated, so it names the acked status rather than a raise.
+  // A reader that cannot date its row names the status it shows: answered for
+  // both variants, which is what the tray, launcher and remote rows read.
   if (raise.raiseId === entry.status) {
     return true;
   }
-  // The ack itself was written from a status-only answer: nothing it holds can
-  // tell two raises of that status apart.
-  return entry.raiseId === entry.status && raise.status === entry.status;
+  // A status-only ack answers a raise of the same kind it cannot order: one
+  // dated at or before the answer. A dated raise after the answer, or one of
+  // another kind, is a raise the person has not answered.
+  return (
+    entry.answered.kind === 'status' &&
+    raise.status === entry.answered.status &&
+    orderedAtOrBefore(raise.raiseId, entry.ackedAt)
+  );
 }
 
-export function shouldShowNeedsInput({
+/** What a needs-input surface does with its affordance for one row. */
+export type NeedsInputVisibility = 'show' | 'hold' | 'hide';
+
+/**
+ * Decide one row's needs-input affordance from the server status, the store's
+ * hydration phase, and whether this raise is acked.
+ *
+ * - `loading` — the ack store has not settled, so it answers "not acked" for
+ *   every raise including one the person already dismissed: hold the
+ *   affordance rather than draw a badge that would disappear a moment later.
+ * - `failed` — the restored acks are unknowable, because the read failed and
+ *   never retries. An ack this run recorded is a different matter: the entry
+ *   map is authoritative for everything the process has learned, so a raise
+ *   the person answered after the failed read stays hidden. With no ack, the
+ *   badge derives from the server status alone — fail open, because a missing
+ *   ack may add a badge the person dismissed but can never suppress a genuine
+ *   raise.
+ * - `ready` — hide only the raise the store knows was answered.
+ *
+ * `failed` therefore answers exactly as `ready` does; the phase stays distinct
+ * because consumers must know the read settled (so they stop holding) and
+ * because the failure itself is worth reporting.
+ */
+export function needsInputVisibility({
   status,
-  raiseId: _raiseId,
+  hydration,
   isAcked,
 }: {
   status: string | null | undefined;
-  raiseId: string | null;
+  hydration: SessionAttentionHydration;
+  isAcked: boolean;
+}): NeedsInputVisibility {
+  if (hydration === 'loading') {
+    return 'hold';
+  }
+  if (!sessionNeedsInput(status)) {
+    return 'hide';
+  }
+  return isAcked ? 'hide' : 'show';
+}
+
+/**
+ * The visibility reader for a non-React caller that already holds the
+ * hydration state (a widget, a notification planner, a background republish).
+ * A component reads `needsInputVisibility` with `useSessionAttentionHydration`
+ * so it re-renders when the phase settles.
+ */
+export function shouldShowNeedsInput(input: {
+  status: string | null | undefined;
+  hydration: SessionAttentionHydration;
   isAcked: boolean;
 }): boolean {
-  return sessionNeedsInput(status) && !isAcked;
+  return needsInputVisibility(input) === 'show';
 }
 
 /**
@@ -514,17 +777,34 @@ export function useSessionAttentionRevision(): number {
   return useSyncExternalStore(subscribe, getRevisionSnapshot, getServerSnapshot);
 }
 
+/**
+ * Subscribe a component to the hydration phase. Every transition bumps the
+ * revision, so this re-renders when the phase settles ('loading' → `ready` /
+ * `failed`); read it beside `isAttentionAcked` and pass both to
+ * `needsInputVisibility`.
+ */
+export function useSessionAttentionHydration(): SessionAttentionHydration {
+  return useSyncExternalStore(subscribe, getHydrationSnapshot, getHydrationServerSnapshot);
+}
+
 // ── Test-only helpers ───────────────────────────────────────────────────────
 
 /**
- * Test-only: clear all acks and reset the revision counter so each
- * test starts from a known state. Not for production use.
+ * Test-only: clear all acks, return the store to its pre-hydration phase, and
+ * reset the revision counter so each test starts from a known state. A settle
+ * wait an earlier case armed is released here, so no timer resolves into a
+ * later case. Not for production use.
  */
 export function __resetSessionAttentionForTests(): void {
   store.entries.clear();
   store.revision = 0;
+  store.hydration = 'loading';
   hydrationPromise = null;
   lastWrite = null;
+  for (const release of settledWaitReleases) {
+    release();
+  }
+  settledWaitReleases.clear();
 }
 
 /** Test-only: re-run hydration (a simulated restart) and return its promise. */
@@ -550,10 +830,13 @@ export function __peekSessionAttentionForTests(
   sessionId: string
 ): { raiseId: string | null } | undefined {
   const entry = store.entries.get(sessionId);
-  return entry ? { raiseId: entry.raiseId } : undefined;
+  return entry === undefined ? undefined : { raiseId: projectedEntry(entry).raiseId };
 }
 
-/** Test-only: peek at the full entry for a session (or undefined). */
-export function __peekSessionAttentionEntryForTests(sessionId: string): AttentionEntry | undefined {
-  return store.entries.get(sessionId);
+/** Test-only: peek at the full entry for a session (or undefined), in the blob's flat shape. */
+export function __peekSessionAttentionEntryForTests(
+  sessionId: string
+): Omit<PersistedAttentionEntry, 'sessionId'> | undefined {
+  const entry = store.entries.get(sessionId);
+  return entry === undefined ? undefined : projectedEntry(entry);
 }

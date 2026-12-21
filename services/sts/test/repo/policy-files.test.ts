@@ -1,0 +1,1032 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
+import { POLICY_FILES, policyIndex } from '../../src/policy';
+import compiledPolicies from '../../src/policy/compiled.generated.json';
+import {
+  loadPolicies,
+  loadPolicyDocuments,
+  parsePolicySources,
+  policyIdentityDigest,
+} from '../../src/policy/load';
+import {
+  PolicySchema,
+  PolicySnapshotSchema,
+  bundleFolder,
+  githubAppTokenGrants,
+  policyFileProblems,
+} from '../../src/policy/schema';
+import { checkProductionWriteTarget } from '../../src/secret-crud/gates';
+import {
+  findVercelIdentifiers,
+  vercelIdentityProblems,
+  type VercelIdentityValidationInput,
+  type VercelPolicyIdentity,
+} from '../../src/policy/vercel-identity';
+import {
+  policyFileNames,
+  repoRoot,
+  serviceRoot,
+  shippedPolicyDocuments,
+  shippedPolicySources,
+} from './repo';
+
+function publicSecretNamesInPolicy(policy: {
+  secrets: readonly string[];
+  localOnlySecrets?: readonly string[];
+  environmentGrants: Record<
+    string,
+    { secrets: readonly string[]; aliases?: Readonly<Record<string, string>> } | undefined
+  >;
+}): string[] {
+  const publicName = /^NEXT_PUBLIC_/i;
+  const names: string[] = [...policy.secrets, ...(policy.localOnlySecrets ?? [])];
+  for (const grants of Object.values(policy.environmentGrants)) {
+    if (!grants) continue;
+    names.push(
+      ...grants.secrets,
+      ...Object.keys(grants.aliases ?? {}),
+      ...Object.values(grants.aliases ?? {})
+    );
+  }
+  return names.filter(name => publicName.test(name));
+}
+
+const KWF_WORKLOAD = 'kwf-drain';
+const KWF_FILE = `${KWF_WORKLOAD}.yaml`;
+const KWF_EMAIL = 'kwf-drain@kilocode.iam.gserviceaccount.com';
+const KWF_SUBJECT = '113771608034185910046';
+const KWF_SECRETS = [
+  'KWF_GITHUB_READER_APP',
+  'KWF_GITHUB_TOKEN',
+  'KWF_MCP_KEYS',
+  'KWF_SLACK_BOT_TOKEN',
+];
+const KWF_SOURCE = `workload: kwf-drain
+environments:
+  - production
+sharedFolder: /workloads/kwf
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-drain@kilocode.iam.gserviceaccount.com
+  subject: '113771608034185910046'
+secrets:
+  - KWF_GITHUB_READER_APP
+  - KWF_GITHUB_TOKEN
+  - KWF_MCP_KEYS
+  - KWF_SLACK_BOT_TOKEN
+scopes:
+  - uts:bot-token.mint
+`;
+
+describe('policy files', () => {
+  it('lists every file in the policy directory and no other', () => {
+    expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
+  });
+
+  it('matches the compiled policies to the shipped YAML sources', () => {
+    expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('keeps the identity digest of a policy that requires a protected ref', async () => {
+    const sources = shippedPolicySources();
+    const source = sources['ci-deploy-sts.yaml'];
+    if (source === undefined) throw new Error('missing ci-deploy-sts.yaml');
+    const unpinned = source.replace('  requireRefProtected: true\n', '');
+    expect(unpinned).not.toBe(source);
+    const digest = async (text: string) => {
+      const policy = loadPolicies({ ...sources, 'ci-deploy-sts.yaml': text }).get(
+        'production',
+        'ci-deploy-sts'
+      );
+      if (policy === null) throw new Error('missing ci-deploy-sts');
+      return policyIdentityDigest(policy);
+    };
+    // A digest change would revoke every live deploy token minted under the policy.
+    expect(await digest(source)).toBe(await digest(unpinned));
+  });
+
+  it('hashes the compiled policies exactly as the YAML sources hash', async () => {
+    const fromSources = loadPolicies(shippedPolicySources());
+    const workloads = fromSources.all().map(policy => policy.workload);
+    for (const environment of ['development', 'production'] as const) {
+      expect(await policyIndex.hash(environment)).toBe(await fromSources.hash(environment));
+      for (const workload of workloads) {
+        expect(await policyIndex.workloadHash(environment, workload)).toBe(
+          await fromSources.workloadHash(environment, workload)
+        );
+      }
+    }
+  });
+
+  it('names each file after its workload and passes the strict schema and cross-field checks', () => {
+    for (const { file, document } of shippedPolicyDocuments()) {
+      const parsed = PolicySchema.safeParse(document);
+      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+      expect(file).toBe(`${parsed.data.workload}.yaml`);
+      expect(policyFileProblems(parsed.data), file).toEqual([]);
+    }
+  });
+
+  it('allows the Cloud Agent runtime grant only in production', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    expect(policies.get('development', 'cloud-agent-next')).toBeNull();
+    expect(policies.get('production', 'cloud-agent-next')).toMatchObject({
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
+    });
+  });
+
+  it('lists no ai-gateway-secure-proxy policy, so it mints no outbound workload token', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
+  });
+
+  it('grants no bundle secrets to the KiloClaw sender Workers, which mint STS tokens only', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const workload of [
+      'kiloclaw-billing',
+      'cloudflare-gmail-push',
+      'kiloclaw-inbound-email',
+    ]) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(policy.secrets, workload).toEqual([]);
+    }
+  });
+
+  it('keeps user-data-export R2 credentials local to its own folder', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'user-data-export');
+    if (policy === null) throw new Error('user-data-export: missing production policy');
+    const r2Secrets = ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'];
+    expect(policy.localOnlySecrets).toEqual(r2Secrets);
+    expect(policyFileProblems(policy)).toEqual([]);
+    const path = bundleFolder(policy).path;
+    expect(path).toBe('/workloads/user-data-export');
+    const entry = (folder: string, name: string) => ({
+      path: folder,
+      name,
+      value: `${folder}:${name}`,
+      id: `${folder}/${name}`,
+      version: 1,
+    });
+    const shared: FolderCopy = {
+      entries: policy.secrets.map(name => entry('/shared', name)),
+      refused: [],
+    };
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+    const served = resolve(r2Secrets.map(name => entry(path, name)));
+    expect(served.missing).toEqual([]);
+    for (const name of r2Secrets) {
+      expect(served.secrets[name]).toMatchObject({ value: `${path}:${name}`, source: 'own' });
+    }
+    expect(served.secrets.NEXTAUTH_SECRET).toMatchObject({
+      value: '/shared:NEXTAUTH_SECRET',
+      source: 'shared',
+    });
+    expect(served.secrets.USER_DATA_EXPORT_DISPATCH_SECRET).toMatchObject({
+      value: '/shared:USER_DATA_EXPORT_DISPATCH_SECRET',
+      source: 'shared',
+    });
+    const withoutOwn = resolve([]);
+    expect(withoutOwn.missing).toEqual(r2Secrets);
+    for (const name of r2Secrets) {
+      expect(withoutOwn.secrets).not.toHaveProperty(name);
+      expect(checkProductionWriteTarget([policy], '/shared', name)).toEqual({
+        ok: false,
+        reason: 'undeclared_in_production_policy',
+      });
+      expect(checkProductionWriteTarget([policy], path, name)).toEqual({ ok: true });
+    }
+    expect(checkProductionWriteTarget([policy], '/shared', 'NEXTAUTH_SECRET')).toEqual({
+      ok: true,
+    });
+  });
+
+  it('grants only the assigned bundle secrets to each KWF workload', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const scannerOnly = ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const secretsOf = (workload: string) => {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      return policy.secrets;
+    };
+    for (const workload of [
+      'kwf-e2e-runner',
+      'kwf-publisher',
+      'kwf-fixer-launcher',
+      'kwf-scanner',
+      'kwf-fixer',
+      'kwf-webhook',
+      'ci-kwf-infra-drift',
+    ]) {
+      expect(secretsOf(workload), workload).toBeDefined();
+    }
+    expect(secretsOf('kwf-e2e-runner')).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePolicy = policies.get('production', 'kwf-e2e-runner');
+    if (e2ePolicy === null) throw new Error('kwf-e2e-runner: missing production policy');
+    expect(e2ePolicy.localOnlySecrets).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePath = bundleFolder(e2ePolicy).path;
+    expect(e2ePath).toBe('/workloads/kwf-e2e-runner');
+    const sharedOnly: FolderCopy = {
+      entries: e2ePolicy.secrets.map(name => ({
+        path: '/shared',
+        name,
+        value: `/shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const e2eResolved = resolveWorkloadSecrets(
+      e2ePath,
+      e2ePolicy.secrets,
+      { entries: [], refused: [] },
+      sharedOnly,
+      e2ePolicy.aliases,
+      e2ePolicy.localOnlySecrets
+    );
+    expect(e2eResolved.secrets).toEqual({});
+    expect(e2eResolved.missing).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    for (const forbidden of [
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]) {
+      expect(
+        secretsOf('kwf-e2e-runner'),
+        `kwf-e2e-runner must not hold ${forbidden}`
+      ).not.toContain(forbidden);
+    }
+    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-publisher')).toEqual([
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    expect(secretsOf('kwf-publisher')).not.toContain('KWF_GITHUB_PAT');
+    expect(secretsOf('kwf-fixer-launcher')).toEqual([
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_SLACK_FEED_WEBHOOK_URL',
+    ]);
+    expect(secretsOf('kwf-scanner')).toEqual(scannerOnly);
+
+    for (const workload of ['kwf-fixer', 'ci-kwf-infra-drift']) {
+      expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+    for (const workload of ['kwf-fixer-launcher']) {
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+  });
+
+  it('grants kwf-readonly read-only tokens to the KWF workloads on the three installed repositories', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const repositories = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'];
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
+    const readPermissions: Record<string, string> = {
+      contents: 'read',
+      pull_requests: 'read',
+    };
+    const fixerPermissions: Record<string, string> = {
+      ...readPermissions,
+      checks: 'read',
+      statuses: 'read',
+    };
+    const expected: Record<string, { maxPerHour: number; permissions: Record<string, string> }> = {
+      'kwf-scanner': { maxPerHour: 60, permissions: readPermissions },
+      'kwf-fixer-launcher': { maxPerHour: 120, permissions: fixerPermissions },
+      'kwf-fixer': { maxPerHour: 240, permissions: fixerPermissions },
+    };
+    for (const [workload, { maxPerHour, permissions }] of Object.entries(expected)) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(githubAppTokenGrants(policy), workload).toEqual(
+        repositories.map(repository => ({
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: [repository],
+          permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
+          maxPerHour,
+        }))
+      );
+    }
+  });
+
+  it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const policy = policies.get('production', 'kwf-publisher');
+    if (policy === null) throw new Error('kwf-publisher: missing production policy');
+    expect(policy.secrets).toEqual(['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(policy.secrets).not.toContain('KWF_GITHUB_PAT');
+    expect(policy.secrets).not.toContain('KWF_PUBLISHER_APP_PRIVATE_KEY');
+    const basePermissions: Record<string, string> = {
+      contents: 'write',
+      pull_requests: 'write',
+      issues: 'write',
+      checks: 'read',
+      statuses: 'read',
+    };
+    const ciRepos: Record<string, true> = {
+      'Kilo-Org/cloud': true,
+      'Kilo-Org/bouncer': true,
+    };
+    expect(githubAppTokenGrants(policy)).toEqual(
+      ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+        grant: 'github-app-token',
+        installation: 'kwf-publisher',
+        repositories: [repository],
+        permissions: ciRepos[repository]
+          ? { ...basePermissions, workflows: 'write' }
+          : basePermissions,
+        maxPerHour: 240,
+      }))
+    );
+  });
+
+  it.each([
+    ['numeric YAML', KWF_SUBJECT],
+    ['leading zeroes', `"0${KWF_SUBJECT}"`],
+    ['nondecimal text', `"${KWF_SUBJECT}z"`],
+    ['overlong decimal text', `"${'1'.repeat(33)}"`],
+  ])('refuses a Google subject with %s', (_, replacement) => {
+    const source = KWF_SOURCE.replace(`'${KWF_SUBJECT}'`, replacement);
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
+
+  it.each([
+    'not-an-email',
+    'bot@fixture.invalid',
+    'bot..job@fixture.iam.gserviceaccount.com',
+    'BOT@fixture.iam.gserviceaccount.com',
+    'bot@Fixture.iam.gserviceaccount.com',
+  ])('refuses a malformed service-account email (%s)', email => {
+    const source = KWF_SOURCE.replace(KWF_EMAIL, email);
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
+
+  it('refuses a Google identity field that would let policy override the key endpoint', () => {
+    const source = KWF_SOURCE.replace(
+      '  kind: gcp-oidc',
+      '  kind: gcp-oidc\n  jwks: https://keys.invalid/jwks'
+    );
+    expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
+  });
+  it('rejects duplicate IAM subjects despite different email pins', () => {
+    const other = KWF_SOURCE.replace(KWF_EMAIL, 'other-job@example-project.iam.gserviceaccount.com')
+      .replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job')
+      .replace('sharedFolder: /workloads/kwf\n', '');
+    expect(() => loadPolicies({ [KWF_FILE]: KWF_SOURCE, 'other-job.yaml': other })).toThrow(
+      /declare the same identity/
+    );
+  });
+
+  it.each([
+    ['subject', KWF_SUBJECT, '110554538817887462696'],
+    ['email', KWF_EMAIL, 'other-job@example-project.iam.gserviceaccount.com'],
+  ])(
+    'includes the Google %s pin in the existing snapshot identity string and hash',
+    async (_, original, replacement) => {
+      const before = loadPolicies({ [KWF_FILE]: KWF_SOURCE });
+      const after = loadPolicies({ [KWF_FILE]: KWF_SOURCE.replace(original, replacement) });
+      expect(await after.hash('production')).not.toBe(await before.hash('production'));
+      expect(PolicySnapshotSchema.parse(before.snapshot('production'))).toEqual([
+        {
+          workload: KWF_WORKLOAD,
+          environments: ['production'],
+          identity: `gcp-oidc|${KWF_EMAIL}|${KWF_SUBJECT}`,
+          audiences: ['uts'],
+          scopes: ['uts:bot-token.mint'],
+          secrets: KWF_SECRETS,
+        },
+      ]);
+    }
+  );
+
+  it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
+    for (const { file, document } of shippedPolicyDocuments()) {
+      const parsed = PolicySchema.safeParse(document);
+      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+      const offenders = publicSecretNamesInPolicy(parsed.data);
+      expect(offenders, `${file} declares public browser names: ${offenders.join(', ')}`).toEqual(
+        []
+      );
+    }
+  });
+
+  it('flags NEXT_PUBLIC_* names across every policy branch', () => {
+    expect(
+      publicSecretNamesInPolicy({
+        secrets: ['NEXT_PUBLIC_TOP'],
+        localOnlySecrets: ['next_public_local'],
+        environmentGrants: {
+          production: {
+            secrets: ['NEXT_PUBLIC_ENV'],
+            aliases: { NEXT_PUBLIC_ALIAS_KEY: 'NEXT_PUBLIC_ALIAS_VALUE', NORMAL_NAME: 'fine' },
+          },
+        },
+      })
+    ).toEqual([
+      'NEXT_PUBLIC_TOP',
+      'next_public_local',
+      'NEXT_PUBLIC_ENV',
+      'NEXT_PUBLIC_ALIAS_KEY',
+      'NEXT_PUBLIC_ALIAS_VALUE',
+    ]);
+  });
+});
+
+describe('vercel target registry cross-validation', () => {
+  function vercelIdentitySources(): VercelIdentityValidationInput {
+    const targetsDocument = parseYaml(
+      readFileSync(join(repoRoot, 'config/env/targets.yaml'), 'utf8')
+    ) as { targets?: Record<string, Record<string, unknown>> };
+    const targets = Object.entries(targetsDocument.targets ?? {})
+      .filter(([, target]) => target.kind === 'vercel')
+      .map(([id, target]) => ({
+        id,
+        projectName: typeof target.projectName === 'string' ? target.projectName : '',
+        projectId: typeof target.projectId === 'string' ? target.projectId : '',
+        teamId: typeof target.teamId === 'string' ? target.teamId : '',
+      }));
+
+    const policies: VercelPolicyIdentity[] = shippedPolicyDocuments().flatMap(
+      ({ file, document }) => {
+        const parsed = PolicySchema.safeParse(document);
+        if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
+        const identity = parsed.data.identity;
+        return identity.kind === 'vercel-oidc'
+          ? [
+              {
+                file,
+                teamId: identity.teamId,
+                projectId: identity.projectId,
+                projectName: identity.projectName,
+              },
+            ]
+          : [];
+      }
+    );
+
+    const githubDocument = parseYaml(
+      readFileSync(join(repoRoot, 'config/env/github.yaml'), 'utf8')
+    ) as { vars?: Record<string, { production?: unknown } | undefined> };
+    const githubEnvProduction = Object.fromEntries(
+      Object.entries(githubDocument.vars ?? {}).map(([name, entry]) => [
+        name,
+        typeof entry?.production === 'string' ? entry.production : undefined,
+      ])
+    );
+
+    const actionDocument = parseYaml(
+      readFileSync(join(repoRoot, '.github/actions/vercel-oidc-token/action.yml'), 'utf8')
+    ) as { inputs?: Record<string, { default?: unknown } | undefined> };
+    const actionDefaultInput = actionDocument.inputs?.['team-id']?.default;
+    const actionDefaultTeamId =
+      typeof actionDefaultInput === 'string' ? actionDefaultInput : undefined;
+
+    const workflowDir = join(repoRoot, '.github/workflows');
+    const workflowIdentifiers = readdirSync(workflowDir)
+      .filter(file => /\.ya?ml$/.test(file))
+      .sort()
+      .flatMap(file => {
+        const source = readFileSync(join(workflowDir, file), 'utf8');
+        return findVercelIdentifiers(source).map(identifier => ({ file, identifier }));
+      });
+
+    return {
+      targets,
+      policies,
+      githubEnvProduction,
+      actionDefaultTeamId,
+      workflowIdentifiers,
+    };
+  }
+
+  it('keeps every Vercel team and project identifier consistent with config/env/targets.yaml', () => {
+    expect(vercelIdentityProblems(vercelIdentitySources())).toEqual([]);
+  });
+
+  it('reports registry, policy, env, action and workflow drift', () => {
+    const base = vercelIdentitySources();
+    const gateway = base.targets.find(target => target.projectName === 'kilocode-ai-gateway');
+    if (gateway === undefined) throw new Error('missing kilocode-ai-gateway target');
+
+    const driftedTargets = base.targets.map(target =>
+      target.projectName === gateway.projectName
+        ? { ...target, projectId: 'prj_DriftedGatewayProjectId000000' }
+        : target
+    );
+    const targetDrift = vercelIdentityProblems({ ...base, targets: driftedTargets });
+    expect(targetDrift).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('ai-gateway.yaml'),
+        expect.stringContaining('VERCEL_PROJECT_ID_AI_GATEWAY'),
+      ])
+    );
+
+    const policy = base.policies[0];
+    if (policy === undefined) throw new Error('missing vercel policy');
+    const policyTeamDrift = vercelIdentityProblems({
+      ...base,
+      policies: base.policies.map(item =>
+        item === policy ? { ...item, teamId: 'team_DriftedPolicyTeamId000000' } : item
+      ),
+    });
+    expect(policyTeamDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining(`${policy.file}: vercel policy teamId`)])
+    );
+
+    const orgDrift = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_ORG_ID: 'team_DriftedOrgId00000000000000',
+      },
+    });
+    expect(orgDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_ORG_ID production')])
+    );
+
+    const actionDrift = vercelIdentityProblems({
+      ...base,
+      actionDefaultTeamId: 'team_DriftedActionTeamId00000000',
+    });
+    expect(actionDrift).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.github/actions/vercel-oidc-token/action.yml team-id default'),
+      ])
+    );
+
+    const legacyProjectDrift = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_PROJECT_ID: 'prj_DriftedLegacyProjectId000000',
+      },
+    });
+    expect(legacyProjectDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_PROJECT_ID production')])
+    );
+
+    const uncoveredProjectVar = vercelIdentityProblems({
+      ...base,
+      githubEnvProduction: {
+        ...base.githubEnvProduction,
+        VERCEL_PROJECT_ID_UNREGISTERED: 'prj_Unregistered000000000',
+      },
+    });
+    expect(uncoveredProjectVar).toEqual(
+      expect.arrayContaining([expect.stringContaining('VERCEL_PROJECT_ID_UNREGISTERED')])
+    );
+
+    const duplicateRegistry = vercelIdentityProblems({
+      ...base,
+      targets: [
+        ...base.targets,
+        {
+          id: 'vercel:duplicate-gateway',
+          projectName: 'duplicate-gateway',
+          projectId: gateway.projectId,
+          teamId: gateway.teamId,
+        },
+      ],
+    });
+    expect(duplicateRegistry).toEqual(
+      expect.arrayContaining([expect.stringContaining('duplicates projectId')])
+    );
+
+    const workflowDrift = vercelIdentityProblems({
+      ...base,
+      workflowIdentifiers: [
+        ...base.workflowIdentifiers,
+        { file: 'drift.yml', identifier: 'prj_Unregistered000000000' },
+      ],
+    });
+    expect(workflowDrift).toEqual(expect.arrayContaining([expect.stringContaining('drift.yml')]));
+
+    const landing = base.policies.find(item => item.projectName === 'kilocode-landing');
+    if (landing === undefined) throw new Error('missing kilocode-landing policy');
+    const unregisteredPolicyIdentifierDrift = vercelIdentityProblems({
+      ...base,
+      workflowIdentifiers: [
+        ...base.workflowIdentifiers,
+        { file: 'drift.yml', identifier: landing.projectId },
+      ],
+    });
+    expect(unregisteredPolicyIdentifierDrift).toEqual(
+      expect.arrayContaining([expect.stringContaining('drift.yml')])
+    );
+  });
+});
+
+describe('lazy policy index', () => {
+  it('isolates overlapping policy identity digests from failed reads', async () => {
+    const policy = loadPolicyDocuments(compiledPolicies, { lazy: true }).get('production', 'web');
+    if (policy === null) throw new Error('missing fixture policy');
+    const failed = Promise.withResolvers<ArrayBuffer>();
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => failed.promise);
+    try {
+      const first = policyIdentityDigest(policy);
+      const second = policyIdentityDigest(policy);
+      const rejected = expect(first).rejects.toThrow('digest failed');
+      const resolvedDigest = expect(second).resolves.toMatch(/^[A-Za-z0-9_-]{43}$/);
+      failed.reject(new Error('digest failed'));
+      await Promise.all([rejected, resolvedDigest]);
+      const resolved = await second;
+      await expect(policyIdentityDigest(policy)).resolves.toBe(resolved);
+      expect(digest).toHaveBeenCalledTimes(2);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('matches the eager index for every workload, environment and issuer', async () => {
+    const eager = loadPolicies(shippedPolicySources());
+    const lazy = loadPolicyDocuments(compiledPolicies as Record<string, unknown>, {
+      lazy: true,
+    });
+    const workloads = eager.all().map(policy => policy.workload);
+    for (const workload of workloads) {
+      expect(lazy.has(workload)).toBe(true);
+      for (const environment of ['development', 'production'] as const) {
+        expect(lazy.get(environment, workload)).toEqual(eager.get(environment, workload));
+        expect(await lazy.workloadHash(environment, workload)).toBe(
+          await eager.workloadHash(environment, workload)
+        );
+      }
+    }
+    expect(lazy.has('no-such-workload')).toBe(false);
+    expect(lazy.get('production', 'no-such-workload')).toBeNull();
+
+    // Fast raw-issuer lookup deep-equals filtering the fully validated policies.
+    const issuers = new Set<string>([
+      'https://unknown.example/tenant',
+      'https://oidc.vercel.com/no-such-team',
+      'https://token.actions.githubusercontent.com',
+      'https://accounts.google.com',
+    ]);
+    for (const policy of eager.all()) {
+      const issuer = issuerForPolicyIdentity(policy.identity);
+      if (issuer !== null) issuers.add(issuer);
+    }
+    for (const issuer of issuers) {
+      expect(lazy.byIssuer(issuer)).toEqual(
+        eager.all().filter(policy => issuerForPolicyIdentity(policy.identity) === issuer)
+      );
+    }
+
+    expect(lazy.all()).toEqual(eager.all());
+    for (const environment of ['development', 'production'] as const) {
+      expect(lazy.forEnvironment(environment)).toEqual(eager.forEnvironment(environment));
+      expect(lazy.snapshot(environment)).toEqual(eager.snapshot(environment));
+      expect(await lazy.hash(environment)).toBe(await eager.hash(environment));
+    }
+  });
+
+  it('validates only the files a lookup reads on a cold lazy index', () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const otherWorkload = (files[1] as string).replace(/\.yaml$/, '');
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+
+    // An unrelated workload still serves, and an unknown issuer matches nothing,
+    // without the poisoned file ever being parsed.
+    expect(lazy.has(otherWorkload)).toBe(true);
+    expect(() => lazy.get('production', otherWorkload)).not.toThrow();
+    expect(lazy.byIssuer('https://unknown.example/tenant')).toEqual([]);
+
+    const poisonedWorkload = poisonedFile.replace(/\.yaml$/, '');
+    expect(() => lazy.has(poisonedWorkload)).toThrow(/does not match the policy schema/);
+    expect(() => lazy.all()).toThrow(/does not match the policy schema/);
+  });
+
+  it('serves a cold verifier from the lazy issuer lookup without parsing other files', async () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+    const verifier = new IdentityVerifier({
+      environment: 'production',
+      audience: 'https://sts.example',
+      fetch: async () => {
+        throw new Error('must not fetch for an unknown issuer');
+      },
+      policiesForIssuer: issuer => lazy.byIssuer(issuer),
+    });
+    const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${segment({ alg: 'RS256', typ: 'JWT' })}.${segment({
+      iss: 'https://unknown.example/tenant',
+      sub: 'someone',
+    })}.signature`;
+    await expect(verifier.verify(token)).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+  });
+
+  it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {
+    const documents = compiledPolicies as Record<string, Record<string, unknown>>;
+    // 1. Duplicate identity binding
+    const webDoc = documents['web.yaml'];
+    expect(webDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-web.yaml': { ...webDoc, workload: 'dup-web' },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/declare the same identity/);
+
+    // 2. Non-dedicated workload claiming a dedicated script tag (sts)
+    const deployDoc = documents['ci-deploy-sts.yaml'];
+    expect(deployDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-deploy.yaml': {
+            ...deployDoc,
+            workload: 'rogue-deploy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 2b. Non-dedicated workload claiming audit-relay under another tag, or its tag under
+    // another script name: both directions stay exclusive to ci-deploy-audit-relay.
+    const auditRelayDoc = documents['ci-deploy-audit-relay.yaml'];
+    expect(auditRelayDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-audit-relay.yaml': {
+            ...auditRelayDoc,
+            workload: 'rogue-audit-relay',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the audit-relay script tag; only ci-deploy-audit-relay may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...auditRelayDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': '154c59e51d944e0bbd17e07a3eb5e334' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-audit-relay/);
+
+    // 2c. Non-dedicated workload claiming internal-read-proxy under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-internal-read-proxy.
+    const internalReadProxyDoc = documents['ci-deploy-internal-read-proxy.yaml'];
+    expect(internalReadProxyDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-internal-read-proxy.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'rogue-internal-read-proxy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the internal-read-proxy script tag; only ci-deploy-internal-read-proxy may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...internalReadProxyDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'cec5847b0e364a1389272729d561a5cf' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-internal-read-proxy/);
+
+    // 2d. Non-dedicated workload claiming cloud-agent-next under another tag, or its tag
+    // under another script name: both directions stay exclusive to
+    // ci-deploy-cloud-agent-next.
+    const cloudAgentNextDoc = documents['ci-deploy-cloud-agent-next.yaml'];
+    expect(cloudAgentNextDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-cloud-agent-next.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'rogue-cloud-agent-next',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the cloud-agent-next script tag; only ci-deploy-cloud-agent-next may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...cloudAgentNextDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': 'c9d11be997b14c28934f5ba5161bfa96' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-cloud-agent-next/);
+
+    // 3. Duplicate Cloudflare script tag across two policies
+    const o11yDoc = documents['o11y.yaml'];
+    expect(o11yDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'dup-tag-a.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-a',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+          'dup-tag-b.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-b',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker-2': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/map the same Cloudflare script tag/);
+
+    // 4. Deploy-token account cap overflow
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'cap-overflow.yaml': {
+            ...o11yDoc,
+            workload: 'cap-overflow',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1000 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/above the environment's share/);
+
+    // 5. Negative maxActive/maxPerRun falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'neg-cap.yaml': {
+            ...o11yDoc,
+            workload: 'neg-cap',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: -10 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
+
+    // 6. maxPerRun above the ceiling falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'over-per-run.yaml': {
+            ...o11yDoc,
+            workload: 'over-per-run',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1, maxPerRun: 65 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
+
+    // 7. Malformed scriptTags falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'bad-script-tags.yaml': {
+            ...o11yDoc,
+            workload: 'bad-script-tags',
+            dynamic: [
+              { grant: 'cloudflare-deploy', maxActive: 1, scriptTags: { worker: 'not-an-id' } },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
+  });
+});
+
+describe('denied-probe exclusion', () => {
+  it('appears in the README monitor query exactly as the shared constant states it', () => {
+    const readme = readFileSync(join(serviceRoot, 'README.md'), 'utf8');
+    // The exclusion line itself and the monitor query that uses it.
+    expect(readme.split(STS_DENIED_PROBE_APL_EXCLUSION)).toHaveLength(3);
+    expect(readFileSync(join(repoRoot, 'services/usage-ingest/README.md'), 'utf8')).toContain(
+      'STS_DENIED_PROBE_APL_EXCLUSION'
+    );
+  });
+});

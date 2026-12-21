@@ -8,11 +8,8 @@ import {
 import { getCodingPlanPrice, type CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { getMiniMaxUsage } from '@/lib/coding-plans/minimax-usage';
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { hasBytePlusManagementCredentials } from '@/lib/coding-plans/byteplus-control-plane';
+import { getRedisClient, getReplicaReadRedisClient } from '@kilocode/web-shared/lib/redis';
 import { codingPlanUsageRedisKey, type RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -88,9 +85,7 @@ function getEligibleUsageAdapter(subscription: UsageSubscription) {
 
   if (
     plan.providerId === 'byteplus-coding' &&
-    (!subscription.hasUpstreamUsageId ||
-      !BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID ||
-      !BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY)
+    (!subscription.hasUpstreamUsageId || !hasBytePlusManagementCredentials())
   ) {
     return null;
   }
@@ -111,14 +106,16 @@ async function readCachedUsage(
   context: { subscriptionId: string; providerId: string }
 ): Promise<CodingPlanUsageSnapshot | null> {
   try {
-    const cached = await redisClient.get<string>(cacheKey);
+    const readClient = await getReplicaReadRedisClient();
+    const cached = await readClient.get<string>(cacheKey);
     if (cached === null) return null;
 
     const parsed = CodingPlanUsageSnapshotSchema.safeParse(JSON.parse(cached));
     if (parsed.success) return parsed.data;
 
     logWarning('Coding Plan usage cache entry was invalid', context);
-    await redisClient.del(cacheKey).catch(() => undefined);
+    const primaryClient = await getRedisClient();
+    await primaryClient.del(cacheKey).catch(() => undefined);
   } catch (error) {
     logWarning('Coding Plan usage cache read failed', {
       ...context,
@@ -134,7 +131,8 @@ async function writeCachedUsage(
   context: { subscriptionId: string; providerId: string }
 ): Promise<void> {
   try {
-    await redisClient.set(cacheKey, JSON.stringify(usage), { ex: USAGE_CACHE_TTL_SECONDS });
+    const redis = await getRedisClient();
+    await redis.set(cacheKey, JSON.stringify(usage), { ex: USAGE_CACHE_TTL_SECONDS });
   } catch (error) {
     logWarning('Coding Plan usage cache write failed', {
       ...context,
@@ -193,43 +191,46 @@ export async function getCodingPlanUsageResponse(userId: string, subscription: U
   }
   const { plan, adapter } = eligibleUsage;
 
-  if (!subscription.keyInventoryId) {
+  if (!subscription.keyInventoryId || subscription.hasAssignedInventory === false) {
     logError('Coding Plan usage credential lookup failed', { subscriptionId: subscription.id });
     throw new CodingPlanUsageUnavailableError();
   }
-  const assignmentInput = {
-    inventoryId: subscription.keyInventoryId,
-    userId,
-    planId: subscription.planId,
-    providerId: subscription.providerId,
-  };
-  // MiniMax keeps its direct managed-key helper for compatibility. BytePlus
-  // always takes the discriminated context lookup and no-decrypt path.
-  const assignmentContext =
-    subscription.providerId === 'byteplus-coding' &&
-    typeof getAssignedCodingPlanUsageContext === 'function'
-      ? await getAssignedCodingPlanUsageContext(assignmentInput)
-      : await getAssignedCodingPlanApiKey(assignmentInput).then(apiKey =>
-          apiKey ? { providerId: 'minimax' as const, apiKey } : null
-        );
-  if (!assignmentContext) {
-    logError('Coding Plan usage credential lookup failed', { subscriptionId: subscription.id });
-    throw new CodingPlanUsageUnavailableError();
-  }
-
+  const inventoryId = subscription.keyInventoryId;
   const cacheKey = codingPlanUsageRedisKey({
     userId,
     subscriptionId: subscription.id,
     planId: subscription.planId,
     providerId: subscription.providerId,
-    inventoryId: subscription.keyInventoryId,
+    inventoryId,
   });
   const usage = await getCachedCodingPlanUsage({
     cacheKey,
     subscriptionId: subscription.id,
     providerId: plan.providerId,
-    fetchUsage: () =>
-      adapter(assignmentContext).catch((error: unknown) => {
+    fetchUsage: async () => {
+      const assignmentInput = {
+        inventoryId,
+        userId,
+        planId: subscription.planId,
+        providerId: subscription.providerId,
+      };
+      // MiniMax keeps its direct managed-key helper for compatibility. BytePlus
+      // always takes the discriminated context lookup and no-decrypt path.
+      const assignmentContext =
+        subscription.providerId === 'byteplus-coding' &&
+        typeof getAssignedCodingPlanUsageContext === 'function'
+          ? await getAssignedCodingPlanUsageContext(assignmentInput)
+          : await getAssignedCodingPlanApiKey(assignmentInput).then(apiKey =>
+              apiKey ? { providerId: 'minimax' as const, apiKey } : null
+            );
+      if (!assignmentContext) {
+        logError('Coding Plan usage credential lookup failed', {
+          subscriptionId: subscription.id,
+        });
+        throw new CodingPlanUsageUnavailableError();
+      }
+
+      return adapter(assignmentContext).catch((error: unknown) => {
         if (error instanceof CodingPlanUsageError) {
           logWarning('Coding Plan usage fetch failed', {
             subscriptionId: subscription.id,
@@ -244,7 +245,8 @@ export async function getCodingPlanUsageResponse(userId: string, subscription: U
           name: error instanceof Error ? error.name : typeof error,
         });
         throw new CodingPlanUsageUnavailableError({ cause: error });
-      }),
+      });
+    },
   });
 
   return {

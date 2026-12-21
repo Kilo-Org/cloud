@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -8,6 +9,7 @@ import { organization_audit_logs } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, lt, gt, desc, asc, count, min, max, ilike, gte, lte, inArray } from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type { AuditDetailColumn } from '@kilocode/app-shared/organizations';
 import {
   canCallerReadStaffAuditActors,
   maskKiloAdminActors,
@@ -32,6 +34,8 @@ type AuditLogWithPagination = {
   actor_email: string | null;
   actor_name: string | null;
   message: string;
+  /** The same event as values, for a reader that renders it in its language. */
+  details: AuditDetailColumn;
   created_at: string;
 };
 
@@ -45,10 +49,14 @@ type AuditLogsResponse = {
 
 export const organizationAuditLogRouter = createTRPCRouter({
   list: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
     .input(ListAuditLogsInputSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, before, after, action, actorEmail, fuzzySearch, startTime, endTime } =
         input;
+
+      // Staff actor details follow the access this procedure already admitted.
+      const callerReadsStaffActors = canCallerReadStaffAuditActors(ctx.organizationAccess);
 
       // Build the where conditions for pagination and filtering
       const whereConditions = [eq(organization_audit_logs.organization_id, organizationId)];
@@ -87,6 +95,7 @@ export const organizationAuditLogRouter = createTRPCRouter({
           actor_email: organization_audit_logs.actor_email,
           actor_name: organization_audit_logs.actor_name,
           message: organization_audit_logs.message,
+          details: organization_audit_logs.details,
           created_at: organization_audit_logs.created_at,
         })
         .from(organization_audit_logs)
@@ -103,8 +112,6 @@ export const organizationAuditLogRouter = createTRPCRouter({
       const hasMore = logs.length > PAGE_SIZE;
       const resultLogs = hasMore ? logs.slice(0, PAGE_SIZE) : logs;
 
-      // Staff actor details follow the caller's platform permission.
-      const callerReadsStaffActors = await canCallerReadStaffAuditActors(ctx.user.id);
       const maskedLogs = maskKiloAdminActors(resultLogs, callerReadsStaffActors);
 
       // Determine pagination flags

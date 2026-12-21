@@ -1,8 +1,11 @@
+import { getGravatarUrl } from '@/lib/gravatar';
 import { isAllowedSalesDemoEmail } from './sales-demo-email';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   SALES_DEMO_MEMBER_COUNT,
-  salesDemoMemberAvatarUrl,
+  ensureSalesDemoUsers,
   salesDemoMemberEmail,
+  salesDemoMemberId,
   salesDemoMemberName,
 } from './sales-demo';
 
@@ -34,9 +37,46 @@ describe('sales demo member helpers', () => {
     }
   });
 
-  it('builds a gravatar URL from the email', () => {
-    expect(salesDemoMemberAvatarUrl('ava.chen@harborline.ai')).toBe(
-      'https://www.gravatar.com/avatar/70a9d7183d05d7771f7f502f77c0d021?s=80&d=identicon'
+  it('upserts all demo members in a single batched insert', async () => {
+    const onConflictDoUpdate = jest.fn();
+    const valuesCalls: unknown[] = [];
+    const insert = jest.fn(() => ({
+      values: (values: unknown) => {
+        valuesCalls.push(values);
+        return { onConflictDoUpdate };
+      },
+    }));
+    const txn = { insert } as unknown as DrizzleTransaction;
+
+    const ids = await ensureSalesDemoUsers(txn);
+
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(valuesCalls).toHaveLength(1);
+    const rows = valuesCalls[0] as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(SALES_DEMO_MEMBER_COUNT);
+    expect(ids).toEqual(
+      Array.from({ length: SALES_DEMO_MEMBER_COUNT }, (_, index) => salesDemoMemberId(index + 1))
+    );
+    const email = salesDemoMemberEmail(1);
+    expect(rows[0]).toEqual({
+      id: salesDemoMemberId(1),
+      google_user_email: email,
+      google_user_name: salesDemoMemberName(1),
+      google_user_image_url: getGravatarUrl(email, 'identicon'),
+      stripe_customer_id: 'cus_sales_demo_01',
+      normalized_email: email,
+    });
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+    expect(onConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.anything(),
+        set: expect.objectContaining({
+          google_user_email: expect.anything(),
+          google_user_name: expect.anything(),
+          google_user_image_url: expect.anything(),
+          normalized_email: expect.anything(),
+        }),
+      })
     );
   });
 });

@@ -24,7 +24,7 @@ jest.mock('@/app/api/organizations/hooks', () => ({
     data: {
       plan: 'teams',
       require_seats: true,
-      effectiveSsoPolicy: { required: true, source: 'self', domain: 'example.com' },
+      effectiveSsoPolicy: { required: true, source: 'self', domains: ['example.com'] },
     },
   }),
 }));

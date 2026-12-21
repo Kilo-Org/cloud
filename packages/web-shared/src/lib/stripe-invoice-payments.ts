@@ -11,7 +11,12 @@ export async function getStripeInvoiceChargeId(
   const page =
     invoice.payments?.has_more === false
       ? invoice.payments
-      : await stripe.invoicePayments.list({ invoice: invoice.id, status: 'paid', limit: 2 });
+      : await stripe.invoicePayments.list({
+          invoice: invoice.id,
+          status: 'paid',
+          limit: 2,
+          expand: ['data.payment.payment_intent'],
+        });
   const payments = page.data.filter(payment => payment.status === 'paid');
   if (page.has_more || payments.length > 1) return null;
   const payment = payments[0]?.payment;

@@ -1,7 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { trpcErrorFormatter } from './transport';
+import { AccountBlockedError, RetryAfterError, trpcErrorFormatter } from './transport';
 
 function format(cause: unknown) {
   const error = new TRPCError({
@@ -53,6 +54,34 @@ describe('trpcErrorFormatter support access reason', () => {
   });
 });
 
+describe('trpcErrorFormatter accountBlocked data', () => {
+  test.each(['account_blocked', 'email_domain_blocked'] as const)(
+    'surfaces a %s refusal without asking the client to sign out',
+    reason => {
+      const error = new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Account access is blocked',
+        cause: new AccountBlockedError(reason),
+      });
+
+      const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+      expect(result.data.accountBlocked).toBe(true);
+      expect(result.data.accountBlockedReason).toBe(reason);
+      expect(result.data.authRequired).toBeUndefined();
+    }
+  );
+
+  test('omits accountBlocked for an ordinary error', () => {
+    const error = new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data.accountBlocked).toBeUndefined();
+    expect(result.data.accountBlockedReason).toBeUndefined();
+  });
+});
+
 describe('trpcErrorFormatter step-up data', () => {
   test('exposes only the stable step-up contract', () => {
     const error = new TRPCError({
@@ -73,6 +102,45 @@ describe('trpcErrorFormatter step-up data', () => {
       actionClass: 'platform_read',
       purpose: 'session',
       maxAgeSeconds: 900,
+      binding: null,
+    });
+  });
+
+  test('exposes the operation binding of an operation-class refusal', () => {
+    const error = new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'MFA is required for this action',
+      cause: new StepUpRequiredError({
+        code: 'MFA_REQUIRED',
+        actionClass: 'sensitive_write',
+        purpose: 'operation',
+        maxAgeSeconds: 300,
+        binding: {
+          actionClass: 'sensitive_write',
+          surface: 'trpc',
+          route: 'admin.users.update',
+          method: 'mutation',
+          targetKind: 'user',
+          targetId: 'target-user',
+        },
+      }),
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data.stepUp).toEqual({
+      code: 'MFA_REQUIRED',
+      actionClass: 'sensitive_write',
+      purpose: 'operation',
+      maxAgeSeconds: 300,
+      binding: {
+        actionClass: 'sensitive_write',
+        surface: 'trpc',
+        route: 'admin.users.update',
+        method: 'mutation',
+        targetKind: 'user',
+        targetId: 'target-user',
+      },
     });
   });
 
@@ -82,5 +150,121 @@ describe('trpcErrorFormatter step-up data', () => {
     const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
 
     expect(result.data.stepUp).toBeUndefined();
+  });
+});
+
+describe('trpcErrorFormatter retry-after data', () => {
+  test('surfaces a worker Retry-After in the typed error data', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Benchmark service is temporarily overloaded.',
+      cause: new RetryAfterError(5),
+    });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
+      retryAfterSeconds: 5,
+    });
+  });
+
+  test('omits the field when the cause carries no wait', () => {
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'busy' });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).not.toHaveProperty(
+      'retryAfterSeconds'
+    );
+  });
+});
+
+describe('trpcErrorFormatter explicit structured cause data', () => {
+  test('projects validated error and retryable cause fields', () => {
+    const error = new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Terminal unavailable until the workspace is prepared',
+      cause: {
+        error: 'TERMINAL_WORKSPACE_NOT_READY',
+        retryable: true,
+        secret: 'must not leak',
+      },
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).toMatchObject({
+      error: 'TERMINAL_WORKSPACE_NOT_READY',
+      retryable: true,
+      clientError: {
+        code: 'TERMINAL_WORKSPACE_NOT_READY',
+        message: 'Terminal unavailable until the workspace is prepared',
+        retryable: true,
+      },
+    });
+    expect(result.data).not.toHaveProperty('secret');
+  });
+
+  test.each([
+    null,
+    'failure',
+    { error: 'lowercase_code', retryable: true },
+    { error: 'VALID_CODE' },
+    { error: 'VALID_CODE', retryable: 'yes' },
+    { arbitrary: 'exception detail' },
+  ])('ignores malformed cause %j without leaking it', cause => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Terminal unavailable',
+      cause,
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).not.toHaveProperty('error');
+    expect(result.data).not.toHaveProperty('clientError');
+    expect(result.data).not.toHaveProperty('arbitrary');
+  });
+});
+
+describe('trpcErrorFormatter unconfirmed message send data', () => {
+  test('keeps the refusal distinct without calling it retryable', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
+      retryable: false,
+      clientError: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+        retryable: false,
+      },
+    });
+  });
+
+  test('keeps an unconfirmed refusal consistent with an explicit error cause', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+      cause: { error: 'TERMINAL_UNAVAILABLE', retryable: true },
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).toMatchObject({
+      retryable: false,
+      clientError: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+        retryable: false,
+      },
+    });
+    expect(result.data).not.toHaveProperty('error');
+  });
+
+  test('leaves an ordinary 503 without the retryable projection', () => {
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'busy' });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).not.toHaveProperty(
+      'clientError'
+    );
   });
 });

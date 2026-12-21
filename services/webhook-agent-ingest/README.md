@@ -60,10 +60,12 @@ pnpm typecheck
 ### Development Environment
 
 ```bash
-pnpm deploy:dev
+pnpm dev
 ```
 
-Deploys to: `cloudflare-webhook-agent-ingest-dev`
+The `dev` environment is local-only: `wrangler dev` runs it against the local database, with no
+route, `workers.dev` URL or schedule. Do not run `pnpm deploy:dev`; it cannot safely publish the
+local-only database binding or a hosted dev Worker.
 
 ### Production Environment
 
@@ -229,14 +231,28 @@ Captured requests go through the following status lifecycle:
 
 | Variable | Description |
 |---|---|
-| `ENVIRONMENT` | `production` or `development` |
+| `ENVIRONMENT` | `production` or `development`; also fixes where the three secrets below are read, see [Secrets source](#secrets-source) |
 | `KILOCODE_BACKEND_BASE_URL` | Backend API URL |
+| `STS_ENVIRONMENT` | `production` or `development`: the STS environment of accepted callback tokens; needed only by an STS accept mode |
 
-## Secrets (via Secrets Store)
+## Secrets
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Internal API key for backend-to-backend authentication |
+| `INTERNAL_API_SECRET` | Internal API key for backend-to-backend authentication, and the key this Worker sends to Cloud Agent Next |
+| `CALLBACK_TOKEN_SECRET` | Derives and verifies the scoped `X-Callback-Token` of execution callbacks |
+| `NEXTAUTH_SECRET` | Signs the API tokens minted for webhook runs |
+
+### Secrets source
+
+`ENVIRONMENT` fixes where every read of the three secrets goes (`src/secrets.ts`); there is no source setting:
+
+- `production`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-webhook-agent-ingest`). It never falls back to the Secrets Store; the production Secrets Store bindings stay configured but are never read. A request without a credential reads no bundle and gets the usual `401`. A failed read answers `/api/*` and `/api/callbacks/execution` with a generic `503` (`Retry-After: 30`, error `Internal key unavailable`) before the body is read. In the queue consumer it fails the delivery with the fixed text `Webhook credentials are temporarily unavailable`, which the consumer retries like any other failure. Each failure logs a fixed event with a fixed reason only.
+- `development` (`env.dev`, local only): its own Secrets Store bindings, or the plain strings from `.dev.vars` under `wrangler dev`.
+
+Any other value, an absent one included, refuses every read in the same way with the reason `unsupported_environment`. The Worker declares no other environment. Only the production block binds STS; `services/sts/policy/cloudflare-webhook-agent-ingest.yaml` grants the three names, each resolved from `/shared` (a name not yet copied there reads as missing).
+
+Every `401` from `/api/*` or `/api/callbacks/execution` logs its warning with fixed fields only: `route` (`internal-api` or `execution-callback`), `secret`, the serving `source` (`sts` or `secrets-store`) and `reason` (`missing` or `invalid`).
 
 ## Authentication
 
@@ -249,9 +265,15 @@ The `/inbound/*` routes accept webhooks from external services without authentic
 The `/api/*` routes use internal API key authentication for backend-to-backend calls:
 
 - Requests must include `X-Internal-API-Key: <secret>` header
-- The secret is validated against `INTERNAL_API_SECRET` from the secrets store
+- The secret is validated against `INTERNAL_API_SECRET` from the source that `ENVIRONMENT` fixes
 - This is designed for calls from the Kilo backend, not direct user access
 - The backend is trusted to call the correct endpoints for the appropriate users/orgs
+
+### Execution callback
+
+`POST /api/callbacks/execution` requires the `x-webhook-namespace`, `x-webhook-trigger-id`, and `x-webhook-request-id` headers. In production, Cloud Agent Next presents the `webhook-agent-ingest:execution.callback` STS token and a live `X-Webhook-Callback-Capability`. The callback settles only the matching in-progress request and session. The Worker stores only the capability hash and expiry. Development can use a request-bound `X-Callback-Token` without a bearer.
+
+A refused or unavailable STS credential never falls back to the callback token. Pending jobs retry within the queue retry budget and can settle while their capability is live. There is no automatic redrive after exhaustion.
 
 ## Cloudflare Resources
 

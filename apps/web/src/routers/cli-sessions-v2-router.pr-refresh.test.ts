@@ -17,6 +17,9 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 
+import { after } from 'next/server';
+import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+
 const USER_ID = 'test-user-pr-refresh';
 const SESSION_ID = 'ses_pr_refresh_123456789012345';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -37,12 +40,14 @@ const selectChain = {
   leftJoin: jest.fn(),
   leftJoinLateral: jest.fn(),
   where: jest.fn(),
+  orderBy: jest.fn(),
   limit: jest.fn(),
 };
 selectChain.from.mockReturnValue(selectChain);
 selectChain.leftJoin.mockReturnValue(selectChain);
 selectChain.leftJoinLateral.mockReturnValue(selectChain);
 selectChain.where.mockReturnValue(selectChain);
+selectChain.orderBy.mockReturnValue(selectChain);
 const mockLimit = selectChain.limit;
 
 const mockSelect = jest.fn();
@@ -80,9 +85,15 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
 });
 
 const mockEnsureOrganizationAccess = jest.fn();
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
+    assertSignedOrganizationScope: unknown;
+  };
+  return {
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+    assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+  };
+});
 
 const mockGetIntegrationForOwner = jest.fn();
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
@@ -142,10 +153,10 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateApiToken: jest.fn(() => 'test-api-token'),
-  generateInternalServiceToken: jest.fn(() => 'test-internal-token'),
-  generateBoundedInternalServiceToken: jest.fn(() => 'test-bounded-token'),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateApiToken: jest.fn(async () => 'test-api-token'),
+  generateInternalServiceToken: jest.fn(async () => 'test-internal-token'),
+  generateBoundedInternalServiceToken: jest.fn(async () => 'test-bounded-token'),
 }));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
@@ -164,6 +175,7 @@ jest.mock('@/lib/session-ingest-client', () => ({
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn(),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
@@ -223,6 +235,33 @@ function makeRow(overrides: InitialRowOverrides = {}): InitialRow {
     review_decision_pending: null,
     cache_updated_at: null,
     ...cacheOverrides,
+  };
+}
+
+function makeListRow(pending: boolean | null = null) {
+  return {
+    ...makeSession(),
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: null,
+    pr_review_decision: null,
+    review_decision_pending: pending,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: false,
+    session_pr_platform: null,
+    session_pr_url: null,
+    session_pr_number: null,
+    session_pr_head_ref: null,
+    session_pr_head_sha: null,
+    session_pr_verified_at: null,
+    total_cost_microdollars: null,
   };
 }
 
@@ -310,6 +349,7 @@ beforeAll(async () => {
     profile_id: null,
     cloud_agent_session_scope_id: null,
     cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
     created_on_platform: 'cloud-agent-web',
     git_url: GIT_URL,
     git_branch: BRANCH,
@@ -327,6 +367,10 @@ beforeAll(async () => {
     live_summary: null,
     briefing_excerpt: null,
     briefing_excerpt_scope_changed_at: null,
+    live_roster_fence: null,
+    live_roster_claim_incarnation: null,
+    live_roster_claim_fence: null,
+    live_roster_lease_expires_at: null,
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
   };
@@ -752,6 +796,23 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('explains a GitHub organization IP allow-list denial without reporting it to Sentry', async () => {
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({ session: { pr_link_verified_at: VERIFIED_AT } }),
+    ]);
+    mockFetchPullRequestByNumber.mockRejectedValueOnce(
+      Object.assign(new Error('The organization has an IP allow list enabled.'), { status: 403 })
+    );
+
+    await expect(refresh()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
+    });
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it.each<[string, AssociatedPullRequest | null]>([
     ['a fork head repository', makeFetched({ headRepoFullName: 'fork/widgets' })],
     ['a different base repository', makeFetched({ baseRepoFullName: 'other/widgets' })],
@@ -1001,5 +1062,33 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(result.associatedPr?.title).not.toBe('Stale fetch');
     expect(result.associatedPr?.headSha).not.toBe(FETCHED_HEAD_SHA);
+  });
+});
+
+describe('cliSessionsV2.list review-decision refresh', () => {
+  test('does not claim a refresh for a UTS read grant', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow()]);
+
+    const result = await createCaller({ user, userBearerFamily: 'uts' }).list({
+      fetchReviewDecision: true,
+    });
+
+    expect(result.cliSessions).toHaveLength(1);
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).not.toHaveBeenCalled();
+    expect(jest.mocked(after)).not.toHaveBeenCalled();
+  });
+
+  test('still claims it for a legacy caller', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow(true)]);
+
+    await createCaller({ user }).list({ fetchReviewDecision: true });
+
+    const scheduled = jest.mocked(after).mock.calls[0]?.[0];
+    expect(typeof scheduled).toBe('function');
+    if (typeof scheduled === 'function') scheduled();
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).toHaveBeenCalledWith(true, {
+      userId: USER_ID,
+      organizationId: null,
+    });
   });
 });

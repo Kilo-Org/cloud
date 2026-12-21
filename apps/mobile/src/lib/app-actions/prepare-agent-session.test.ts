@@ -65,7 +65,7 @@ function terminalError(): Error {
 type CleanupSpies = {
   getKey: Mock<(fingerprint: string) => string>;
   rotateKey: Mock<() => void>;
-  removeOutboxRow: Mock<(fingerprint: string) => Promise<void>>;
+  removeOutboxRow: Mock<(fingerprint: string) => Promise<boolean>>;
   invalidate: Mock<() => Promise<void>>;
 };
 
@@ -75,7 +75,7 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
     rotateKey: vi.fn(),
     getStoredOperationKey: vi.fn(() => null),
     writeSafeRetry: vi.fn(async () => undefined),
-    removeOutboxRow: vi.fn(async () => undefined),
+    removeOutboxRow: vi.fn(async () => true),
     whenLoaded: vi.fn(async () => true),
     invalidate: vi.fn(async () => undefined),
   };
@@ -128,6 +128,28 @@ describe('prepareAgentSession post-create cleanup', () => {
       reason: 'prepare-failed',
       retryable: false,
       error: rejection,
+    });
+    expect(deps.rotateKey).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the intent retry copy for an interrupted clone', async () => {
+    const deps = createDeps();
+    prepareSessionMutate.mockRejectedValue(
+      Object.assign(new Error('source_digest_changed'), { data: { code: 'CONFLICT' } })
+    );
+
+    const outcome = await prepareAgentSession(
+      { ...INTENT, kind: 'continue', cloneFromKiloSessionId: 'ses_1234567890123456789012345' },
+      deps
+    );
+
+    // The worker settles the rejected create, so replaying the same operation
+    // key would only answer `session_creation_failed`; the intent ends here and
+    // the next attempt starts a fresh clone.
+    expect(outcome).toMatchObject({
+      ok: false,
+      retryable: false,
+      message: "Couldn't clone this session. Try again.",
     });
     expect(deps.rotateKey).toHaveBeenCalledOnce();
   });

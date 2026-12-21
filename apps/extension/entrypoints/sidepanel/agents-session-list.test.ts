@@ -1,9 +1,14 @@
+/* eslint-disable max-lines -- the response-shape helpers and their failure-mode cases share one contract */
 import { describe, expect, it } from 'vitest';
 import {
+  activeSessionsRefetchInterval,
   historyEmptyMessage,
+  isTerminalAuthError,
   mapActiveSessionRow,
   mapHistorySessionRow,
+  queryErrorCode,
   queryErrorStatus,
+  sessionEventAffectsActiveList,
   sessionStatusBadge,
 } from './agents-session-list';
 
@@ -188,5 +193,166 @@ describe('queryErrorStatus()', () => {
     expect(queryErrorStatus(new TypeError('Failed to fetch'))).toBeUndefined();
     expect(queryErrorStatus(null)).toBeUndefined();
     expect(queryErrorStatus({ message: 'Failed to fetch' })).toBeUndefined();
+  });
+});
+
+describe('queryErrorCode()', () => {
+  it('reads the code from data and shape.data', () => {
+    expect(queryErrorCode({ data: { code: 'UNAUTHORIZED' } })).toBe('UNAUTHORIZED');
+    expect(queryErrorCode({ shape: { data: { code: 'FORBIDDEN' } } })).toBe('FORBIDDEN');
+  });
+
+  it('returns undefined when no code is present', () => {
+    expect(queryErrorCode({ data: { httpStatus: 500 } })).toBeUndefined();
+    expect(queryErrorCode(new TypeError('Failed to fetch'))).toBeUndefined();
+  });
+});
+
+describe('isTerminalAuthError()', () => {
+  it('classifies HTTP 401 and 403 on data or shape.data as terminal', () => {
+    expect(isTerminalAuthError({ data: { httpStatus: 401 } })).toBe(true);
+    expect(isTerminalAuthError({ shape: { data: { httpStatus: 403 } } })).toBe(true);
+  });
+
+  it('classifies UNAUTHORIZED and FORBIDDEN tRPC codes as terminal', () => {
+    expect(isTerminalAuthError({ data: { code: 'UNAUTHORIZED', httpStatus: 500 } })).toBe(true);
+    expect(isTerminalAuthError({ shape: { data: { code: 'FORBIDDEN' } } })).toBe(true);
+  });
+
+  it('reads errors with malformed or non-record values without throwing', () => {
+    expect(queryErrorStatus({ data: 'nope', shape: { data: { httpStatus: 401 } } })).toBe(401);
+    expect(queryErrorStatus(['not', 'an', 'error'])).toBeUndefined();
+    expect(queryErrorCode({ data: { code: 403 } })).toBeUndefined();
+    expect(isTerminalAuthError({ data: 'nope' })).toBe(false);
+  });
+
+  it('keeps transient and unknown failures retryable', () => {
+    expect(isTerminalAuthError({ data: { httpStatus: 500 } })).toBe(false);
+    expect(isTerminalAuthError({ data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 } })).toBe(
+      false
+    );
+    expect(isTerminalAuthError(new TypeError('Failed to fetch'))).toBe(false);
+    expect(isTerminalAuthError(null)).toBe(false);
+  });
+});
+
+describe('activeSessionsRefetchInterval()', () => {
+  it('polls only while active', () => {
+    expect(activeSessionsRefetchInterval({ connected: true, error: null, isActive: false })).toBe(
+      false
+    );
+    expect(activeSessionsRefetchInterval({ connected: true, error: null, isActive: true })).toBe(
+      30_000
+    );
+    expect(activeSessionsRefetchInterval({ connected: false, error: null, isActive: true })).toBe(
+      10_000
+    );
+  });
+
+  it('stops polling on terminal auth errors but keeps transient error polling', () => {
+    expect(
+      activeSessionsRefetchInterval({
+        connected: true,
+        error: { data: { httpStatus: 401 } },
+        isActive: true,
+      })
+    ).toBe(false);
+    expect(
+      activeSessionsRefetchInterval({
+        connected: false,
+        error: { data: { code: 'FORBIDDEN' } },
+        isActive: true,
+      })
+    ).toBe(false);
+    expect(
+      activeSessionsRefetchInterval({
+        connected: true,
+        error: { data: { httpStatus: 503 } },
+        isActive: true,
+      })
+    ).toBe(30_000);
+  });
+});
+
+describe('sessionEventAffectsActiveList()', () => {
+  const shownSessionId = 'ses_shown';
+  const scope = { activeSessionIds: new Set([shownSessionId]), organizationId: 'Org-123' };
+  const sessionRow = (overrides: Record<string, unknown> = {}) => ({
+    organizationId: 'org-123',
+    parentSessionId: null,
+    sessionId: 'ses_root',
+    ...overrides,
+  });
+
+  it('accepts root sessions in the active organization case-insensitively', () => {
+    expect(sessionEventAffectsActiveList('session.created', { session: sessionRow() }, scope)).toBe(
+      true
+    );
+    expect(
+      sessionEventAffectsActiveList(
+        'session.updated',
+        { session: sessionRow({ organizationId: 'ORG-123' }) },
+        { activeSessionIds: new Set(), organizationId: 'org-123' }
+      )
+    ).toBe(true);
+  });
+
+  it('rejects child sessions and sessions in other organizations', () => {
+    expect(
+      sessionEventAffectsActiveList(
+        'session.created',
+        { session: sessionRow({ parentSessionId: 'ses_parent' }) },
+        scope
+      )
+    ).toBe(false);
+    expect(
+      sessionEventAffectsActiveList(
+        'session.updated',
+        { session: sessionRow({ organizationId: 'org-other' }) },
+        scope
+      )
+    ).toBe(false);
+  });
+
+  it('accepts root events touching a currently shown session id', () => {
+    expect(
+      sessionEventAffectsActiveList(
+        'session.updated',
+        { session: sessionRow({ organizationId: 'org-other', sessionId: shownSessionId }) },
+        scope
+      )
+    ).toBe(true);
+  });
+
+  it('filters deleted sessions by root parent and organization', () => {
+    const deleted = {
+      organizationId: 'org-123',
+      parentSessionId: null,
+      sessionId: 'ses_deleted',
+    };
+    expect(sessionEventAffectsActiveList('session.deleted', deleted, scope)).toBe(true);
+    expect(
+      sessionEventAffectsActiveList(
+        'session.deleted',
+        { ...deleted, parentSessionId: 'ses_p' },
+        scope
+      )
+    ).toBe(false);
+    expect(
+      sessionEventAffectsActiveList(
+        'session.deleted',
+        { ...deleted, organizationId: 'org-other' },
+        scope
+      )
+    ).toBe(false);
+  });
+
+  it('accepts compact status frames only for shown sessions', () => {
+    expect(
+      sessionEventAffectsActiveList('session.status.updated', { sessionId: shownSessionId }, scope)
+    ).toBe(true);
+    expect(
+      sessionEventAffectsActiveList('session.status.updated', { sessionId: 'ses_hidden' }, scope)
+    ).toBe(false);
   });
 });

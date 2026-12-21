@@ -3,7 +3,12 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { and, asc, eq, ilike, inArray, or } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   getGitHubAppCredentials,
   type GitHubAppType,
@@ -84,15 +89,11 @@ function toIso(value: string | null): string | null {
   return value ? new Date(value).toISOString() : null;
 }
 
-function getGitHubAppConfig(appType: GitHubAppType) {
-  try {
-    const credentials = getGitHubAppCredentials(appType);
-    return credentials.appId && credentials.privateKey
-      ? { appId: credentials.appId, privateKey: credentials.privateKey }
-      : null;
-  } catch {
-    return null;
-  }
+async function getGitHubAppConfig(appType: GitHubAppType) {
+  const credentials = await getGitHubAppCredentials(appType);
+  return credentials.appId && credentials.privateKey
+    ? { appId: credentials.appId, privateKey: credentials.privateKey }
+    : null;
 }
 
 function reasonForError(error: unknown): LookupReason {
@@ -108,7 +109,7 @@ export async function lookupGitHubOrganizationInstallationForApp(
   appType: GitHubAppType,
   organization: string
 ): Promise<GitHubOrganizationInstallationLookupResult['apps'][number]> {
-  const config = getGitHubAppConfig(appType);
+  const config = await getGitHubAppConfig(appType);
   if (!config) return { appType, status: 'unknown', reason: 'app_not_configured' };
 
   const controller = new AbortController();
@@ -162,14 +163,21 @@ export async function findGitHubOrganizationInstallationRecords(input: {
   installationIds: string[];
   accountIds: string[];
 }): Promise<{ records: LocalRecord[]; recordsTruncated: boolean }> {
-  const matchConditions = [ilike(platform_integrations.platform_account_login, input.organization)];
+  const matchConditions = [
+    ilike(platform_integrations.platform_account_login, input.organization),
+    ilike(github_app_installations.account_login, input.organization),
+  ];
   if (input.installationIds.length > 0) {
     matchConditions.push(
-      inArray(platform_integrations.platform_installation_id, input.installationIds)
+      inArray(platform_integrations.platform_installation_id, input.installationIds),
+      inArray(github_app_installations.installation_id, input.installationIds)
     );
   }
   if (input.accountIds.length > 0) {
-    matchConditions.push(inArray(platform_integrations.platform_account_id, input.accountIds));
+    matchConditions.push(
+      inArray(platform_integrations.platform_account_id, input.accountIds),
+      inArray(github_app_installations.account_id, input.accountIds)
+    );
   }
 
   const rows = await db
@@ -179,6 +187,10 @@ export async function findGitHubOrganizationInstallationRecords(input: {
       installationId: platform_integrations.platform_installation_id,
       accountLogin: platform_integrations.platform_account_login,
       accountId: platform_integrations.platform_account_id,
+      canonicalAppType: github_app_installations.github_app_type,
+      canonicalInstallationId: github_app_installations.installation_id,
+      canonicalAccountLogin: github_app_installations.account_login,
+      canonicalAccountId: github_app_installations.account_id,
       status: platform_integrations.integration_status,
       suspendedAt: platform_integrations.suspended_at,
       authInvalidAt: platform_integrations.auth_invalid_at,
@@ -189,6 +201,10 @@ export async function findGitHubOrganizationInstallationRecords(input: {
       organizationName: organizations.name,
     })
     .from(platform_integrations)
+    .leftJoin(
+      github_app_installations,
+      eq(platform_integrations.github_installation_id, github_app_installations.id)
+    )
     .leftJoin(kilocode_users, eq(platform_integrations.owned_by_user_id, kilocode_users.id))
     .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
     .where(and(eq(platform_integrations.platform, 'github'), or(...matchConditions)))
@@ -198,10 +214,10 @@ export async function findGitHubOrganizationInstallationRecords(input: {
   return {
     records: rows.slice(0, MAX_RECORDS).map(row => ({
       id: row.id,
-      appType: row.appType,
-      installationId: row.installationId,
-      accountLogin: row.accountLogin,
-      accountId: row.accountId,
+      appType: row.canonicalAppType ?? row.appType,
+      installationId: row.canonicalInstallationId ?? row.installationId,
+      accountLogin: row.canonicalAccountLogin ?? row.accountLogin,
+      accountId: row.canonicalAccountId ?? row.accountId,
       status: row.status,
       suspendedAt: toIso(row.suspendedAt),
       authInvalid: row.authInvalidAt !== null,

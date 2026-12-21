@@ -2,16 +2,51 @@ import { z } from 'zod';
 import {
   cloudAgentChildSessionLineageSchema,
   cloudAgentSessionIdSchema,
+} from './cloud-agent-session-scope';
+import { type PublishCloudAgentSessionLiveStateParams } from './cloud-agent-live-state';
+import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
-} from './cloud-agent-session-scope';
-import { storedSessionIdSchema } from './kilo-session-id';
+} from './cloud-agent-worktree-scope';
+import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
+import { storedMessageIdSchema } from './message-id';
+import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
+import { sessionLiveSummarySchema } from './session-live-summary';
+import { tokenUsageSchema } from './token-usage';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
-export const sessionIdSchema = z.string().startsWith('ses_').length(30);
+export const sessionTitleSchema = z.string().trim().min(1).max(200);
 
+const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+
+/**
+ * The Session DO's projection of a Cloud Agent session into its `cli_sessions_v2` row. Kilo v2
+ * has no session-ingest client, so this is also how its transcript activity, native renames,
+ * session card summary and cost reach the row: `lastActivityAt` only moves forward, and
+ * `rename` is present only while a native rename is undelivered. A rename rides every
+ * publication from the first one that carried it, named by `rename.transitionId`, until one is
+ * delivered. Ingest applies it only while the stored status transition is older than
+ * `rename.transitionId`, so a late publication and a repeat after delivery cannot replace a newer
+ * title. A first delivery that has not landed still can, because a user rename carries no
+ * ordering signal.
+ *
+ * `liveSummary` and `totalCostMicrodollars` are present only for a Kilo v2 transcript; Kilo v1
+ * keeps reporting both through its ingest client. Ingest writes the summary with the status
+ * transition, so a late older publication cannot replace a newer summary, and moves the cost
+ * forward only, as it does for a Kilo v1 report. A publication whose `transitionId` is not newer
+ * than the stored one counts as stale and its summary is dropped, so every summary change must
+ * carry a new `transitionId`.
+ *
+ * `gitBranch` is the branch the wrapper observed checked out. Ingest applies it as a normal
+ * metadata change, so it also updates the worktree row and notifies the user's browser even
+ * when the status itself did not change.
+ *
+ * The schema is strict: a receiver that predates a field rejects the whole publication, status
+ * included. Deploy a new field to the receiver before any sender sends it, and do not roll the
+ * receiver back past a sender that sends it.
+ */
 export const publishCloudAgentSessionStatusSchema = z
   .object({
     sessionId: sessionIdSchema,
@@ -19,19 +54,32 @@ export const publishCloudAgentSessionStatusSchema = z
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     status: z.enum(['busy', 'retry', 'question', 'permission', 'idle', 'failed']),
     occurredAt: z.iso.datetime(),
-    transitionId: z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/),
+    transitionId: statusTransitionIdSchema,
+    lastActivityAt: z.iso.datetime().optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    rename: z
+      .object({ title: sessionTitleSchema, transitionId: statusTransitionIdSchema })
+      .strict()
+      .optional(),
+    liveSummary: sessionLiveSummarySchema.optional(),
+    totalCostMicrodollars: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .strict();
 export type PublishCloudAgentSessionStatusParams = z.infer<
   typeof publishCloudAgentSessionStatusSchema
 >;
 
+/** The Kilo runtime that ran a turn; shared by ingest, queue reports, and telemetry. */
+export const RUNTIME_HARNESSES = ['kilo', 'kilo2'] as const;
+export type RuntimeHarness = (typeof RUNTIME_HARNESSES)[number];
+export const runtimeHarnessSchema = z.enum(RUNTIME_HARNESSES);
+
 export const recordCloudAgentSessionHarnessSchema = z
   .object({
     sessionId: sessionIdSchema,
     kiloUserId: z.string().min(1),
     cloudAgentSessionId: cloudAgentSessionIdSchema,
-    runtimeHarness: z.enum(['kilo', 'kilo2']),
+    runtimeHarness: runtimeHarnessSchema,
   })
   .strict();
 export type RecordCloudAgentSessionHarnessParams = z.infer<
@@ -46,15 +94,99 @@ export type RecordCloudAgentSessionHarnessParams = z.infer<
 export const CLI_SESSION_VERSION_BY_RUNTIME_HARNESS = {
   kilo: 1,
   kilo2: 2,
-} as const satisfies Record<RecordCloudAgentSessionHarnessParams['runtimeHarness'], number>;
+} as const satisfies Record<RuntimeHarness, number>;
+
+const cloudAgentSessionTitleTargetSchema = z.object({
+  sessionId: sessionIdSchema,
+  kiloUserId: z.string().min(1),
+  cloudAgentSessionId: cloudAgentSessionIdSchema,
+});
+
+// Strip-mode, as the parameter objects these replace always were: an extra key
+// is dropped rather than rejected, so naming the schemas changes no caller.
+export const setGeneratedTitleForCloudAgentSchema = cloudAgentSessionTitleTargetSchema.extend({
+  title: sessionTitleSchema,
+});
+export type SetGeneratedTitleForCloudAgentParams = z.infer<
+  typeof setGeneratedTitleForCloudAgentSchema
+>;
+
+export const canGenerateTitleForCloudAgentSchema = cloudAgentSessionTitleTargetSchema;
+export type CanGenerateTitleForCloudAgentParams = z.infer<
+  typeof canGenerateTitleForCloudAgentSchema
+>;
 
 export const cloudAgentWorktreeLocationSchema = z
   .object({
     sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
-    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers']),
+    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
+
+/**
+ * Registers a workspace before its first chat. The row and its initial runtime
+ * location are written together so deletion can find the sandbox. A retry must
+ * match the stored owner, tenant, workspace version, initial location and checkout.
+ */
+export const registerCloudAgentWorkspaceSchema = z
+  .object({
+    worktreeId: cloudAgentWorktreeIdSchema,
+    kiloUserId: z.string().min(1),
+    organizationId: z.uuid().optional(),
+    sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+    sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
+    name: z.string().min(1).max(200).optional(),
+    gitUrl: z.string().min(1).max(2048).optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+      .optional(),
+    parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
+  })
+  .strict();
+export type RegisterCloudAgentWorkspaceParams = z.input<typeof registerCloudAgentWorkspaceSchema>;
+
+export const registerCloudAgentWorkspaceRejectionSchema = z.enum([
+  'organization_access_denied',
+  'workspace_identity_conflict',
+  'workspace_deleting',
+]);
+export type RegisterCloudAgentWorkspaceRejection = z.infer<
+  typeof registerCloudAgentWorkspaceRejectionSchema
+>;
+
+export type RegisterCloudAgentWorkspaceResult =
+  | { status: 'ready'; created: boolean }
+  | { status: 'rejected'; code: RegisterCloudAgentWorkspaceRejection };
+
+// Persist the caller's original ID, including IDs that predate the workspace_<uuid> shape.
+const persistedCloudAgentSessionIdSchema = z.string().min(1);
+
+/**
+ * One member chat of a workspace, as persisted in
+ * `cloud_agent_worktrees.session_manifest`. An entry is immutable once written: a chat is
+ * appended when it is created and the entry is removed only when that chat or the workspace is
+ * deleted. The order is creation order, so the manifest is the complete membership list and does
+ * not depend on `tab_order`, which omits newly created chats.
+ */
+export const worktreeSessionManifestEntrySchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+    createdAt: z.iso.datetime(),
+  })
+  .strict();
+export type WorktreeSessionManifestEntry = z.infer<typeof worktreeSessionManifestEntrySchema>;
+
+/** Keep the Session Ingest provider value stable across independent Worker deployments. */
+export function cloudAgentWorktreeProvider(
+  provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
+): CloudAgentWorktreeLocation['provider'] {
+  return provider === 'aws-ec2' ? 'aws' : provider;
+}
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';
@@ -67,7 +199,7 @@ export const cloudAgentWorktreeDeletionManifestSchema = z
       z
         .object({
           sessionId: sessionIdSchema,
-          cloudAgentSessionId: cloudAgentSessionIdSchema.nullable(),
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema.nullable(),
         })
         .strict()
     ),
@@ -83,12 +215,33 @@ export const cloudAgentWorktreeDeletionSchema = z
     worktreeId: cloudAgentWorktreeIdSchema,
     kiloUserId: z.string().min(1),
     organizationId: z.uuid().optional(),
-    // Begin-only precondition: the worktree must still have exactly one root
-    // session and it must be this session. Descendants are allowed.
-    onlyIfSoleSessionId: sessionIdSchema.optional(),
   })
   .strict();
 export type CloudAgentWorktreeDeletionParams = z.infer<typeof cloudAgentWorktreeDeletionSchema>;
+
+export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionSchema
+  .extend({
+    // Begin-only precondition: the worktree must still have exactly one root
+    // session and it must be this session. Descendants are allowed.
+    onlyIfSoleSessionId: sessionIdSchema.optional(),
+    // Set only by the server-derived scoped delete. A completed tombstone must
+    // prove it belongs to this sole root before replaying success.
+    requireSoleRootProof: z.boolean().optional(),
+    // Controller-supplied locations must still match a current member under the journal lock.
+    inspectedRuntimeLocations: z
+      .array(
+        z.object({
+          sessionId: sessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+          location: cloudAgentWorktreeLocationSchema,
+        })
+      )
+      .optional(),
+  })
+  .strict();
+export type BeginCloudAgentWorktreeDeletionParams = z.infer<
+  typeof beginCloudAgentWorktreeDeletionSchema
+>;
 
 export const cloudAgentWorktreeDeletionStateSchema = z
   .object({
@@ -106,7 +259,7 @@ export type CloudAgentWorktreeDeletionResult = {
 
 export const retireCloudAgentWorktreeIfSoleMemberSchema = cloudAgentWorktreeDeletionSchema
   .extend({
-    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
   })
   .strict();
 export type RetireCloudAgentWorktreeIfSoleMemberParams = z.infer<
@@ -131,7 +284,7 @@ export const recordCloudAgentWorktreeCleanupSchema = cloudAgentWorktreeDeletionS
     childSessions: z
       .array(
         cloudAgentChildSessionLineageSchema.extend({
-          cloudAgentSessionId: cloudAgentSessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
         })
       )
       .optional(),
@@ -190,27 +343,30 @@ export type CanDestroyCloudAgentWorktreeSandboxResult = z.infer<
   typeof canDestroyCloudAgentWorktreeSandboxResultSchema
 >;
 
-// Message and part ids become storage and item identities, so both refuse `/`
-// and U+0000.
-function createIdSchema(prefix: string, label: string) {
-  return z
-    .string()
-    .startsWith(prefix)
-    .refine(id => !id.includes('/') && !id.includes('\u0000'), {
-      message: `${label} must not contain / or U+0000`,
-    });
-}
-export const messageIdSchema = createIdSchema('msg', 'message IDs');
-export const partIdSchema = createIdSchema('prt', 'part IDs');
+/** The boundary name for the stored message-id rule; see `storedMessageIdSchema`. */
+export const messageIdSchema = storedMessageIdSchema;
+
+/**
+ * The stem every SDK part id starts with, declared once so the schema, the
+ * message-membership rule and the Durable Object's part-row reader cannot drift
+ * apart.
+ */
+export const PART_ID_PREFIX = 'prt';
+
+// Part ids become storage and item identities, so they refuse `/` and U+0000.
+export const partIdSchema = z
+  .string()
+  .startsWith(PART_ID_PREFIX)
+  .refine(id => !id.includes('/') && !id.includes('\u0000'), {
+    message: 'part IDs must not contain / or U+0000',
+  });
 const sdkMetadataSchema = z.record(z.string(), z.unknown());
 
 export const createSessionForCloudAgentSchema = z.object({
   sessionId: sessionIdSchema,
   kiloUserId: z.string().min(1),
-  // Any non-empty id: this live create input records the caller's session
-  // identity, and requiring the `workspace_` shape here would reject callers
-  // that predate it.
-  cloudAgentSessionId: z.string().min(1),
+  cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+  preferWorkspaceAnchor: z.boolean().optional(),
   cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   cloudAgentWorktreeLocation: cloudAgentWorktreeLocationSchema.optional(),
   /**
@@ -222,7 +378,7 @@ export const createSessionForCloudAgentSchema = z.object({
    * The branch the new working branch starts from. Omitted means the default
    * branch, or the stacked parent's branch when `parentWorktreeId` is set.
    */
-  baseBranch: z.string().min(1).max(256).optional(),
+  baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The exact commit the working branch starts from, resolved by the web router. */
   baseSha: z
     .string()
@@ -235,7 +391,7 @@ export const createSessionForCloudAgentSchema = z.object({
   // Compatibility: old Cloud Agent workers omit gitUrl; remove after all deployed workers send it.
   gitUrl: z.string().optional(),
   /** The workspace working branch, selected before the first registration. */
-  gitBranch: z.string().min(1).max(256).optional(),
+  gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   // The profile the session was prepared with, as resolved by the caller
   // (explicit pick, effective default, or repository binding). Optional and
   // nullable so a caller that predates profile recording still creates the
@@ -284,7 +440,11 @@ export type SessionCloneAcknowledgement = {
  * still returns `undefined`) as service-unavailable.
  */
 export type CreateSessionForCloudAgentResult =
-  | { status: 'ready'; clone: SessionCloneAcknowledgement }
+  | {
+      status: 'ready';
+      clone: SessionCloneAcknowledgement;
+      cloudAgentSessionId?: string;
+    }
   | { status: 'in_progress' }
   | { status: 'rejected'; code: SessionCloneRejectionCode };
 
@@ -307,10 +467,26 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned when a session creation with the same key is still in flight. */
+export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+/** Stable conflict returned when an operation key is reused for different intent. */
+export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/** Stable rejection returned when a worktree chat source cannot be cloned. */
+export const WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE = 'worktree_source_not_eligible';
+/** Stable rejection returned when creating a worktree chat fails. */
+export const WORKTREE_CHAT_CREATION_FAILED_MESSAGE = 'worktree_chat_creation_failed';
+/** Stable rejection returned when registering a worktree chat session fails. */
+export const WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE = 'worktree_chat_registration_failed';
 /** Stable conflict returned when a workspace cannot serve another root session. */
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({
@@ -318,6 +494,12 @@ export const deleteHostedWorkspaceSessionSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
+    requirePersonalSubtree: z.literal(true).optional(),
+    /**
+     * The workspace tenant, so the caller can still tombstone the session in Session Sync after
+     * the PostgreSQL row is gone. The workspace row survives a single chat delete.
+     */
+    organizationId: z.uuid().optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -326,6 +508,11 @@ export type DeleteHostedWorkspaceSessionResult = {
   success: true;
   sessionId: string;
   deletedSessionIds: string[];
+  /**
+   * True when the committed hosted tombstone is still pending. The scheduled Session Ingest sweep
+   * retries it; the caller must continue with runtime teardown and report pending cleanup.
+   */
+  hostedCleanupPending: boolean;
 };
 
 export const assertHostedWorkspaceSessionDeletableSchema = z
@@ -339,10 +526,24 @@ export type AssertHostedWorkspaceSessionDeletableParams = z.input<
   typeof assertHostedWorkspaceSessionDeletableSchema
 >;
 
+export const managedPersonalSessionDeleteSchema =
+  assertHostedWorkspaceSessionDeletableSchema.extend({
+    generation: z.uuid().nullable(),
+  });
+export type ManagedPersonalSessionDeleteParams = z.input<typeof managedPersonalSessionDeleteSchema>;
+
 export type AssertHostedWorkspaceSessionDeletableResult = {
   /** The workspace whose final-root invariant was checked, if any. */
   workspaceId: CloudAgentWorktreeId | null;
 };
+
+/**
+ * The tenant a hosted CLI caller is bound to: an organization, or `null` for the caller's
+ * personal sessions only. The tenant-scoped RPC methods take it as their first argument, so a
+ * receiver without them fails the call instead of ignoring the tenant.
+ */
+export const hostedTenantOrganizationIdSchema = z.uuid().nullable();
+export type HostedTenantOrganizationId = z.input<typeof hostedTenantOrganizationIdSchema>;
 
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -362,13 +563,7 @@ const sdkSnapshotFileDiffBaseSchema = z.object({
   status: z.enum(['added', 'deleted', 'modified']).optional(),
 });
 
-const sdkTokenUsageSchema = z.object({
-  total: z.number().optional(),
-  input: z.number(),
-  output: z.number(),
-  reasoning: z.number(),
-  cache: z.object({ read: z.number(), write: z.number() }),
-});
+const sdkTokenUsageSchema = tokenUsageSchema.extend({ total: z.number().optional() });
 
 export const kiloSdkSessionInfoSchema = z.object({
   id: sessionIdSchema,
@@ -580,6 +775,20 @@ export function validateCloudAgentWorkspacesCursor(cursor: string): boolean {
   return workspacesCursorCodec.validate(cursor);
 }
 
+type OpaqueCursorValidator = (cursor: string) => boolean;
+
+/** Adds `<field> is not a valid <label>` when a present cursor does not validate. */
+function refineCursor(
+  cursor: string | undefined,
+  field: string,
+  label: string,
+  validate: OpaqueCursorValidator,
+  ctx: z.RefinementCtx
+): void {
+  if (cursor === undefined || validate(cursor)) return;
+  ctx.addIssue({ code: 'custom', path: [field], message: `${field} is not a valid ${label}` });
+}
+
 export const listCloudAgentRootSessionsSchema = z
   .object({
     kiloUserId: z.string().min(1),
@@ -589,15 +798,15 @@ export const listCloudAgentRootSessionsSchema = z
     start: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
   })
   .strict()
-  .superRefine((params, ctx) => {
-    if (params.cursor !== undefined && !validateCloudAgentRootSessionsCursor(params.cursor)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['cursor'],
-        message: 'cursor is not a valid Cloud Agent root sessions cursor',
-      });
-    }
-  });
+  .superRefine((params, ctx) =>
+    refineCursor(
+      params.cursor,
+      'cursor',
+      'Cloud Agent root sessions cursor',
+      validateCloudAgentRootSessionsCursor,
+      ctx
+    )
+  );
 export type ListCloudAgentRootSessionsParams = z.input<typeof listCloudAgentRootSessionsSchema>;
 export type CloudAgentRootSessionSummary = {
   kiloSessionId: string;
@@ -628,15 +837,15 @@ export const listCloudAgentWorkspacesSchema = z
     repositoryUrl: z.string().min(1).max(2048).optional(),
   })
   .strict()
-  .superRefine((params, ctx) => {
-    if (params.cursor !== undefined && !validateCloudAgentWorkspacesCursor(params.cursor)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['cursor'],
-        message: 'cursor is not a valid Cloud Agent workspaces cursor',
-      });
-    }
-  });
+  .superRefine((params, ctx) =>
+    refineCursor(
+      params.cursor,
+      'cursor',
+      'Cloud Agent workspaces cursor',
+      validateCloudAgentWorkspacesCursor,
+      ctx
+    )
+  );
 export type ListCloudAgentWorkspacesParams = z.input<typeof listCloudAgentWorkspacesSchema>;
 
 export const getCloudAgentWorkspaceSchema = z
@@ -647,18 +856,15 @@ export const getCloudAgentWorkspaceSchema = z
     sessionCursor: z.string().min(1).max(256).optional(),
   })
   .strict()
-  .superRefine((params, ctx) => {
-    if (
-      params.sessionCursor !== undefined &&
-      !validateCloudAgentRootSessionsCursor(params.sessionCursor)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['sessionCursor'],
-        message: 'sessionCursor is not a valid Cloud Agent root sessions cursor',
-      });
-    }
-  });
+  .superRefine((params, ctx) =>
+    refineCursor(
+      params.sessionCursor,
+      'sessionCursor',
+      'Cloud Agent root sessions cursor',
+      validateCloudAgentRootSessionsCursor,
+      ctx
+    )
+  );
 export type GetCloudAgentWorkspaceParams = z.input<typeof getCloudAgentWorkspaceSchema>;
 
 export type CloudAgentWorkspaceSummary = {
@@ -674,6 +880,7 @@ export type CloudAgentWorkspaceSummary = {
   created: number;
   updated: number;
   lastActivity: number;
+  sandboxV1?: true;
   sessions: CloudAgentRootSessionSummary[];
   nextSessionCursor: string | null;
 };
@@ -712,6 +919,12 @@ export type CloudAgentWorkspaceStatus = {
   userId: string;
   organizationId: string | null;
   deletionState: 'active' | 'deleting' | 'deleted';
+  /**
+   * The sandbox whose Durable Object owns this workspace's compute, or null
+   * before the workspace is placed. Set for a workspace with no chat, whose
+   * status cannot be read through a Session DO.
+   */
+  sandboxId: string | null;
   /** Hosted root or descendant sessions whose stored turn status is not idle. */
   activeSessionCount: number;
   deletion: {
@@ -781,12 +994,9 @@ export const persistedSnapshotFileDiffsSchema = z
  * are stripped (not rejected) so a newer Kilo field cannot fail the read, and
  * an unknown status degrades to "no status" instead of an invalid file.
  */
-export const sessionDiffFileSchema = z.object({
-  file: z.string(),
+export const sessionDiffFileSchema = sdkSnapshotFileDiffBaseSchema.extend({
   patch: z.string(),
-  additions: z.number(),
-  deletions: z.number(),
-  status: z.enum(['added', 'deleted', 'modified']).optional().catch(undefined),
+  status: sdkSnapshotFileDiffBaseSchema.shape.status.catch(undefined),
 });
 export type SessionDiffFile = z.infer<typeof sessionDiffFileSchema>;
 
@@ -868,7 +1078,8 @@ export const kiloSdkAssistantMessageSchema = z.object({
   role: z.literal('assistant'),
   time: z.object({ created: z.number(), completed: z.number().optional() }),
   error: sdkAssistantErrorSchema.optional(),
-  parentID: messageIdSchema,
+  // The v2 display projection uses an empty parent for unparented system messages.
+  parentID: z.union([messageIdSchema, z.literal('')]),
   modelID: z.string(),
   providerID: z.string(),
   mode: z.string(),
@@ -889,14 +1100,48 @@ export const kiloSdkMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type KiloSdkMessageInfo = z.infer<typeof kiloSdkMessageSchema>;
 
+/**
+ * The native display part-id suffix grammar, declared once so every reader of a
+ * native part id — the full-tail check, the sliced-suffix check and the schema —
+ * cannot drift apart. A native part id is a stored message id, `_`, then this
+ * suffix: six digits, then an optional `_summary` or `_file_<n>` marker.
+ */
+const NATIVE_PART_ID_SUFFIX = '[0-9]{6}(?:_summary|_file_[0-9]+)?';
+
+/** The whole-part-id form: the message id, `_`, then the suffix. */
+const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
+/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
+const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
+
+/** A native v2 display part id: a stored message id plus the display suffix. */
+export const nativePartIdSchema = storedMessageIdSchema
+  .startsWith('msg_')
+  .regex(NATIVE_PART_ID_TAIL_PATTERN);
+
+/**
+ * The two id families a stored part can carry: the SDK's own `prt` id, and the
+ * native display id that the v2 projection retains from history and live replay.
+ */
+export const sdkPartIdSchema = z.union([partIdSchema, nativePartIdSchema]);
+
 const sdkPartBaseShape = {
-  id: partIdSchema,
+  id: sdkPartIdSchema,
   /** Same stored-session rule as the stored messages. */
   sessionID: storedSessionIdSchema,
   messageID: messageIdSchema,
 };
 const sdkPartBaseSchema = z.object(sdkPartBaseShape);
 export type KiloSdkPartBase = z.infer<typeof sdkPartBaseSchema>;
+
+export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'messageID'>): boolean {
+  if (part.id.startsWith(PART_ID_PREFIX)) return true;
+  const prefix = `${part.messageID}_`;
+  return (
+    part.messageID.startsWith('msg_') &&
+    part.id.startsWith(prefix) &&
+    NATIVE_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
+  );
+}
 
 /**
  * The identity a part is PERSISTED under: `id` + `messageID`, with no
@@ -909,12 +1154,17 @@ export type KiloSdkPartBase = z.infer<typeof sdkPartBaseSchema>;
  * well-formed persisted data whose body this contract's union may still not
  * understand.
  */
-const persistedSdkPartIdentitySchema = z.object({
-  id: sdkPartBaseShape.id,
-  messageID: sdkPartBaseShape.messageID,
-});
+const persistedSdkPartIdentitySchema = z
+  .object({
+    id: sdkPartIdSchema,
+    messageID: sdkPartBaseShape.messageID,
+  })
+  .refine(sdkPartIdMatchesMessage, {
+    message: 'Native display part ID must belong to its message',
+    path: ['id'],
+  });
 
-export const sdkFilePartSchema = z.object({
+const sdkFilePartObjectSchema = z.object({
   ...sdkPartBaseShape,
   type: z.literal('file'),
   mime: z.string(),
@@ -947,6 +1197,10 @@ export const sdkFilePartSchema = z.object({
     ])
     .optional(),
 });
+export const sdkFilePartSchema = sdkFilePartObjectSchema.refine(sdkPartIdMatchesMessage, {
+  message: 'Native display part ID must belong to its message',
+  path: ['id'],
+});
 export type KiloSdkFilePart = z.infer<typeof sdkFilePartSchema>;
 
 export const sdkToolStateSchema = z.discriminatedUnion('status', [
@@ -977,7 +1231,7 @@ export const sdkToolStateSchema = z.discriminatedUnion('status', [
 ]);
 export type KiloSdkToolState = z.infer<typeof sdkToolStateSchema>;
 
-export const kiloSdkPartSchema = z.discriminatedUnion('type', [
+const sdkPartVariantsSchema = z.discriminatedUnion('type', [
   z.object({
     ...sdkPartBaseShape,
     type: z.literal('text'),
@@ -1012,7 +1266,11 @@ export const kiloSdkPartSchema = z.discriminatedUnion('type', [
     state: sdkToolStateSchema,
     metadata: sdkMetadataSchema.optional(),
   }),
-  z.object({ ...sdkPartBaseShape, type: z.literal('step-start'), snapshot: z.string().optional() }),
+  z.object({
+    ...sdkPartBaseShape,
+    type: z.literal('step-start'),
+    snapshot: z.string().optional(),
+  }),
   z.object({
     ...sdkPartBaseShape,
     type: z.literal('step-finish'),
@@ -1050,6 +1308,10 @@ export const kiloSdkPartSchema = z.discriminatedUnion('type', [
     tail_start_id: messageIdSchema.optional(),
   }),
 ]);
+export const kiloSdkPartSchema = sdkPartVariantsSchema.refine(sdkPartIdMatchesMessage, {
+  message: 'Native display part ID must belong to its message',
+  path: ['id'],
+});
 export type KiloSdkPart = z.infer<typeof kiloSdkPartSchema>;
 
 export const kiloSdkStoredMessageSchema = z.object({
@@ -1157,6 +1419,20 @@ function normalizePersistedKiloSdkParts(value: unknown): {
   return { parts, omittedItemCount };
 }
 
+/**
+ * Repair the three user-message `summary` shapes so one message cannot degrade
+ * the WHOLE history page to `invalid_data` and leave the transcript blank:
+ *
+ * - no `summary`, or a `summary` that is not a record: returned unchanged.
+ *   That is invalid data the caller must not silently paper over.
+ * - a record `summary` that carries `diffs`: only the diff list is normalized,
+ *   as before.
+ * - a record `summary` without `diffs`: returned as a copy with `diffs: []`.
+ *   `kiloSdkUserMessageSchema` requires `diffs` whenever `summary` is present,
+ *   and a compaction summary is persisted without one, so the strict page
+ *   would reject every message of the page. The SDK's wire normalizer
+ *   (`cloudMessageInfoSchema`) fills the same field for the same reason.
+ */
 function normalizePersistedKiloSdkStoredMessage(value: unknown): NormalizedPersistedStoredMessage {
   if (!isRecord(value)) {
     return { message: value, omittedItemCount: 0 };
@@ -1167,7 +1443,7 @@ function normalizePersistedKiloSdkStoredMessage(value: unknown): NormalizedPersi
     return { message, omittedItemCount: normalizedParts.omittedItemCount };
   }
   const summary = value['info']['summary'];
-  if (!isRecord(summary) || !('diffs' in summary)) {
+  if (!isRecord(summary)) {
     return { message, omittedItemCount: normalizedParts.omittedItemCount };
   }
   return {
@@ -1177,7 +1453,7 @@ function normalizePersistedKiloSdkStoredMessage(value: unknown): NormalizedPersi
         ...value['info'],
         summary: {
           ...summary,
-          diffs: normalizePersistedSnapshotFileDiffs(summary['diffs']),
+          diffs: 'diffs' in summary ? normalizePersistedSnapshotFileDiffs(summary['diffs']) : [],
         },
       },
     },
@@ -1310,10 +1586,34 @@ export function validateKiloSdkMessagesCursor(cursor: string): boolean {
   }
 }
 
+/** Optional opaque continuation cursor, capped so an oversized value never reaches the decoder. */
+const optionalMessageCursorField = z
+  .string()
+  .min(1)
+  .max(MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH)
+  .optional();
+
+/** Bounded positive page size with the shared default, for schemas that always bound the read. */
+const boundedMessageHistoryLimitField = z
+  .number()
+  .int()
+  .positive()
+  .max(MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE)
+  .default(DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE);
+
+/** Adds `<field> is not a valid message cursor` when a present cursor does not decode. */
+function refineMessageCursor(
+  cursor: string | undefined,
+  field: 'before' | 'cursor',
+  ctx: z.RefinementCtx
+): void {
+  refineCursor(cursor, field, 'message cursor', validateKiloSdkMessagesCursor, ctx);
+}
+
 export const getCloudAgentRootSessionMessagesSchema = resolveCloudAgentRootSessionSchema
   .extend({
     limit: z.number().int().nonnegative().max(MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE).optional(),
-    before: z.string().min(1).max(MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH).optional(),
+    before: optionalMessageCursorField,
   })
   .superRefine((params, ctx) => {
     if (params.before !== undefined && (params.limit === undefined || params.limit === 0)) {
@@ -1324,13 +1624,7 @@ export const getCloudAgentRootSessionMessagesSchema = resolveCloudAgentRootSessi
       });
       return;
     }
-    if (params.before !== undefined && !validateKiloSdkMessagesCursor(params.before)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['before'],
-        message: 'before is not a valid message cursor',
-      });
-    }
+    refineMessageCursor(params.before, 'before', ctx);
   });
 export type GetCloudAgentRootSessionMessagesParams = z.input<
   typeof getCloudAgentRootSessionMessagesSchema
@@ -1345,17 +1639,16 @@ export type GetCloudAgentRootSessionMessagesResult = CloudAgentRootSessionMessag
 /**
  * Generic authorized paginated history request used by `cliSessionsV2` for any
  * Kilo session (root cloud-agent, child, or remote CLI) the user owns and
- * still has organization access to. Reuses the existing opaque cursor and
- * bounded DO reader so the new method is byte-identical to
- * `getCloudAgentRootSessionMessages` aside from the access-check boundary.
+ * still has organization access to. Reuses the opaque cursor codec and the
+ * bounded DO reader of `getCloudAgentRootSessionMessages`; the two request
+ * schemas differ in their `limit` bounds and in the `kiloSessionId` shape, as
+ * the paragraphs below state.
  *
  * `limit` is bounded by `MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE` and must be
  * a positive integer; the schema applies `DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE`
  * (50) when omitted so the request is always bounded before reaching the DO.
  * Unlike the legacy `getCloudAgentRootSessionMessagesSchema`, this generic
  * endpoint is always bounded, so `limit: 0` is rejected at the schema level.
- * `before` is capped at `MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH` so an oversized
- * value never reaches the decoder.
  *
  * `kiloSessionId` takes `storedSessionIdSchema`, not `sessionIdSchema`: the
  * store still addresses sessions created before the canonical id shape was
@@ -1366,24 +1659,10 @@ export const getSessionMessagesSchema = z
   .object({
     kiloUserId: z.string().min(1),
     kiloSessionId: storedSessionIdSchema,
-    limit: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE)
-      .default(DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE),
-    before: z.string().min(1).max(MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH).optional(),
+    limit: boundedMessageHistoryLimitField,
+    before: optionalMessageCursorField,
   })
-  .superRefine((params, ctx) => {
-    if (params.before === undefined) return;
-    if (!validateKiloSdkMessagesCursor(params.before)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['before'],
-        message: 'before is not a valid message cursor',
-      });
-    }
-  });
+  .superRefine((params, ctx) => refineMessageCursor(params.before, 'before', ctx));
 export type GetSessionMessagesParams = z.input<typeof getSessionMessagesSchema>;
 export type AuthorizedSessionMessages = {
   kiloSessionId: string;
@@ -1398,98 +1677,154 @@ export type GetSessionMessagesResult = AuthorizedSessionMessages | null;
  * worker RPC). Sharing the schema keeps tRPC-level validation identical to
  * the worker's own bounded reader.
  *
- * `limit` is bounded by `MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE` and defaults
- * to `DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE` when omitted, so the request is
- * always bounded before it reaches the session store. `cursor` is the opaque
- * continuation cursor validated by `validateKiloSdkMessagesCursor`; a caller
- * receives one from a previous page and passes it back to walk older history.
+ * `cursor` is the opaque continuation cursor validated by
+ * `validateKiloSdkMessagesCursor`; a caller receives one from a previous page
+ * and passes it back to walk older history.
+ *
+ * `session_id` takes `storedSessionIdSchema`, the same rule the worker reader
+ * applies. The boundary accepts exactly the ids the reader addresses: bounded,
+ * URL-safe, and including ids minted before the canonical `ses_…` shape. The
+ * ownership and organization check owns authorization, not the id shape.
  */
 export const getSessionMessagesPageInputSchema = z
   .object({
-    session_id: z.string().min(1),
-    limit: z
-      .number()
-      .int()
-      .positive()
-      .max(MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE)
-      .default(DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE),
-    cursor: z.string().min(1).max(MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH).optional(),
+    session_id: storedSessionIdSchema,
+    limit: boundedMessageHistoryLimitField,
+    cursor: optionalMessageCursorField,
   })
-  .superRefine((params, ctx) => {
-    if (params.cursor === undefined) return;
-    if (!validateKiloSdkMessagesCursor(params.cursor)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['cursor'],
-        message: 'cursor is not a valid message cursor',
-      });
-    }
-  });
+  .superRefine((params, ctx) => refineMessageCursor(params.cursor, 'cursor', ctx));
 
 export type SessionIngestRpcMethods = {
-  publishCloudAgentSessionStatus: (params: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  publishCloudAgentSessionStatus: (
+    params: PublishCloudAgentSessionStatusParams,
+    auth?: string
+  ) => Promise<void>;
+  publishCloudAgentSessionLiveState: (
+    params: PublishCloudAgentSessionLiveStateParams,
+    auth?: string
+  ) => Promise<void>;
   recordCloudAgentSessionHarness: (
-    params: RecordCloudAgentSessionHarnessParams
+    params: RecordCloudAgentSessionHarnessParams,
+    auth?: string
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
-    params: CloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
+  ) => Promise<CloudAgentWorktreeDeletionState>;
+  inspectCloudAgentWorktreeDeletion: (
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (
-    params: RetireCloudAgentWorktreeIfSoleMemberParams
+    params: RetireCloudAgentWorktreeIfSoleMemberParams,
+    auth?: string
   ) => Promise<RetireCloudAgentWorktreeIfSoleMemberResult>;
   recordCloudAgentWorktreeCleanup: (
-    params: RecordCloudAgentWorktreeCleanupParams
+    params: RecordCloudAgentWorktreeCleanupParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   completeCloudAgentWorktreeDeletion: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   deleteCloudAgentWorktreeContent: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   canDestroyCloudAgentWorktreeSandbox: (
-    params: CanDestroyCloudAgentWorktreeSandboxParams
+    params: CanDestroyCloudAgentWorktreeSandboxParams,
+    auth?: string
   ) => Promise<CanDestroyCloudAgentWorktreeSandboxResult>;
   createSessionForCloudAgent: (
-    params: CreateSessionForCloudAgentParams
+    params: CreateSessionForCloudAgentParams,
+    auth?: string
   ) => Promise<CreateSessionForCloudAgentResult>;
-  setGeneratedTitleForCloudAgent: (params: {
-    sessionId: string;
-    kiloUserId: string;
-    cloudAgentSessionId: string;
-    title: string;
-  }) => Promise<{ applied: boolean }>;
-  canGenerateTitleForCloudAgent: (params: {
-    sessionId: string;
-    kiloUserId: string;
-    cloudAgentSessionId: string;
-  }) => Promise<boolean>;
-  deleteSessionForCloudAgent: (params: DeleteSessionForCloudAgentParams) => Promise<void>;
+  registerCloudAgentWorkspace: (
+    params: RegisterCloudAgentWorkspaceParams,
+    auth?: string
+  ) => Promise<RegisterCloudAgentWorkspaceResult>;
+  setGeneratedTitleForCloudAgent: (
+    params: SetGeneratedTitleForCloudAgentParams,
+    auth?: string
+  ) => Promise<{ applied: boolean }>;
+  canGenerateTitleForCloudAgent: (
+    params: CanGenerateTitleForCloudAgentParams,
+    auth?: string
+  ) => Promise<boolean>;
+  deleteSessionForCloudAgent: (
+    params: DeleteSessionForCloudAgentParams,
+    auth?: string
+  ) => Promise<void>;
   deleteHostedWorkspaceSession: (
-    params: DeleteHostedWorkspaceSessionParams
+    params: DeleteHostedWorkspaceSessionParams,
+    auth?: string
   ) => Promise<DeleteHostedWorkspaceSessionResult>;
   assertHostedWorkspaceSessionDeletable: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
+  prepareManagedPersonalSessionDelete: (
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
+  ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
+  confirmManagedPersonalSessionTeardown: (
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
+  ) => Promise<void>;
+  eraseManagedPersonalSession: (
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
+  ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   getCloudAgentRootSessionSnapshot: (
-    params: GetCloudAgentRootSessionSnapshotParams
+    params: GetCloudAgentRootSessionSnapshotParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionSnapshotResult>;
   listCloudAgentRootSessions: (
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
   ) => Promise<CloudAgentRootSessionsPage>;
   listCloudAgentWorkspaces: (
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
+  ) => Promise<GetCloudAgentWorkspaceResult>;
+  resolveTenantCloudAgentRootSession: (
+    organizationId: HostedTenantOrganizationId,
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
+  ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
+  listTenantCloudAgentRootSessions: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
+  ) => Promise<CloudAgentRootSessionsPage>;
+  listTenantCloudAgentWorkspaces: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
+  ) => Promise<CloudAgentWorkspacesPage>;
+  getTenantCloudAgentWorkspace: (
+    organizationId: HostedTenantOrganizationId,
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (
-    params: GetCloudAgentWorkspaceStatusParams
+    params: GetCloudAgentWorkspaceStatusParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceStatusResult>;
   getCloudAgentRootSessionMessages: (
-    params: GetCloudAgentRootSessionMessagesParams
+    params: GetCloudAgentRootSessionMessagesParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionMessagesResult>;
-  getSessionMessages: (params: GetSessionMessagesParams) => Promise<GetSessionMessagesResult>;
+  getSessionMessages: (
+    params: GetSessionMessagesParams,
+    auth?: string
+  ) => Promise<GetSessionMessagesResult>;
 };

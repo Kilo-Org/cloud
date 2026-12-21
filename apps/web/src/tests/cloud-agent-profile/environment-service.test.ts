@@ -255,18 +255,37 @@ describe('repository environment service', () => {
 
       await createHoldsLock;
 
+      // A second environment write takes the same shared organization lock and
+      // must not block behind the first create.
+      const secondCreate = db.transaction(async tx => {
+        await lockActiveOrganization(tx, organization.id);
+        await tx.insert(cloud_agent_environments).values({
+          owned_by_organization_id: organization.id,
+          name: 'concurrent',
+          platform: 'github',
+          repo_full_name: 'acme/concurrent',
+        });
+      });
+      const sharedOutcome = await Promise.race([
+        secondCreate.then(() => 'done' as const),
+        new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 500)),
+      ]);
+
       const softDelete = markOrganizationAsDeleted(organization.id);
-      const outcome = await Promise.race([
+      const deleteOutcome = await Promise.race([
         softDelete.then(() => 'done' as const),
         new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 500)),
       ]);
-      // Without the `for update`, the soft delete would take the row and finish
-      // while the create transaction still holds it.
-      expect(outcome).toBe('blocked');
 
       releaseCreate();
       await createTransaction;
+      await secondCreate;
       await softDelete;
+
+      // `FOR SHARE` still serialises against the exclusive `FOR UPDATE` of a
+      // soft delete, while concurrent shared locks no longer queue behind it.
+      expect(sharedOutcome).toBe('done');
+      expect(deleteOutcome).toBe('blocked');
 
       const [organizationRow] = await db
         .select({ deletedAt: organizations.deleted_at })
@@ -1427,9 +1446,9 @@ describe('repository environment service', () => {
       expect(secretKeys).toEqual(
         expect.arrayContaining(Array.from({ length: half }, (_, index) => `REPLACEMENT_${index}`))
       );
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPLACEMENT_0, privateKeyPem)).toBe(
-        'after'
-      );
+      const replacement0 = input.encryptedSecrets.REPLACEMENT_0;
+      if (!('encryptedData' in replacement0)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(replacement0, privateKeyPem)).toBe('after');
     });
 
     test('a repeated key in one change list keeps the last entry', async () => {
@@ -1453,7 +1472,9 @@ describe('repository environment service', () => {
       });
       let input = await loadEnvironmentBuildInput(db, id);
       if (!input) throw new Error('expected a stored environment');
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('second');
+      const repeated1 = input.encryptedSecrets.REPEATED;
+      if (!('encryptedData' in repeated1)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(repeated1, privateKeyPem)).toBe('second');
 
       await updateEnv({
         owner,
@@ -1465,7 +1486,9 @@ describe('repository environment service', () => {
       });
       input = await loadEnvironmentBuildInput(db, id);
       if (!input) throw new Error('expected a stored environment');
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('third');
+      const repeated2 = input.encryptedSecrets.REPEATED;
+      if (!('encryptedData' in repeated2)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(repeated2, privateKeyPem)).toBe('third');
 
       await updateEnv({
         owner,

@@ -1,10 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
 import {
   clearKiloClawGoogleOAuthConnection,
@@ -42,12 +45,25 @@ export async function POST(request: NextRequest) {
     }
 
     // Disconnect revokes stored OAuth credentials, so authenticated owners can perform it after billing access expires.
-    const { user, tokenSource, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+    });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL), 303);
     }
+    const { user, signedOrganizationId } = auth;
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
+    if (
+      signedOrganizationId !== undefined &&
+      (!organizationIdParam ||
+        organizationIdParam.toLowerCase() !== signedOrganizationId.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {
@@ -57,7 +73,21 @@ export async function POST(request: NextRequest) {
         );
       }
       organizationId = parsedOrgId.data;
-      await ensureOrganizationAccess({ user, tokenSource }, organizationId);
+      await ensureMemberOrganizationAccess(user, organizationId);
+      try {
+        await assertOrganizationSso(
+          buildInteractiveOrganizationSsoContext(auth),
+          organizationId.toLowerCase()
+        );
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+          return NextResponse.redirect(
+            new URL(buildDisconnectPath(organizationId, 'error=unauthorized'), APP_URL),
+            303
+          );
+        }
+        throw error;
+      }
     }
 
     const instance = organizationId

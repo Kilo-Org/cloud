@@ -1,0 +1,370 @@
+name: Deploy sts
+
+# sts has its own workflow and STS policy (services/sts/policy/ci-deploy-sts.yaml): its deploy token
+# is scoped to the `sts` script tag through `Individual Workers Editor`, so no other Worker's deploy
+# job can mint a token for it. The policy admits only this job file's OIDC identity.
+#
+# Called by deploy-workers.yml's ordered sts-first job (and its manual single-Worker dispatch)
+# and directly by worker-version-deploy.yml for a pinned version.
+
+on:
+  workflow_call:
+    inputs:
+      target_environment:
+        description: 'Worker environment to deploy to'
+        required: false
+        default: production
+        type: string
+      source_sha:
+        description: 'Exact tested commit to deploy (defaults to the caller SHA)'
+        required: false
+        default: ''
+        type: string
+      manual:
+        description: 'A manual dispatch always deploys, even when the live bundle matches'
+        required: false
+        default: false
+        type: boolean
+      pinned_version_id:
+        description: 'Existing Worker version to deploy from worker-version-deploy.yml'
+        required: false
+        default: ''
+        type: string
+      pinned_reason:
+        description: 'Reason for the pinned deployment from worker-version-deploy.yml'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  WORKER: services/sts
+  BUNDLE_ARCHIVE: sts-worker-bundle.tar.gz
+  WRANGLER_SEND_METRICS: 'false'
+
+jobs:
+  build:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.pinned_version_id == ''
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Checkout split-deploy helpers from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/ci/build-worker-bundle.sh
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        working-directory: ${{ env.WORKER }}
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --filter '{.}...' --filter kilocode-monorepo && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Build and archive the Worker bundle
+        id: bundle
+        working-directory: ${{ env.WORKER }}
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: bash "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/build-worker-bundle.sh"
+
+      - name: Upload the Worker bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUNDLE_ARCHIVE }}
+          path: ${{ runner.temp }}/${{ env.BUNDLE_ARCHIVE }}
+          archive: false
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' ||
+       (inputs.pinned_version_id != '' && needs.build.result == 'skipped'))
+    # scripts/sts-deployment-watch.mjs recognizes an STS deploy job matching
+    # /(^|\/ )Deploy services\/sts$/, and any other name pages Slack as an unexpected deployment.
+    name: Deploy services/sts
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 25
+    environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PINNED_VERSION_ID: ${{ inputs.pinned_version_id }}
+      PINNED_REASON: ${{ inputs.pinned_reason }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+    steps:
+      - name: Authorize pinned deployment operator
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a pinned deployment' >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          # No step here pushes, and an install script can read .git/config.
+          persist-credentials: false
+
+      - name: Checkout split-deploy helpers from the workflow revision
+        if: inputs.pinned_version_id == ''
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: .ci-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/deploy-bundle-args.sh
+            /scripts/ci/deploy-prebuilt-worker.mjs
+            /scripts/ci/extract-worker-bundle.py
+            /scripts/deploy-bundle.mjs
+            /scripts/jsonc.mjs
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        working-directory: ${{ env.WORKER }}
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --ignore-scripts --filter '{.}...' --filter kilocode-monorepo && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Download the Worker bundle
+        if: inputs.pinned_version_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.BUNDLE_ARCHIVE }}
+          path: ${{ runner.temp }}/worker-artifact
+          skip-decompress: true
+
+      - name: Verify and extract the Worker bundle
+        id: verify-bundle
+        if: inputs.pinned_version_id == ''
+        shell: bash
+        env:
+          BUNDLE_SHA256: ${{ needs.build.outputs.bundle_sha256 }}
+        run: |
+          [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          archive="$RUNNER_TEMP/worker-artifact/$BUNDLE_ARCHIVE"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$archive" | sha256sum --check --strict
+          python3 "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/extract-worker-bundle.py" "$archive" "$RUNNER_TEMP/worker-bundle"
+
+      - name: Validate pinned deployment inputs
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        run: |
+          export LC_ALL=C
+          if [[ ! $PINNED_VERSION_ID =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+            echo '::error::version_id must be a full UUID' >&2
+            exit 1
+          fi
+          message="$RUN_URL: $PINNED_REASON"
+          if [[ ! $PINNED_REASON =~ [^[:space:]] || ${#message} -gt 1000 ]]; then
+            echo '::error::Supply a reason that fits in a 1000-byte deployment message including the run URL' >&2
+            exit 1
+          fi
+
+      # ci-deploy-sts.yaml maps the `sts` script tag, so this token is scoped to that one script.
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: sts
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Deploy and verify the pinned version
+        id: pin
+        if: inputs.pinned_version_id != ''
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
+          version_id=${PINNED_VERSION_ID,,}
+          wrangler="$GITHUB_WORKSPACE/services/sts/node_modules/.bin/wrangler"
+          # Do not load main's Worker config; this deploy selects an uploaded version only.
+          scratch=$(mktemp -d "$RUNNER_TEMP/pinned-sts.XXXXXX")
+          cd "$scratch"
+          # Free-text reasons and remote version messages are log data, not Actions commands.
+          read -r commands_token < /proc/sys/kernel/random/uuid
+          printf '::stop-commands::%s\n' "$commands_token"
+          trap 'printf "::%s::\n" "$commands_token"' EXIT
+          printf 'Deploying sts version %s at 100%%. Reason: %s\n' "$version_id" "$PINNED_REASON"
+          version_json=$("$wrangler" versions view "$version_id" --name sts --json) \
+            || { echo 'Could not read the requested version for sts' >&2; exit 1; }
+          if ! jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null <<<"$version_json"; then
+            echo 'Could not verify that the requested version exists for sts' >&2
+            exit 1
+          fi
+          # Rollback floor: a version created before the first release that bundled
+          # ci-deploy-sts.yaml (d1598e05-9a5b-4883-bf6b-cae3a2f668d1) cannot verify this
+          # workflow's ci-deploy-sts token, so pinning it would strand STS without a deploy path.
+          # Wrangler (and the Cloudflare API it wraps) carries the creation time at
+          # `metadata.created_on`, never at the version's top level.
+          created_on=$(
+            jq -ers 'map(.metadata.created_on // .result.metadata.created_on // .result.created_on // empty) | map(select(type == "string" and length > 0)) | first // empty' <<<"$version_json"
+          ) || { echo 'Could not read the requested sts version creation time' >&2; exit 1; }
+          if [[ ! $created_on =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]]; then
+            echo "sts version $version_id creation time is not an ISO-8601 timestamp: $created_on" >&2
+            exit 1
+          fi
+          created_epoch=$(date -u -d "$created_on" +%s) \
+            || { echo "sts version $version_id creation time is unparsable: $created_on" >&2; exit 1; }
+          floor_epoch=$(date -u -d '2026-12-09T20:07:00Z' +%s)
+          if (( created_epoch < floor_epoch )); then
+            echo "::error::sts version $version_id was created at $created_on, before the ci-deploy-sts rollback floor 2026-12-09T20:07:00Z" >&2
+            exit 1
+          fi
+          WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \
+            "$wrangler" versions deploy "$version_id@100%" --name sts -y --message "$RUN_URL: $PINNED_REASON"
+          deployment_id=$(jq -ers '
+            map(select(.type == "version-deploy" and .version == 1 and .worker_name == "sts")) |
+            if length == 1 then .[0].deployment_id else empty end |
+            select(type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"))
+          ' "$scratch/deploy.jsonl")
+          printf 'deployment_id=%s\n' "$deployment_id" >> "$GITHUB_OUTPUT"
+          if ! "$wrangler" deployments status --name sts --json | \
+            jq -es --arg id "$version_id" 'length == 1 and (.[0].versions | length == 1 and .[0].version_id == $id and .[0].percentage == 100)' >/dev/null; then
+            echo 'Cloudflare did not confirm that the requested version is serving 100% of traffic' >&2
+            exit 1
+          fi
+          printf 'Verified sts version %s at 100%%\n' "$version_id"
+
+      # The watch reads this receipt from GitHub job metadata, not untrusted deploy logs.
+      - name: Record STS deployment ${{ steps.pin.outputs.deployment_id }}
+        if: always() && steps.pin.outputs.deployment_id != ''
+        run: echo 'Recorded the Cloudflare deployment ID for the STS deployment watch'
+
+      # The bundle gate (scripts/deploy-bundle.mjs) never fails the job; the upload below runs
+      # unless it printed an explicit `deploy=false`.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        if: inputs.pinned_version_id == ''
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ env.WORKER }}
+          DEPLOY_MANUAL: ${{ inputs.manual }}
+        run: |
+          args="$(bash "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node "$GITHUB_WORKSPACE/.ci-helpers/scripts/deploy-bundle.mjs" decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args" \
+            --bundle-dir "$RUNNER_TEMP/worker-bundle" \
+            --manual "$DEPLOY_MANUAL"
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
+
+      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
+      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
+      - name: Resolve the checked-out commit
+        id: source
+        if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
+        working-directory: ${{ env.WORKER }}
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
+        # One bounded retry for Cloudflare's flaky upload validation.
+        continue-on-error: true
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"
+
+      - name: Deploy to Cloudflare Workers (retry)
+        if: steps.deploy.outcome == 'failure'
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

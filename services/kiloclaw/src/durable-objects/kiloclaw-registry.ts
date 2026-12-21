@@ -82,6 +82,11 @@ function rowToReservation(
  * Lazy migration: on first listInstances() for a user registry that has
  * no entries, reads the legacy instance row from Postgres via Hyperdrive
  * and backfills a registry entry.
+ *
+ * Native DO automatic retries: nothing here is marked retryable(). The read
+ * paths are not writes-free — listInstances()/listAllInstances() lazily
+ * migrate from Postgres, and every method persists `owner_key` through
+ * ensureOwnerKey() on first use.
  */
 export class KiloClawRegistry extends DurableObject<KiloClawEnv> {
   private db: DrizzleSqliteDODatabase;

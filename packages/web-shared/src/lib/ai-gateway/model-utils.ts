@@ -4,26 +4,37 @@
  */
 
 import type { OpenRouterModel } from '@kilocode/db/schema-types';
+import { KILOCODE_KILO_PROVIDER_PREFIX } from '@kilocode/app-shared/organizations/model-access';
+
+export {
+  KILO_AUTO_MODEL_PREFIX,
+  KILOCODE_KILO_PROVIDER_PREFIX,
+  KILOCLAW_KILO_PROVIDER_PREFIX,
+  normalizeModelId,
+} from '@kilocode/app-shared/organizations/model-access';
 
 /**
- * Public-id namespace prefixes for Kilo-owned models. These are reserved and
- * must not be claimed by custom upstreams.
- *
- * The names look swapped but are intentional: Kilo Code (the extension) selects
- * Kilo-hosted models under `kilo/`, while KiloClaw selects them under
- * `kilocode/`. `kilo-auto/` contains virtual routing models. Custom LLM ids may
- * not use these prefixes (`CustomLlmPublicIdSchema` in `@kilocode/db` mirrors them).
+ * Whether a selected Cloud Agent model is offered by a catalog. Returns
+ * `undefined` when there is no selected model or no catalog yet. A `kilo/`
+ * gateway-qualified selection matches the bare catalog id it dispatches to.
  */
-export const KILOCODE_KILO_PROVIDER_PREFIX = 'kilo/';
-export const KILOCLAW_KILO_PROVIDER_PREFIX = 'kilocode/';
-export const KILO_AUTO_MODEL_PREFIX = 'kilo-auto/';
+export function getCloudAgentModelAvailability(
+  catalogModels: ReadonlyArray<{ id: string }> | undefined,
+  selectedModel: string | undefined
+): boolean | undefined {
+  const model = selectedModel?.trim();
+  if (!model || !catalogModels) return undefined;
+  const dispatchedModel = model.startsWith(KILOCODE_KILO_PROVIDER_PREFIX)
+    ? model.slice(KILOCODE_KILO_PROVIDER_PREFIX.length)
+    : model;
+  return catalogModels.some(
+    catalogModel => catalogModel.id === model || catalogModel.id === dispatchedModel
+  );
+}
 
-/**
- * Normalize a model ID by removing the `:free`, `:exacto`, etc. suffixes if present.
- */
-export function normalizeModelId(modelId: string): string {
-  const colonIndex = modelId.indexOf(':');
-  return colonIndex >= 0 ? modelId.substring(0, colonIndex) : modelId;
+/** OpenRouter's free router, free variants, and stealth models. */
+export function isOpenRouterFreeModelId(model: string): boolean {
+  return model === 'openrouter/free' || model.endsWith(':free') || model.startsWith('stealth/');
 }
 
 /**

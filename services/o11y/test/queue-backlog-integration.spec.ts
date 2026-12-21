@@ -2,9 +2,70 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
 import { evaluateAlerts } from '../src/alerting/evaluate';
 import { NATIVE_CONTAINER_APP } from '../src/alerting/container-allocations';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  DEAD_LETTER_QUEUE_NAMES,
+  ENKRYPT_DEAD_LETTER_QUEUE_NAME,
+} from '../src/alerting/dead-letter-queue';
+import { stsBundle } from './sts-bundle-fixture';
 
-function makeSecret(value: string): SecretsStoreSecret {
-  return { get: async () => value } as unknown as SecretsStoreSecret;
+const USAGE_ID = 'a'.repeat(32);
+const USAGE_NAME = 'usage-ingest-processing-eu';
+
+const DLQ_ID = 'd'.repeat(32);
+const ENKRYPT_DLQ_ID = 'e'.repeat(32);
+const DLQ_IDS = new Map(
+  DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
+    name,
+    name === DEAD_LETTER_QUEUE_NAME
+      ? DLQ_ID
+      : name === ENKRYPT_DEAD_LETTER_QUEUE_NAME
+        ? ENKRYPT_DLQ_ID
+        : (index + 1).toString(16).padStart(32, '0'),
+  ])
+);
+
+function deadLetterQueueResponse(
+  url: string,
+  backlogs: Record<string, number> = {},
+  unavailable: ReadonlySet<string> = new Set()
+): Response | undefined {
+  if (url.includes(`/queues?name=${USAGE_NAME}&page=1`)) {
+    return Response.json({
+      success: true,
+      result: [{ queue_name: USAGE_NAME, queue_id: USAGE_ID }],
+      result_info: { total_pages: 1 },
+    });
+  }
+  if (url.includes(`/queues/${USAGE_ID}/metrics`)) {
+    return Response.json({
+      success: true,
+      result: { backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
+    });
+  }
+  const lookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
+  if (lookup) {
+    const queueName = decodeURIComponent(lookup[1]);
+    if (!DEAD_LETTER_QUEUE_NAMES.includes(queueName)) return undefined;
+    if (unavailable.has(queueName)) return new Response(null, { status: 404 });
+    return Response.json({
+      success: true,
+      result: [{ queue_name: queueName, queue_id: DLQ_IDS.get(queueName) }],
+      result_info: { total_pages: 1 },
+    });
+  }
+  const metricsMatch = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
+  if (!metricsMatch) return undefined;
+  const queueName = DEAD_LETTER_QUEUE_NAMES.find(name => DLQ_IDS.get(name) === metricsMatch[1]);
+  if (!queueName) return undefined;
+  return Response.json({
+    success: true,
+    result: {
+      backlog_count: backlogs[queueName] ?? 0,
+      backlog_bytes: 0,
+      oldest_message_timestamp_ms: 0,
+    },
+  });
 }
 
 function makeKv() {
@@ -13,6 +74,9 @@ function makeKv() {
     get: async (key: string) => store.get(key) ?? null,
     put: async (key: string, value: string) => {
       store.set(key, value);
+    },
+    delete: async (key: string) => {
+      store.delete(key);
     },
     store,
   } as unknown as KVNamespace & { store: Map<string, string> };
@@ -39,9 +103,6 @@ describe('evaluateAlerts infrastructure isolation', () => {
       const slackMessages: unknown[] = [];
       const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes('/containers/dash/applications')) {
-          return Response.json({ success: true, result: [], result_info: { total_pages: 1 } });
-        }
         if (url.includes('/containers/applications/native-id/instances-v2')) {
           return Response.json({
             success: true,
@@ -72,6 +133,8 @@ describe('evaluateAlerts infrastructure isolation', () => {
             },
           });
         }
+        const deadLetterQueue = deadLetterQueueResponse(url);
+        if (deadLetterQueue) return deadLetterQueue;
         if (url === 'https://hooks.slack.com/page') {
           slackMessages.push(JSON.parse(String(init?.body)));
           return new Response(null, { status: 200 });
@@ -81,24 +144,22 @@ describe('evaluateAlerts infrastructure isolation', () => {
       vi.stubGlobal('fetch', fetchFn);
 
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ALERT_CONFIG_DO: makeUnavailableAlertConfigNamespace(),
         O11Y_ALERT_STATE: kv,
         O11Y_CF_ACCOUNT_ID: 'test-account',
-        O11Y_CF_AE_API_TOKEN: makeSecret('ae-token'),
-        O11Y_CF_CONTAINERS_API_TOKEN: makeSecret('read-token'),
-        O11Y_SLACK_WEBHOOK_PAGE: makeSecret('https://hooks.slack.com/page'),
-        O11Y_SLACK_WEBHOOK_TICKET: makeSecret('https://hooks.slack.com/ticket'),
+        STS: stsBundle({
+          CF_ANALYTICS_ENGINE_TOKEN: 'ae-token',
+          O11Y_CF_CONTAINERS_API_TOKEN: 'read-token',
+          O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/page',
+          O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/ticket',
+        }),
       } as Env;
 
       await expect(evaluateAlerts(env)).rejects.toThrow(
         `Alert evaluation failed with ${nativeUnavailable ? 3 : 2} error(s)`
       );
 
-      expect(
-        fetchFn.mock.calls.some(([input]) =>
-          String(input).includes('/containers/dash/applications')
-        )
-      ).toBe(true);
       expect(slackMessages).toHaveLength(nativeUnavailable ? 1 : 2);
       expect(JSON.stringify(slackMessages)).toContain('Queue Backlog Alert');
       if (!nativeUnavailable) {
@@ -110,6 +171,101 @@ describe('evaluateAlerts infrastructure isolation', () => {
         ).toBe(true);
       }
       expect(kv.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
+      expect(JSON.stringify(slackMessages)).not.toContain('Dead-Letter Queue Alert');
     }
   );
+});
+
+describe('evaluateAlerts dead-letter queue', () => {
+  function stubFetch(deadLetterQueue: 'messages' | 'unavailable', enkryptBacklog?: number) {
+    const slackMessages: Array<{ webhook: string; body: unknown }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) {
+          return Response.json({
+            success: true,
+            result: { backlog_count: 50_000, backlog_bytes: 1, oldest_message_timestamp_ms: 0 },
+          });
+        }
+        const backlogs: Record<string, number> = {};
+        if (deadLetterQueue === 'messages') backlogs[DEAD_LETTER_QUEUE_NAME] = 4;
+        if (enkryptBacklog !== undefined) backlogs[ENKRYPT_DEAD_LETTER_QUEUE_NAME] = enkryptBacklog;
+        const response = deadLetterQueueResponse(
+          url,
+          backlogs,
+          deadLetterQueue === 'unavailable' ? new Set([DEAD_LETTER_QUEUE_NAME]) : undefined
+        );
+        if (response) return response;
+        if (url.startsWith('https://hooks.slack.com/')) {
+          slackMessages.push({ webhook: url, body: JSON.parse(String(init?.body)) });
+          return new Response(null, { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      })
+    );
+    return slackMessages;
+  }
+
+  function makeEnv(kv: KVNamespace): Env {
+    return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ALERT_CONFIG_DO: makeUnavailableAlertConfigNamespace(),
+      O11Y_ALERT_STATE: kv,
+      O11Y_CF_ACCOUNT_ID: 'test-account',
+      STS: stsBundle({
+        CF_ANALYTICS_ENGINE_TOKEN: 'ae-token',
+        O11Y_CF_CONTAINERS_API_TOKEN: 'read-token',
+        O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/page',
+        O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/ticket',
+      }),
+    } as unknown as Env;
+  }
+
+  it('sends a ticket to the ticket webhook when the usage-ingest DLQ holds messages', async () => {
+    const kv = makeKv();
+    const slackMessages = stubFetch('messages');
+    await expect(evaluateAlerts(makeEnv(kv))).rejects.toThrow('Alert evaluation failed');
+    const deadLetter = slackMessages.filter(message =>
+      JSON.stringify(message.body).includes('Dead-Letter Queue Alert')
+    );
+    expect(deadLetter.map(message => message.webhook)).toEqual(['https://hooks.slack.com/ticket']);
+    expect(JSON.stringify(slackMessages)).toContain('Queue Backlog Alert');
+    expect(kv.store.get(`o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`)).toBe('4');
+  });
+
+  it('reports a DLQ lookup failure without blocking the queue backlog alert', async () => {
+    const kv = makeKv();
+    const slackMessages = stubFetch('unavailable');
+    const error = await evaluateAlerts(makeEnv(kv)).then(
+      () => expect.fail('expected a failure'),
+      (caught: unknown) => caught
+    );
+    expect(String((error as Error).message)).toContain('dead_letter_queue evaluation');
+    expect(JSON.stringify(slackMessages)).toContain('Queue Backlog Alert');
+    expect(JSON.stringify(slackMessages)).not.toContain('Dead-Letter Queue Alert');
+  });
+
+  it('alerts on the Enkrypt DLQ even when the main DLQ lookup fails', async () => {
+    const kv = makeKv();
+    const slackMessages = stubFetch('unavailable', 2);
+    const error = await evaluateAlerts(makeEnv(kv)).then(
+      () => expect.fail('expected a failure'),
+      (caught: unknown) => caught
+    );
+    expect(String((error as Error).message)).toContain(
+      `- dead_letter_queue evaluation (${DEAD_LETTER_QUEUE_NAME})`
+    );
+    expect(String((error as Error).message)).not.toContain(
+      `dead_letter_queue evaluation (${ENKRYPT_DEAD_LETTER_QUEUE_NAME})`
+    );
+    const deadLetter = slackMessages.filter(message =>
+      JSON.stringify(message.body).includes('Dead-Letter Queue Alert')
+    );
+    expect(deadLetter.map(message => message.webhook)).toEqual(['https://hooks.slack.com/ticket']);
+    expect(JSON.stringify(deadLetter)).toContain(ENKRYPT_DEAD_LETTER_QUEUE_NAME);
+    expect(kv.store.get(`o11y:dead_letter_queue:${ENKRYPT_DEAD_LETTER_QUEUE_NAME}`)).toBe('2');
+    expect(kv.store.has(`o11y:dead_letter_queue:${DEAD_LETTER_QUEUE_NAME}`)).toBe(false);
+  });
 });

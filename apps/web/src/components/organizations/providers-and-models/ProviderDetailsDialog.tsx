@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
@@ -19,36 +20,47 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyPriceCell,
   ByokOnlyTag,
-  PolicyPill,
-  ProviderPolicyTag,
+  OpenRouterRequiredTag,
+  DataPrivacyCells,
+  DataPrivacyLegend,
+  ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import { DiscountedPrice } from '@/components/organizations/providers-and-models/DiscountedPrice';
+import {
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+  type IsKiloByokOnlyOffering,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { getCountryDisplayName } from '@/components/models/util';
+import { Fragment } from 'react';
+import { ProviderCountry, sortedCountries } from './ProviderCountry';
+import { InferenceRegionFlags } from './InferenceRegionFlags';
 
 export function ProviderDetailsDialog({
   open,
+  showGatewayAvailability,
   canEdit,
   infoProvider,
   enabledProviderSlugs,
   infoProviderModels,
   allowedModelIds,
-  formatPriceCompact,
+  pendingAutoEnable,
+  isKiloByokOnlyOffering,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onClose,
 }: {
   open: boolean;
+  showGatewayAvailability: boolean;
   canEdit: boolean;
   infoProvider: ProviderRow | null;
   enabledProviderSlugs: ReadonlySet<string>;
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
-  formatPriceCompact: (raw: string) => string;
+  pendingAutoEnable?: ReadonlySet<string>;
+  isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
@@ -60,11 +72,15 @@ export function ProviderDetailsDialog({
   const providerModelIds = infoProviderModels.map(model => model.modelId);
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
-  const noModelsAllowed = providerModelIds.every(modelId => !allowedModelIds.has(modelId));
+  const noModelsAllowed = providerModelIds.every(
+    modelId => !allowedModelIds.has(modelId) && !pendingAutoEnable?.has(modelId)
+  );
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col">
+      <DialogContent
+        className={`flex max-h-[85vh] flex-col max-lg:p-4 ${showGatewayAvailability ? 'max-w-[52rem]' : 'max-w-3xl'}`}
+      >
         <DialogHeader>
           <div className="flex items-center gap-3">
             {infoProvider?.providerIconUrl ? (
@@ -102,8 +118,7 @@ export function ProviderDetailsDialog({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <ByokOnlyTag value={infoProvider.byokOnly} />
-                <ProviderPolicyTag value={infoProvider.trains} variant="trains" />
-                <ProviderPolicyTag value={infoProvider.retainsPrompts} variant="retainsPrompts" />
+                <ProviderPolicyTags provider={infoProvider} showDefaultLabel />
               </div>
 
               {infoProvider.byokOnly ? (
@@ -114,7 +129,7 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">
                   Headquarters:{' '}
                   <span className="text-foreground">
-                    {getCountryDisplayName(infoProvider.headquarters)}
+                    <ProviderCountry code={infoProvider.headquarters} />
                   </span>
                 </div>
               ) : null}
@@ -123,7 +138,12 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">
                   Datacenters:{' '}
                   <span className="text-foreground">
-                    {infoProvider.datacenters.map(getCountryDisplayName).join(', ')}
+                    {sortedCountries(infoProvider.datacenters).map((code, index) => (
+                      <Fragment key={code}>
+                        {index > 0 && ', '}
+                        <ProviderCountry code={code} />
+                      </Fragment>
+                    ))}
                   </span>
                 </div>
               ) : null}
@@ -156,68 +176,82 @@ export function ProviderDetailsDialog({
             </div>
           </div>
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Model enabled</TableHead>
-                <TableHead>Model</TableHead>
-                <TableHead>In</TableHead>
-                <TableHead>Out</TableHead>
-                <TableHead>Trains</TableHead>
-                <TableHead>Retains prompts</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {infoProviderModels.map(model => {
-                const isAllowed = allowedModelIds.has(model.modelId);
-                return (
-                  <TableRow key={model.modelId}>
-                    <TableCell>
-                      <Checkbox
-                        checked={isAllowed}
-                        disabled={!canEdit}
-                        onCheckedChange={nextChecked => {
-                          onToggleModelAllowed(model.modelId, Boolean(nextChecked));
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-medium">{model.modelName}</div>
-                      <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
-                    </TableCell>
-                    {infoProvider?.byokOnly ? (
-                      <TableCell colSpan={2}>
-                        <ByokOnlyPriceCell />
+          <DataPrivacyLegend />
+
+          <div className="relative overflow-x-auto">
+            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Enabled</TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead>In</TableHead>
+                  <TableHead>Out</TableHead>
+                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
+                  <TableHead className="text-center">ZDR</TableHead>
+                  {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {infoProviderModels.map(model => {
+                  const isAllowed = allowedModelIds.has(model.modelId);
+                  const kiloByokOnly =
+                    !!infoProvider &&
+                    !infoProvider.byokOnly &&
+                    isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
+                  return (
+                    <TableRow key={model.modelId}>
+                      <TableCell>
+                        <Checkbox
+                          checked={isAllowed}
+                          disabled={!canEdit}
+                          onCheckedChange={nextChecked => {
+                            onToggleModelAllowed(model.modelId, Boolean(nextChecked));
+                          }}
+                        />
                       </TableCell>
-                    ) : (
-                      <>
-                        <TableCell>
-                          <DiscountedPrice
-                            price={model.promptPrice}
-                            originalPrice={model.originalPromptPrice}
-                            formatPrice={formatPriceCompact}
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-medium">{model.modelName}</span>
+                          {showGatewayAvailability && model.openRouterRequired && !byokOnly ? (
+                            <OpenRouterRequiredTag />
+                          ) : null}
+                          <ByokOnlyTag
+                            value={kiloByokOnly}
+                            description={KILO_BYOK_ONLY_OFFERING_DESCRIPTION}
                           />
-                        </TableCell>
-                        <TableCell>
-                          <DiscountedPrice
-                            price={model.completionPrice}
-                            originalPrice={model.originalCompletionPrice}
-                            formatPrice={formatPriceCompact}
+                        </div>
+                        <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        {pendingAutoEnable?.has(model.modelId) && (
+                          <PendingModelNotice
+                            onKeepDisabled={
+                              canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined
+                            }
                           />
+                        )}
+                      </TableCell>
+                      {byokOnly ? (
+                        <TableCell colSpan={2}>
+                          <ByokOnlyPriceCell />
                         </TableCell>
-                      </>
-                    )}
-                    <TableCell>
-                      <PolicyPill value={model.trains} variant="trains" />
-                    </TableCell>
-                    <TableCell>
-                      <PolicyPill value={model.retainsPrompts} variant="retainsPrompts" />
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      ) : (
+                        <>
+                          <TableCell>{model.promptPrice}</TableCell>
+                          <TableCell>{model.completionPrice}</TableCell>
+                        </>
+                      )}
+                      <DataPrivacyCells policy={model} />
+                      {showGatewayAvailability ? (
+                        <TableCell>
+                          <InferenceRegionFlags regions={model.inferenceRegions} />
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

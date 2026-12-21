@@ -1,24 +1,54 @@
+import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { KiloBrowserToolName } from './browser-tool-contract';
 
 export type { KiloBrowserToolName };
 
-export type AgentMode = 'dangerous' | 'safe';
+export const SAFE_TOOL_NAMES = ['get_memory', 'search_memories', 'web_search'] as const;
+export const WORKFLOW_TOOL_NAMES = [
+  'delete_workflow',
+  'get_workflow',
+  'run_workflow',
+  'save_memory',
+  'save_workflow',
+  'search_workflows',
+] as const;
+export const BUILTIN_GATEWAY_TOOL_NAMES = [...SAFE_TOOL_NAMES, ...WORKFLOW_TOOL_NAMES] as const;
+export const AGENT_MODES = ['dangerous', 'safe'] as const;
 /** What a retried error re-runs: the failed turn, or the failed compaction. */
-export type ErrorRetryKind = 'compaction' | 'turn';
-export type SafeToolName = 'get_memory' | 'search_memories' | 'web_search';
-export type WorkflowToolName =
-  | 'delete_workflow'
-  | 'get_workflow'
-  | 'run_workflow'
-  | 'save_memory'
-  | 'save_workflow'
-  | 'search_workflows';
-export type RemoteMcpAgentToolName = `mcp_${string}`;
+export const ERROR_RETRY_KINDS = ['compaction', 'turn'] as const;
+export const REMOTE_MCP_TOOL_PREFIX = 'mcp_';
+export const KILO_BROWSER_TOOL_CALL_PREFIX = `${KILO_BROWSER_TOOL_PREFIX}browser_`;
+
+export type AgentMode = (typeof AGENT_MODES)[number];
+export type ErrorRetryKind = (typeof ERROR_RETRY_KINDS)[number];
+export type SafeToolName = (typeof SAFE_TOOL_NAMES)[number];
+export type WorkflowToolName = (typeof WORKFLOW_TOOL_NAMES)[number];
+export type BuiltinGatewayToolName = (typeof BUILTIN_GATEWAY_TOOL_NAMES)[number];
+export type RemoteMcpAgentToolName = `${typeof REMOTE_MCP_TOOL_PREFIX}${string}`;
 export type AgentToolName =
   | KiloBrowserToolName
   | RemoteMcpAgentToolName
   | SafeToolName
   | WorkflowToolName;
+
+const safeToolNameSet = new Set<string>(SAFE_TOOL_NAMES);
+const workflowToolNameSet = new Set<string>(WORKFLOW_TOOL_NAMES);
+const builtinGatewayToolNameSet = new Set<string>(BUILTIN_GATEWAY_TOOL_NAMES);
+const agentModeSet = new Set<string>(AGENT_MODES);
+const errorRetryKindSet = new Set<string>(ERROR_RETRY_KINDS);
+
+export const isSafeToolName = (name: string): name is SafeToolName => safeToolNameSet.has(name);
+export const isWorkflowToolName = (name: string): name is WorkflowToolName =>
+  workflowToolNameSet.has(name);
+export const isBuiltinGatewayToolName = (name: string): name is BuiltinGatewayToolName =>
+  builtinGatewayToolNameSet.has(name);
+export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>
+  name.startsWith(REMOTE_MCP_TOOL_PREFIX);
+export const isKiloBrowserToolCallName = (name: string): name is KiloBrowserToolName =>
+  name.startsWith(KILO_BROWSER_TOOL_CALL_PREFIX);
+export const isAgentMode = (mode: string): mode is AgentMode => agentModeSet.has(mode);
+export const isErrorRetryKind = (kind: string): kind is ErrorRetryKind =>
+  errorRetryKindSet.has(kind);
 
 export type AgentConversationEvent =
   | {
@@ -31,19 +61,21 @@ export type AgentConversationEvent =
   | {
       readonly id: string;
       readonly text: string;
+      readonly type: 'compaction-summary';
+    }
+  | {
+      readonly id: string;
+      readonly text: string;
       readonly type: 'thinking';
     }
   | {
-      readonly elementId?: string;
       readonly id: string;
       readonly memoryId?: string;
       readonly name: SafeToolName;
       readonly providerToolCallId?: string;
       readonly query?: string;
       readonly reasoningDetails?: readonly unknown[];
-      readonly snapshotId?: string;
       readonly tabId: number;
-      readonly textStart?: number;
       readonly type: 'tool-call';
     }
   | {
@@ -155,14 +187,11 @@ export type GroupedConversationItem =
     };
 
 interface CreateSafeToolCallOptions {
-  readonly elementId?: string;
   readonly memoryId?: string;
   readonly name: SafeToolName;
   readonly providerToolCallId?: string;
   readonly query?: string;
-  readonly snapshotId?: string;
   readonly tabId: number;
-  readonly textStart?: number;
 }
 
 interface CreateRemoteMcpToolCallOptions {
@@ -230,6 +259,14 @@ export const createAssistantMessage = (text: string): MessageEvent => ({
   type: 'message',
 });
 
+export const createCompactionSummary = (
+  text: string
+): Extract<AgentConversationEvent, { readonly type: 'compaction-summary' }> => ({
+  id: createEventId(),
+  text,
+  type: 'compaction-summary',
+});
+
 export const createThinkingBlock = (
   text: string
 ): Extract<AgentConversationEvent, { readonly type: 'thinking' }> => ({
@@ -239,24 +276,18 @@ export const createThinkingBlock = (
 });
 
 export const createSafeToolCall = ({
-  elementId,
   memoryId,
   name,
   providerToolCallId,
   query,
-  snapshotId,
   tabId,
-  textStart,
 }: CreateSafeToolCallOptions): SafeToolCallEvent => ({
   id: createEventId(),
   name,
-  ...(elementId === undefined ? {} : { elementId }),
   ...(memoryId === undefined ? {} : { memoryId }),
   ...(providerToolCallId === undefined ? {} : { providerToolCallId }),
   ...(query === undefined ? {} : { query }),
-  ...(snapshotId === undefined ? {} : { snapshotId }),
   tabId,
-  ...(textStart === undefined ? {} : { textStart }),
   type: 'tool-call',
 });
 
@@ -364,16 +395,18 @@ export const groupConversationEvents = (
 ): GroupedConversationItem[] => {
   const groupedItems: GroupedConversationItem[] = [];
   const consumedEventIds = new Set<string>();
+  const resultsByToolCallId = new Map<string, ToolResultEvent>();
+
+  for (const event of events) {
+    if (event.type === 'tool-result' && !resultsByToolCallId.has(event.toolCallId)) {
+      resultsByToolCallId.set(event.toolCallId, event);
+    }
+  }
 
   for (const event of events) {
     if (!consumedEventIds.has(event.id)) {
       if (event.type === 'tool-call') {
-        const result = events.find(
-          (
-            candidate
-          ): candidate is Extract<AgentConversationEvent, { readonly type: 'tool-result' }> =>
-            candidate.type === 'tool-result' && candidate.toolCallId === event.id
-        );
+        const result = resultsByToolCallId.get(event.id);
 
         if (result === undefined) {
           // A call with no result yet is in flight: render it as a running row, not a bare block.
@@ -391,18 +424,31 @@ export const groupConversationEvents = (
   return groupedItems;
 };
 
+const getConversationItemScrollSignature = (item: GroupedConversationItem): string => {
+  if (item.type === 'tool-exchange') {
+    return `${item.toolCall.id}:${item.result?.id ?? 'running'}`;
+  }
+
+  const { event } = item;
+
+  return event.type === 'message' || event.type === 'thinking'
+    ? `${event.id}:${event.text.length}`
+    : event.id;
+};
+
 /* eslint-disable max-lines */
-export const getConversationScrollKey = (items: GroupedConversationItem[]): string =>
-  items
-    .map(item => {
-      if (item.type === 'tool-exchange') {
-        return `${item.toolCall.id}:${item.result?.id ?? 'running'}`;
-      }
+export const getConversationScrollKey = (items: GroupedConversationItem[]): string => {
+  if (items.length === 0) {
+    return '';
+  }
 
-      const { event } = item;
+  const tail = items.at(-1);
 
-      return event.type === 'message' || event.type === 'thinking'
-        ? `${event.id}:${event.text.length}`
-        : event.id;
-    })
-    .join('|');
+  if (tail === undefined) {
+    return '';
+  }
+
+  const tailSignature = getConversationItemScrollSignature(tail);
+
+  return items.length === 1 ? tailSignature : `${items.length}|${tailSignature}`;
+};

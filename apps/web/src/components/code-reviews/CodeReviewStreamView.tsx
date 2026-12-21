@@ -49,11 +49,8 @@ type CodeReviewAttemptSummary = {
 
 type DisplayEvent = CodeReviewDisplayEvent;
 
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
 const formatTimestamp = (timestamp: string): string => {
+  if (!timestamp) return '';
   const date = new Date(timestamp);
   return date.toLocaleTimeString('en-US', {
     hour12: false,
@@ -88,10 +85,6 @@ function formatAttemptLabel(attempt: CodeReviewAttemptSummary): string {
   }
   return parts.join(' · ');
 }
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export function CodeReviewStreamView({
   reviewId,
@@ -169,10 +162,6 @@ export function CodeReviewStreamView({
     wsManagerRef.current = null;
   }, [reviewId, effectiveAttemptId]);
 
-  // ---------------------------------------------------------------------------
-  // Step 1: Get stream info to determine which mode to use
-  // ---------------------------------------------------------------------------
-
   const {
     data: streamInfo,
     error: streamInfoError,
@@ -210,13 +199,12 @@ export function CodeReviewStreamView({
     }
   }, [reviewStatus, onComplete]);
 
-  // ---------------------------------------------------------------------------
-  // Mode A: WebSocket streaming (cloud-agent-next)
-  // ---------------------------------------------------------------------------
-
   const getTicket = useCallback(
-    async (sessionId: string): Promise<{ ticket: string; expiresAt: number }> => {
-      return fetchStreamTicket(sessionId, organizationId);
+    async (
+      sessionId: string,
+      signal?: AbortSignal
+    ): Promise<{ ticket: string; expiresAt: number }> => {
+      return fetchStreamTicket(sessionId, organizationId, signal ? { signal } : undefined);
     },
     [organizationId]
   );
@@ -246,7 +234,6 @@ export function CodeReviewStreamView({
     setWsError(`${error.code}: ${error.message}`);
   }, []);
 
-  // Connect WebSocket when cloudAgentSessionId becomes available
   useEffect(() => {
     if (!useWebSocket || !cloudAgentSessionId) return;
     if (!CLOUD_AGENT_NEXT_WS_URL) {
@@ -255,12 +242,13 @@ export function CodeReviewStreamView({
     }
 
     let cancelled = false;
+    const abortController = new AbortController();
     setWsError(null);
 
     async function connect() {
       if (cancelled || !cloudAgentSessionId) return;
       try {
-        const result = await getTicket(cloudAgentSessionId);
+        const result = await getTicket(cloudAgentSessionId, abortController.signal);
         if (cancelled) return;
 
         const url = new URL('/stream', CLOUD_AGENT_NEXT_WS_URL);
@@ -279,7 +267,7 @@ export function CodeReviewStreamView({
             if (!cancelled) setConnectionState(state);
           },
           onRefreshTicket: async () => {
-            const refreshed = await getTicket(cloudAgentSessionId);
+            const refreshed = await getTicket(cloudAgentSessionId, abortController.signal);
             if (cancelled) throw new Error('Review stream disconnected');
             return refreshed.ticket;
           },
@@ -298,6 +286,7 @@ export function CodeReviewStreamView({
 
     return () => {
       cancelled = true;
+      abortController.abort();
       wsManagerRef.current?.disconnect();
       wsManagerRef.current = null;
     };
@@ -374,21 +363,12 @@ export function CodeReviewStreamView({
         (sessionMessages && !sessionMessages.success ? sessionMessages.error : null))
       : (wsError ?? (connectionState.status === 'error' ? connectionState.error : null)));
 
-  // ---------------------------------------------------------------------------
-  // Auto-scroll
-  // ---------------------------------------------------------------------------
-
   useEffect(() => {
     if (autoScroll && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [displayEvents, autoScroll]);
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
-
-  // Waiting for stream info
   if (!streamInfo?.success && !displayError) {
     return (
       <Card className="border-l-4 border-l-blue-500">

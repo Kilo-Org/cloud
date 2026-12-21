@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the group's disclosure, step and error states each carry their own mounted assertions. */
 import '@/i18n';
 import { createElement } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -17,6 +18,7 @@ vi.mock('@/components/ui/icons', () => ({
   AlertCircle: 'AlertCircle',
   Check: 'Check',
   ChevronDown: 'ChevronDown',
+  ChevronUp: 'ChevronUp',
   Square: 'Square',
   Terminal: 'Terminal',
 }));
@@ -143,6 +145,35 @@ describe('PreparationGroup phase label', () => {
       renderer.unmount();
     });
   });
+
+  it('starts a step detail under the step title, past its caret and status columns', async () => {
+    const renderer = await mountGroup(
+      attemptWithStep(phaseStep({ latestDetail: 'Checking out branch' }))
+    );
+
+    const detail = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Text' &&
+        node.props.children === 'Checking out branch'
+    );
+    // The details column sits after two leading slots, the caret's 14 and the
+    // status mark's 16, in the same `gap-2` row the step's title starts in.
+    const column = renderer.root.find(
+      node =>
+        node.props.className === 'flex-row gap-2' &&
+        node.findAll(child => child === detail).length > 0
+    );
+    const slots = column.children
+      .filter((child): child is TestRenderer.ReactTestInstance => typeof child !== 'string')
+      .slice(0, 2)
+      .map(slot => (slot.props.style as { width?: number } | undefined)?.width);
+    expect(slots).toEqual([14, 16]);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
 });
 
 const INCOMPLETE_TEXT =
@@ -219,6 +250,47 @@ async function mount(candidate: PreparationAttempt) {
   };
   return { ...mounted, group, renderedTextValues, update: updateGroup };
 }
+
+const WORKSPACE_RESET_TEXT =
+  'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+
+const WORKSPACE_RESET_ATTEMPT = restoreAttempt({
+  status: 'completed',
+  completedAt: 13_400,
+  steps: [
+    incompleteStep({
+      id: 'reset',
+      key: 'workspace_reset',
+      label: 'workspace reset',
+      status: 'completed',
+      latestDetail: WORKSPACE_RESET_TEXT,
+    }),
+  ],
+});
+
+describe('PreparationGroup workspace reset notice', () => {
+  it('shows the reset notice instead of the generic completion title', async () => {
+    const mounted = await mount(WORKSPACE_RESET_ATTEMPT);
+    expect(mounted.group().props.accessibilityLabel).toBe(WORKSPACE_RESET_TEXT);
+    expect(mounted.renderedTextValues()).toContain(WORKSPACE_RESET_TEXT);
+    expect(mounted.renderedTextValues()).not.toContain('Preparation complete');
+    expect(mounted.renderer.root.findAllByType('Check')).toHaveLength(1);
+    mounted.unmount();
+  });
+
+  it('lets a terminal failure outrank the reset notice', async () => {
+    const mounted = await mount(
+      restoreAttempt({
+        status: 'failed',
+        safeError: 'Setup command failed',
+        steps: WORKSPACE_RESET_ATTEMPT.steps,
+      })
+    );
+    expect(mounted.group().props.accessibilityLabel).toBe('Preparation failed');
+    expect(mounted.renderedTextValues()).not.toContain(WORKSPACE_RESET_TEXT);
+    mounted.unmount();
+  });
+});
 
 describe('PreparationGroup incomplete restore', () => {
   it('shows the restore status and warning icon instead of the green completion', async () => {

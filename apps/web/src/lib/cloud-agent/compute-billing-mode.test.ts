@@ -5,17 +5,26 @@
 
 const mockFetchWithinBudget = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: () => 'https://cloud-agent.test',
+  getEnvVariable: (name: string) =>
+    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'https://cloud-agent.test' : (process.env[name] ?? ''),
 }));
 jest.mock('@/lib/bounded-service-fetch', () => ({
   fetchWithinBudget: (...args: unknown[]) => mockFetchWithinBudget(...args),
 }));
 
 import { readPersonalContainersBillingMode } from './compute-billing-mode';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('readPersonalContainersBillingMode', () => {
   it.each(['shadow', 'paid'] as const)(

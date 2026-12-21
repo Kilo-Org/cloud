@@ -93,6 +93,12 @@ if [[ -z "$PIPELINE_ID" ]]; then
 fi
 echo "    Found pipeline ID: ${PIPELINE_ID}"
 
+OLD_STREAM_ID="$STREAM_ID"
+if ! grep -q "$OLD_STREAM_ID" wrangler.jsonc; then
+	echo "Error: old stream ID ${OLD_STREAM_ID} not found in wrangler.jsonc" >&2
+	exit 1
+fi
+
 echo "==> Deleting pipeline '${PIPELINE_NAME}' (${PIPELINE_ID})..."
 cf_api DELETE "/pipelines/${PIPELINE_ID}" > /dev/null
 echo "    Deleted."
@@ -100,8 +106,6 @@ echo "    Deleted."
 echo "==> Deleting stream '${STREAM_NAME}' (${STREAM_ID})..."
 cf_api DELETE "/streams/${STREAM_ID}" > /dev/null
 echo "    Deleted."
-
-OLD_STREAM_ID="$STREAM_ID"
 
 echo "==> Creating new stream '${STREAM_NAME}' with schema ${SCHEMA_FILE}..."
 npx wrangler pipelines streams create "$STREAM_NAME" --schema-file "$SCHEMA_FILE" --no-http-enabled
@@ -121,10 +125,6 @@ echo "    SQL: ${PIPELINE_SQL}"
 npx wrangler pipelines create "$PIPELINE_NAME" --sql "$PIPELINE_SQL"
 
 echo "==> Updating wrangler.jsonc (${OLD_STREAM_ID} -> ${NEW_STREAM_ID})..."
-if ! grep -q "$OLD_STREAM_ID" wrangler.jsonc; then
-	echo "Error: old stream ID ${OLD_STREAM_ID} not found in wrangler.jsonc" >&2
-	exit 1
-fi
 sed -i.bak "s/${OLD_STREAM_ID}/${NEW_STREAM_ID}/g" wrangler.jsonc && rm -f wrangler.jsonc.bak
 echo "    Updated."
 

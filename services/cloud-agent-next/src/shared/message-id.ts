@@ -1,16 +1,19 @@
-const MESSAGE_ID_PREFIX = 'msg_';
-const MESSAGE_ID_TIME_LENGTH = 12;
-const MESSAGE_ID_RANDOM_LENGTH = 14;
+import { encodeBase62 } from './base62.js';
+
+export const MESSAGE_ID_PREFIX = 'msg_';
+export const MESSAGE_ID_TIME_LENGTH = 12;
+export const MESSAGE_ID_RANDOM_LENGTH = 14;
 
 export const MESSAGE_ID_LENGTH =
   MESSAGE_ID_PREFIX.length + MESSAGE_ID_TIME_LENGTH + MESSAGE_ID_RANDOM_LENGTH;
 
-export const MESSAGE_ID_PATTERN = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
+export const MESSAGE_ID_PATTERN = new RegExp(
+  `^${MESSAGE_ID_PREFIX}[0-9a-f]{${MESSAGE_ID_TIME_LENGTH}}[0-9A-Za-z]{${MESSAGE_ID_RANDOM_LENGTH}}$`
+);
 
 export const MESSAGE_ID_FORMAT_DESCRIPTION =
-  'messageId must match msg_ followed by 12 lowercase hex characters and 14 base62 characters';
-
-const BASE62_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  `messageId must match ${MESSAGE_ID_PREFIX} followed by ${MESSAGE_ID_TIME_LENGTH} lowercase hex ` +
+  `characters and ${MESSAGE_ID_RANDOM_LENGTH} base62 characters`;
 
 export function isCanonicalMessageId(value: string): boolean {
   return MESSAGE_ID_PATTERN.test(value);
@@ -26,11 +29,7 @@ function createTimePrefix(now: number): string {
 }
 
 function buildMessageId(now: number, randomBytes: Uint8Array): string {
-  const randomSuffix = Array.from(
-    randomBytes,
-    byte => BASE62_ALPHABET[byte % BASE62_ALPHABET.length]
-  ).join('');
-  return `${MESSAGE_ID_PREFIX}${createTimePrefix(now)}${randomSuffix}`;
+  return `${MESSAGE_ID_PREFIX}${createTimePrefix(now)}${encodeBase62(randomBytes)}`;
 }
 
 export function createMessageId(now = Date.now()): string {

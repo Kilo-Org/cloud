@@ -1,9 +1,15 @@
+import { resolveRequestedBranch } from '../../../src/shared/branch-selection.js';
 import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
 } from '../../../src/shared/control-plane-protocol.js';
+import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
+import { mapWithConcurrency } from '../utils.js';
 import type { WorkspaceInspection } from './workspace-stamp.js';
+
+/** At most this many roots inspect, adopt or clone at once. */
+export const RECONCILE_ROOT_CONCURRENCY = 4;
 
 /**
  * The git roots of a route (plan "Wrapper: one workspace model"). A route has
@@ -39,12 +45,29 @@ function hostOf(url: string): string | undefined {
  * the one the grant holds for another host. Without one a root clones with no
  * alias, as a launch repository with no grant does.
  */
-function aliasForHost(
-  host: string | undefined,
+export type PrepareCredentials = Pick<
+  ControlPlaneSessionCredentialsPayload,
+  'git' | 'gitCredentials'
+>;
+
+/**
+ * The control alias that serves a root: the root's own repository entry first,
+ * then the launch repository's token when the hosts match, then the entry for
+ * another host. The exact URL match is what gives two repositories on one host
+ * their own repository-scoped tokens.
+ */
+function aliasForRoot(
+  rootGit: NonNullable<ControlPlaneRouteSpec['git']>,
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): string | undefined {
+  const host = hostOf(rootGit.url);
   if (host === undefined) return undefined;
+  const url = credentialFreeGitUrl(rootGit.url);
+  const repository = credentials?.gitCredentials?.find(
+    entry => credentialFreeGitUrl(entry.url) === url
+  );
+  if (repository !== undefined) return repository.token;
   if (spec.git && hostOf(spec.git.url) === host) return spec.git.token ?? credentials?.git?.token;
   return credentials?.gitCredentials?.find(entry => hostOf(entry.url) === host)?.token;
 }
@@ -56,30 +79,39 @@ function aliasForHost(
  */
 export function prepareRoots(
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): PrepareRoot[] {
   // Each root has its own branch and base; the route's belong to the launch repository.
   const {
     roots,
     branch: _branch,
+    requestedBranch: _requestedBranch,
     branchMode: _branchMode,
     baseBranch: _baseBranch,
     baseSha: _baseSha,
     ...route
   } = spec;
   if (roots === undefined) {
+    // A private repository prepared without `roots` still needs the offered
+    // credential: clone reads `spec.git.token`, so it must be applied here.
+    const single =
+      spec.git !== undefined &&
+      spec.git.token === undefined &&
+      credentials?.git?.token !== undefined
+        ? { ...spec, git: { ...spec.git, token: credentials.git.token } }
+        : spec;
     return [
       {
         directory: spec.directory,
         repoFullName: undefined,
         namesRepositoryInProgress: false,
-        spec,
+        spec: single,
       },
     ];
   }
   const namesRepositoryInProgress = roots.length > 1;
   return roots.map(root => {
-    const token = aliasForHost(hostOf(root.git.url), spec, credentials);
+    const token = aliasForRoot(root.git, spec, credentials);
     return {
       directory: root.directory,
       repoFullName: root.repoFullName,
@@ -88,6 +120,7 @@ export function prepareRoots(
         ...route,
         directory: root.directory,
         branch: root.branch,
+        ...(root.requestedBranch ? { requestedBranch: root.requestedBranch } : {}),
         ...(root.branchMode ? { branchMode: root.branchMode } : {}),
         ...(root.baseBranch ? { baseBranch: root.baseBranch } : {}),
         ...(root.baseSha ? { baseSha: root.baseSha } : {}),
@@ -111,6 +144,8 @@ export type RouteRoot = {
   directory: string;
   /** Names the repository in output; absent for a route with one legacy root. */
   repoFullName: string | undefined;
+  /** The clone URL, to match the route's launch repository when several roots exist. */
+  gitUrl?: string;
   /**
    * The branch somebody asked this root to check out. Absent for a legacy root
    * and for a root on the session's generated branch, which the frame marks
@@ -120,15 +155,54 @@ export type RouteRoot = {
 };
 
 /** The roots of a route, one per repository; a route without `roots` has one at its directory. */
-export function routeRoots(spec: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>): RouteRoot[] {
+export function routeRoots(
+  spec: Pick<
+    ControlPlaneRouteSpec,
+    'directory' | 'roots' | 'branch' | 'branchMode' | 'requestedBranch' | 'git'
+  >
+): RouteRoot[] {
   if (spec.roots === undefined) {
-    return [{ directory: spec.directory, repoFullName: undefined, requestedBranch: undefined }];
+    return [
+      {
+        directory: spec.directory,
+        repoFullName: undefined,
+        gitUrl: spec.git?.url,
+        requestedBranch: resolveRequestedBranch(spec),
+      },
+    ];
   }
   return spec.roots.map(root => ({
     directory: root.directory,
     repoFullName: root.repoFullName,
-    requestedBranch: root.branchMode === 'working' ? undefined : root.branch,
+    gitUrl: root.git.url,
+    requestedBranch: resolveRequestedBranch(root),
   }));
+}
+
+/** Whether two root lists name the same checkout, repository and requested branch in each position. */
+export function sameRoots(a: readonly RouteRoot[], b: readonly RouteRoot[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((root, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      root.directory === other.directory &&
+      root.repoFullName === other.repoFullName &&
+      root.requestedBranch === other.requestedBranch
+    );
+  });
+}
+
+/**
+ * Whether a re-prepare keeps the repositories the prepared route checked out.
+ * A root the route never prepared is not on disk, so the route is prepared
+ * again and each root is inspected, adopted or cloned.
+ */
+export function sameRouteRoots(
+  stored: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>,
+  incoming: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>
+): boolean {
+  return sameRoots(routeRoots(stored), routeRoots(incoming));
 }
 
 /**
@@ -165,7 +239,7 @@ export function rootProgressDetail(
 /**
  * The same failure with the repository named in its message, so the log line
  * that ends a preparation says which of several repositories it stopped on. The
- * wire frame keeps its closed step and subtype.
+ * wire frame keeps its closed step, subtype and bounded diagnostics.
  */
 export function nameRepository(root: PrepareRoot, error: unknown): unknown {
   if (!isEnvironmentRoot(root) || !(error instanceof Error)) return error;
@@ -177,17 +251,23 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
     message,
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.gitFailureEvidence === undefined
+      ? {}
+      : { gitFailureEvidence: error.gitFailureEvidence }),
+    ...(error.remoteBranchRefCount === undefined
+      ? {}
+      : { remoteBranchRefCount: error.remoteBranchRefCount }),
     retryable: error.retryable,
   });
 }
 
 export type RootOperations = {
-  inspect: (root: PrepareRoot) => Promise<WorkspaceInspection>;
+  inspect: (root: PrepareRoot, signal: AbortSignal) => Promise<WorkspaceInspection>;
   /** Reconciles a restored repository with the route; a failure propagates and fails the preparation. */
-  adopt: (root: PrepareRoot) => Promise<void>;
-  hasGit: (directory: string) => Promise<boolean>;
+  adopt: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
+  hasGit: (directory: string, signal: AbortSignal) => Promise<boolean>;
   /** Clones when there is no repository, then checks out the root's branch. */
-  clone: (root: PrepareRoot) => Promise<void>;
+  clone: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
   log: (message: string) => void;
 };
 
@@ -217,37 +297,57 @@ export type ReconciledRoots = {
  */
 export async function reconcileRoots(
   roots: readonly PrepareRoot[],
-  operations: RootOperations
+  operations: RootOperations,
+  signal?: AbortSignal
 ): Promise<ReconciledRoots> {
-  const inspections: WorkspaceInspection[] = [];
-  for (const root of roots) inspections.push(await operations.inspect(root));
+  const inspections = await mapWithConcurrency(
+    roots,
+    RECONCILE_ROOT_CONCURRENCY,
+    (root, _index, rootSignal) => operations.inspect(root, rootSignal),
+    signal
+  );
   if (inspections.every(inspection => inspection === 'same')) return { kind: 'same', inspections };
   const needWork = roots.filter((_root, index) => inspections[index] !== 'same');
   const adoptedRoots = new Set<PrepareRoot>();
-  for (const [index, root] of roots.entries()) {
-    if (inspections[index] !== 'foreign') continue;
-    const startedAt = Date.now();
-    try {
-      await operations.adopt(root);
-    } catch (error) {
-      throw nameRepository(root, error);
-    }
-    operations.log(
-      `control-plane workspace adopt done session=${root.spec.sessionId} adopted=true elapsedMs=${Date.now() - startedAt}`
-    );
-    adoptedRoots.add(root);
-  }
-  let cloning = false;
-  for (const root of needWork) {
-    if (adoptedRoots.has(root)) continue;
-    // A clone happens only when there is no repository yet; a partly prepared
-    // workspace is reused, as before.
-    if (Boolean(root.spec.git) && !(await operations.hasGit(root.directory))) cloning = true;
-    try {
-      await operations.clone(root);
-    } catch (error) {
-      throw nameRepository(root, error);
-    }
-  }
+  const foreignRoots = roots.filter((_root, index) => inspections[index] === 'foreign');
+  await mapWithConcurrency(
+    foreignRoots,
+    RECONCILE_ROOT_CONCURRENCY,
+    async (root, _index, rootSignal) => {
+      const startedAt = Date.now();
+      try {
+        await operations.adopt(root, rootSignal);
+      } catch (error) {
+        throw nameRepository(root, error);
+      }
+      operations.log(
+        `control-plane workspace adopt done session=${root.spec.sessionId} adopted=true elapsedMs=${Date.now() - startedAt}`
+      );
+      adoptedRoots.add(root);
+    },
+    signal
+  );
+  const cloneRoots = needWork.filter(root => !adoptedRoots.has(root));
+  const clonedFlags = await mapWithConcurrency(
+    cloneRoots,
+    RECONCILE_ROOT_CONCURRENCY,
+    async (root, _index, rootSignal) => {
+      // A clone happens only when there is no repository yet; a partly prepared
+      // workspace is reused, as before.
+      const cloned =
+        Boolean(root.spec.git) && !(await operations.hasGit(root.directory, rootSignal));
+      // A sibling failure or cancellation can land while hasGit is in flight;
+      // never start a clone for a root whose work was already abandoned.
+      rootSignal.throwIfAborted();
+      try {
+        await operations.clone(root, rootSignal);
+      } catch (error) {
+        throw nameRepository(root, error);
+      }
+      return cloned;
+    },
+    signal
+  );
+  const cloning = clonedFlags.some(cloned => cloned);
   return { kind: 'prepared', inspections, adopted: adoptedRoots.size === needWork.length, cloning };
 }

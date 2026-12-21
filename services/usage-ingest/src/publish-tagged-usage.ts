@@ -1,63 +1,39 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import type { EnkryptUsageQueueMessage, ExaUsageQueueMessage } from '@kilocode/usage-contracts';
+import type {
+  EnkryptUsageBatchQueueMessage,
+  EnkryptUsageQueueMessage,
+  ExaUsageQueueMessage,
+} from '@kilocode/usage-contracts';
 import { logSafely, queueMetrics } from './diagnostics';
+import { authorizePublish, type PublishAuthFields } from './publish-auth';
+import { errorName, errorResponse, readBoundedJsonBody } from './publish-body';
 import type { Env } from './publish-usage';
 
-type TaggedUsageQueueMessage = EnkryptUsageQueueMessage | ExaUsageQueueMessage;
+type TaggedUsageQueueMessage =
+  | EnkryptUsageQueueMessage
+  | EnkryptUsageBatchQueueMessage
+  | ExaUsageQueueMessage;
 
 export type TaggedUsageIngress<Message extends TaggedUsageQueueMessage> = {
-  kind: Message['kind'];
+  kind: 'enkrypt_usage' | 'exa_usage';
+  path: '/enkrypt-usage' | '/exa-usage';
   maxBytes: number;
   /** Wraps a valid bare record in its envelope, or returns the bounded rejection log fields. */
   toMessage(value: unknown): { message: Message } | { rejection: object };
 };
 
-function errorResponse(error: string, status: number): Response {
-  return Response.json({ error }, { status });
-}
-
-/** `DOMException` is not always an `Error` instance across realms. */
-function errorName(error: unknown): string {
-  return typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    typeof error.name === 'string'
-    ? error.name
-    : typeof error;
-}
-
-async function readTaggedBody(
-  request: Request,
-  maxBytes: number,
-  logRejected: (category: string, details?: object) => void
-): Promise<{ value: unknown } | Response> {
-  if (!request.body) {
-    logRejected('missing_body');
-    return errorResponse('Invalid JSON', 400);
-  }
-  let category = 'body_read_failure';
-  try {
-    const read = await readBoundedStream(request.body as ReadableStream<Uint8Array>, maxBytes);
-    if (!read.ok) return errorResponse('Usage payload too large', 413);
-    category = 'invalid_utf8';
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
-    category = 'malformed_json';
-    return { value: JSON.parse(text) };
-  } catch (error) {
-    // `category` names the stage that failed. Only the error name is logged: its message can
-    // quote the body.
-    logRejected(category, { error_name: errorName(error) });
-    return errorResponse('Invalid JSON', 400);
-  }
-}
-
+/**
+ * Sends once, always to the dedicated tagged queue. Tagged usage is never hedged, and a failed
+ * send, including a missing dedicated binding, never falls back to the shared queue or a direct
+ * write.
+ */
 async function enqueueTaggedUsage(
   env: Env,
   message: TaggedUsageQueueMessage,
-  entryAtMs: number
+  entryAtMs: number,
+  auth: PublishAuthFields
 ): Promise<Response> {
-  const usageId = message.record.id;
+  const usageId =
+    message.kind === 'enkrypt_usage_batch' ? message.record.records[0].id : message.record.id;
   const kindFields = { usage_kind: message.kind };
   const beforeSendAtMs = Date.now();
   logSafely('info', () => ({
@@ -66,11 +42,13 @@ async function enqueueTaggedUsage(
     ...kindFields,
     publisher_entry_at_ms: entryAtMs,
     before_send_at_ms: beforeSendAtMs,
+    ...auth,
   }));
   const sendStartedAt = performance.now();
   let response: unknown;
   try {
-    response = await env.USAGE_INGEST_QUEUE.send(message, { contentType: 'json' });
+    const queue = env.USAGE_INGEST_ENKRYPT_QUEUE;
+    response = await queue.send(message, { contentType: 'json' });
   } catch (error) {
     // The send may still have enqueued. The 503 lets the producer resend the same usage id,
     // which the writer for that kind deduplicates.
@@ -102,20 +80,17 @@ async function enqueueTaggedUsage(
 /**
  * Accepts one bare record of a tagged kind on the path that names it, so only this ingress builds
  * the envelope; an envelope-shaped body is rejected by the strict record schema. The publish
- * secret is checked before the body is read.
+ * credential is checked before the body is read.
  */
 export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueMessage>(
   request: Request,
   env: Env,
   entryAtMs: number,
-  ingress: TaggedUsageIngress<Message>
+  ingress: TaggedUsageIngress<Message>,
+  ctx: ExecutionContext | undefined
 ): Promise<Response> {
-  const secret = env.USAGE_INGEST_PUBLISH_SECRET;
-  if (!secret) return errorResponse('Service unavailable', 503);
-  const authorization = request.headers.get('Authorization');
-  if (!authorization || !timingSafeEqual(authorization, `Bearer ${secret}`)) {
-    return errorResponse('Unauthorized', 401);
-  }
+  const auth = await authorizePublish(request, env, ingress.path, ctx);
+  if (auth instanceof Response) return auth;
 
   const logRejected = (category: string, details: object = {}) =>
     logSafely('warn', () => ({
@@ -124,13 +99,13 @@ export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueM
       category,
       ...details,
     }));
-  const body = await readTaggedBody(request, ingress.maxBytes, logRejected);
-  if (body instanceof Response) return body;
+  const body = await readBoundedJsonBody(request, ingress.maxBytes, logRejected);
+  if (!body.ok) return body.response;
   const parsed = ingress.toMessage(body.value);
   if ('rejection' in parsed) {
     logRejected('schema_failure', parsed.rejection);
     return errorResponse('Invalid usage payload', 400);
   }
 
-  return enqueueTaggedUsage(env, parsed.message, entryAtMs);
+  return enqueueTaggedUsage(env, parsed.message, entryAtMs, auth);
 }

@@ -1,13 +1,14 @@
 import type {
-  BenchmarkConfig,
+  BenchmarkPair,
   CustomRoutingTable,
   CustomRoutingTableResponse,
-  BenchmarkPair,
+  PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import {
   ComplexityLabelsSchema,
   MAX_POOL_ENTRIES,
   benchmarkPairKey,
+  resolveEffectivePolicy,
 } from '@kilocode/auto-routing-contracts';
 import {
   getRoutingCaseResultsForEntries,
@@ -43,20 +44,7 @@ function assertUniqueEntries(entries: readonly BenchmarkPair[]): void {
  */
 export async function assembleCustomRoutingTable(
   db: D1Database,
-  config: Pick<
-    BenchmarkConfig,
-    'deciderRepetitions' | 'minAccuracy' | 'switchCostFactor' | 'bestAccuracySwitchThreshold'
-  > &
-    Partial<
-      Pick<
-        BenchmarkConfig,
-        | 'router'
-        | 'accuracyNoiseBand'
-        | 'productionTokenProfile'
-        | 'switchHorizonTurns'
-        | 'lowConfidenceThreshold'
-      >
-    >,
+  config: PolicySettingSource,
   entries: readonly BenchmarkPair[],
   options: {
     now?: Date;
@@ -65,6 +53,7 @@ export async function assembleCustomRoutingTable(
   } = {}
 ): Promise<CustomRoutingTableResponse> {
   assertUniqueEntries(entries);
+  const policy = resolveEffectivePolicy(config);
   const current = currentProfileContextFromConfig(config);
   const readyRows = await listReadyCurrentProfilesForEntries(db, current, entries);
 
@@ -98,17 +87,20 @@ export async function assembleCustomRoutingTable(
 
   const table: CustomRoutingTable | null = buildCustomRoutingTable({
     generatedAt,
-    minAccuracy: config.minAccuracy,
-    accuracyNoiseBand: config.accuracyNoiseBand,
-    switchCostFactor: config.switchCostFactor,
-    bestAccuracySwitchThreshold: config.bestAccuracySwitchThreshold,
-    productionTokenProfile: config.productionTokenProfile ?? null,
-    switchHorizonTurns: config.switchHorizonTurns ?? null,
-    lowConfidenceThreshold: config.lowConfidenceThreshold ?? null,
+    minAccuracy: policy.minAccuracy,
+    accuracyNoiseBand: policy.accuracyNoiseBand,
+    switchCostFactor: policy.switchCostFactor,
+    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
+    productionTokenProfile: policy.productionTokenProfile,
+    switchHorizonTurns: policy.switchHorizonTurns,
+    lowConfidenceThreshold: policy.lowConfidenceThreshold,
     prices,
     readyEntries,
     summaries,
     perCaseResults,
+    // This path reads case rows for exactly these ready entries, so the deployed build saw them
+    // in this sequence; keep it as the tie order instead of sorting variant names.
+    casePairOrder: readyEntries.map(ready => ready.entry),
     complexityLabels: ComplexityLabelsSchema.parse(caseComplexity),
   });
 

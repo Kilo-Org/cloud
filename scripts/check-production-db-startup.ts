@@ -7,6 +7,14 @@ import { computeDatabaseUrl, createDrizzleClient } from '@kilocode/db';
 
 const QUERY_TIMEOUT_MS = 30_000;
 
+/** An operator lease's statement timeout may only lower this probe's own 30s bound. */
+function queryTimeoutMs(): number {
+  const requested = Number(process.env.OPERATOR_STATEMENT_TIMEOUT_MS ?? '');
+  return Number.isSafeInteger(requested) && requested > 0
+    ? Math.min(QUERY_TIMEOUT_MS, requested)
+    : QUERY_TIMEOUT_MS;
+}
+
 function loadEnvFile(path: string): void {
   if (!existsSync(path)) return;
   process.loadEnvFile(path);
@@ -23,8 +31,8 @@ async function main(): Promise<void> {
       connectionTimeoutMillis: 10_000,
       // statement_timeout bounds the server's work; query_timeout bounds a peer that accepts the
       // session and then stops responding, where only a client-side timer can fire.
-      statement_timeout: QUERY_TIMEOUT_MS,
-      query_timeout: QUERY_TIMEOUT_MS,
+      statement_timeout: queryTimeoutMs(),
+      query_timeout: queryTimeoutMs(),
     },
   });
 

@@ -4,16 +4,20 @@ import {
   isClaudeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { isThinkingContentBlock } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type { TransformRequestContext } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
+  createCacheControlCarrier,
   isWhitespaceOnlyMessage,
-  preserveCacheControl,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-whitespace-only-messages';
 
 const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01';
 
 /**
- * Claude models of every family from version 5.1 on, including `-latest` aliases, are matched.
+ * Two rules decide the match. A Claude id that ends in `-latest` is admitted with no version check,
+ * because the alias names whichever model is current. Every other Claude id must have version 5.1
+ * or newer.
+ *
  * The models known to bind each thinking block to its system prompt, tools, and earlier messages are Fable
  * 5.1 and Opus, Sonnet, and Haiku 5.5, and newer models are assumed to keep doing so. Provider
  * accounts created on or after 2026-08-31 reject a replayed block whose prefix changed, failing the
@@ -32,30 +36,37 @@ function stripHistoricalThinkingBlocks(
   messages: GatewayMessagesRequest['messages']
 ): GatewayMessagesRequest['messages'] {
   const cleanedMessages: GatewayMessagesRequest['messages'] = [];
+  let removedBlocks = 0;
+  const carrier = createCacheControlCarrier();
   for (const message of messages) {
     if (message.role !== 'assistant' || !Array.isArray(message.content)) {
       cleanedMessages.push(message);
+      carrier.keep(message);
       continue;
     }
-    const content = message.content.filter(
-      block => block.type !== 'thinking' && block.type !== 'redacted_thinking'
-    );
+    const content = message.content.filter(block => !isThinkingContentBlock(block));
     if (content.length === message.content.length) {
       cleanedMessages.push(message);
+      carrier.keep(message);
       continue;
     }
+    removedBlocks += message.content.length - content.length;
     const strippedMessage = { ...message, content };
     if (!isWhitespaceOnlyMessage(strippedMessage)) {
       cleanedMessages.push(strippedMessage);
+      carrier.keep(strippedMessage);
       continue;
     }
-    const previousMessage = cleanedMessages.at(-1);
-    if (previousMessage) {
-      cleanedMessages[cleanedMessages.length - 1] = preserveCacheControl(
-        previousMessage,
-        strippedMessage
-      );
+    const carriedMessage = carrier.drop(strippedMessage);
+    if (carriedMessage) {
+      cleanedMessages[cleanedMessages.length - 1] = carriedMessage;
     }
+  }
+  if (removedBlocks > 0) {
+    console.debug('[dropThinkingBlocksOnPrefixMismatch] removed historical thinking blocks', {
+      removedBlocks,
+      removedMessages: messages.length - cleanedMessages.length,
+    });
   }
   return cleanedMessages;
 }
@@ -99,5 +110,6 @@ export function dropThinkingBlocksOnPrefixMismatch({
   const binding = thinking.block_binding ?? {};
   if (binding.prefix_mismatch_behavior === undefined && binding.mismatch_behavior === undefined) {
     thinking.block_binding = { ...binding, prefix_mismatch_behavior: 'drop_block' };
+    console.debug('[dropThinkingBlocksOnPrefixMismatch] enabled upstream prefix mismatch handling');
   }
 }

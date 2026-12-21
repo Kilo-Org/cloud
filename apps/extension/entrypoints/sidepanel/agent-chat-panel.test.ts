@@ -1,9 +1,27 @@
+/* eslint-disable max-lines -- workflow run tab resolution tests share the panel helper contract */
 import { describe, expect, it, vi } from 'vitest';
+import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
+
+const fixture = vi.hoisted(() => ({
+  query:
+    vi.fn<
+      (queryInfo: {
+        readonly active: true;
+        readonly currentWindow: true;
+      }) => Promise<readonly { readonly id?: number | undefined }[]>
+    >(),
+  sendMessage: vi.fn<(request: unknown) => Promise<unknown>>(),
+}));
 
 // Agent-chat-panel transitively imports the WXT '#imports' virtual module; stub it so the graph loads under vitest.
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
-  browser: { runtime: { sendMessage: vi.fn() }, tabs: { query: vi.fn() } },
+  browser: {
+    runtime: { sendMessage: (request: unknown) => fixture.sendMessage(request) },
+    tabs: {
+      query: (queryInfo: { active: true; currentWindow: true }) => fixture.query(queryInfo),
+    },
+  },
   storage: {
     getItem: vi.fn(),
     setItem: vi.fn(),
@@ -14,12 +32,50 @@ vi.mock('#imports', () => ({
 }));
 
 // eslint-disable-next-line import/first
+import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
+// eslint-disable-next-line import/first
 import {
+  abortRunsWithoutInspectableTab,
   formatSelectedTabSystemEnvironment,
   formatSystemEnvironment,
   getInitialInspectableTabId,
   getSelectedInspectableTabId,
+  resolveFreshWorkflowRunTab,
+  runOwesTabLease,
 } from './agent-chat-panel';
+
+describe('aborting runs whose target tab went away', () => {
+  it('aborts with the tab-close reason so the turn does not report a Stop', () => {
+    const gone = new AbortController();
+    const kept = new AbortController();
+    const runs = [
+      { abort: gone, selectedTabId: 7 },
+      { abort: kept, selectedTabId: 8 },
+    ];
+
+    abortRunsWithoutInspectableTab({ inspectableTabIds: new Set([8]), runs });
+
+    expect(gone.signal.reason).toBe(TARGET_TAB_UNAVAILABLE_ABORT_REASON);
+    expect(kept.signal.aborted).toBe(false);
+  });
+});
+
+describe('turn-end tab lease release', () => {
+  it('releases the lease for the current run', () => {
+    expect(runOwesTabLease({ currentRunToken: 4, runToken: 4 })).toBe(true);
+  });
+
+  it('releases the lease for a run whose conversation was closed, deleted or stopped', () => {
+    // A closed turn has no run state left (abortConversationRun deleted it).
+    // It must still free the tab.
+    expect(runOwesTabLease({ currentRunToken: undefined, runToken: 4 })).toBe(true);
+  });
+
+  it('keeps the lease for a run a newer turn of the same conversation replaced', () => {
+    // Same caller key: the newer run releases it at its own turn end.
+    expect(runOwesTabLease({ currentRunToken: 5, runToken: 4 })).toBe(false);
+  });
+});
 
 describe('selected tab context formatting', () => {
   it('redacts URL query and hash data and escapes page-controlled title text', () => {
@@ -81,7 +137,7 @@ describe('initial tab selection', () => {
         activeTabId: 4,
         inspectableTabs: [
           ...inspectableTabs,
-          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fdevice-auth' },
+          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fagents' },
         ],
       })
     ).toBe(1);
@@ -91,15 +147,83 @@ describe('initial tab selection', () => {
     expect(
       getInitialInspectableTabId({
         activeTabId: 4,
-        inspectableTabs: [
-          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fdevice-auth' },
-        ],
+        inspectableTabs: [{ id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fagents' }],
       })
     ).toBe(4);
   });
 
   it('returns undefined when nothing is inspectable', () => {
     expect(getInitialInspectableTabId({ activeTabId: 2, inspectableTabs: [] })).toBeUndefined();
+  });
+});
+
+describe('fresh workflow run tab resolution', () => {
+  it('resolves the selected tab from a fresh snapshot', async () => {
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).resolves.toStrictEqual({
+      selectedTab: freshTabs[0],
+      selectedTabId: 2,
+    });
+    expect(fixture.sendMessage).toHaveBeenCalledWith({ type: LIST_INSPECTABLE_TABS_MESSAGE });
+    expect(fixture.query).toHaveBeenCalledWith({ active: true, currentWindow: true });
+  });
+
+  it('returns undefined when the stored tab was closed while hidden', async () => {
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }],
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 1 })).resolves.toBeUndefined();
+  });
+
+  it('adopts the fresh active tab when the conversation has no stored selection', async () => {
+    const freshTabs = [
+      { id: 1, title: 'One', url: 'https://one.test' },
+      { id: 2, title: 'Two', url: 'https://two.test' },
+    ];
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: undefined })).resolves.toStrictEqual({
+      selectedTab: freshTabs[1],
+      selectedTabId: 2,
+    });
+  });
+
+  it('rejects when the fresh snapshot cannot be fetched', async () => {
+    fixture.sendMessage.mockReset().mockRejectedValue(new Error('tab lookup failed'));
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).rejects.toThrow(
+      'tab lookup failed'
+    );
+  });
+
+  it('rejects when the background rejects the tab snapshot request', async () => {
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      error: 'tabs unavailable',
+      ok: false,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).rejects.toThrow(
+      'tabs unavailable'
+    );
   });
 });
 

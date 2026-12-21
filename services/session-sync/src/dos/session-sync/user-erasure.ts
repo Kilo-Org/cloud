@@ -4,36 +4,42 @@ import { z } from 'zod';
 
 import { createdSessions, userErasure } from '../../db/tenant-sqlite-schema';
 import type { Env } from '../../env';
-import {
-  fail,
-  ok,
-  principalSchema,
-  sessionIDSchema,
-  userIDSchema,
-  type Result,
-} from '../../protocol';
+import { fail, ok, userIDSchema, type Result } from '../../protocol';
 import { getSessionSyncDOStub } from '../SessionSyncDO';
+import { target, trackInputSchema } from './summary';
 
 export const ERASURE_PAGE_ITEMS = 16;
 const RETRY_MS = 60_000;
-const trackInput = z.strictObject({ principal: principalSchema, sessionID: sessionIDSchema });
 const eraseInput = z.strictObject({ userID: userIDSchema });
 type Db = DrizzleSqliteDODatabase;
 
 export function track(db: Db, input: unknown): Result<null> {
-  const parsed = trackInput.safeParse(input);
+  const parsed = trackInputSchema.safeParse(input);
   if (!parsed.success) return fail('invalid_request', 'Invalid creator index entry');
   if (db.select().from(userErasure).get())
     return fail('session_deleted', 'The account was deleted');
-  const { principal, sessionID } = parsed.data;
+  const { principal, sessionID, summary } = parsed.data;
   const tenant = principal.tenant;
+  // The summary is optional: a producer that reports no metadata still indexes the session, so
+  // account erasure can always find it.
   db.insert(createdSessions)
     .values({
-      target: JSON.stringify([tenant.type, tenant.id, sessionID]),
+      target: target(tenant, sessionID),
       tenant_type: tenant.type,
       tenant_id: tenant.id,
       session_id: sessionID,
       created_at: Date.now(),
+      ...(summary === undefined
+        ? {}
+        : {
+            title: summary.title,
+            status: summary.status,
+            status_updated_at: summary.statusUpdatedAt,
+            updated_at: summary.updatedAt,
+            last_activity_at: summary.lastActivityAt,
+            cloud_agent_session_id: summary.cloudAgentSessionId,
+            created_on_platform: summary.createdOnPlatform,
+          }),
     })
     .onConflictDoNothing()
     .run();

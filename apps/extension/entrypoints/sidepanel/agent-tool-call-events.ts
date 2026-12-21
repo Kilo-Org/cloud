@@ -7,18 +7,20 @@ import {
   createToolResult,
   createWebMcpToolCall,
   createWorkflowToolCall,
+  isKiloBrowserToolCallName,
+  isRemoteMcpToolName,
+  isSafeToolName,
+  isWorkflowToolName,
 } from '@/src/shared/agent-conversation';
 import type {
   AgentConversationEvent,
   AgentMode,
   KiloBrowserToolCallEvent,
   KiloBrowserToolName,
-  RemoteMcpAgentToolName,
   RemoteMcpToolCallEvent,
   SafeToolName,
   WebMcpToolCallEvent,
   WorkflowToolCallEvent,
-  WorkflowToolName,
 } from '@/src/shared/agent-conversation';
 import {
   KILO_BROWSER_TOOL_PREFIX,
@@ -30,7 +32,13 @@ import type { WebMcpToolRoute } from '@/src/shared/web-mcp-tools';
 
 type SafeToolCallEvent = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { readonly type: 'tool-result' }>;
-type DangerousToolCallEvent = SafeToolCallEvent | WorkflowToolCallEvent;
+type ToolCallRoutingEvent =
+  | KiloBrowserToolCallEvent
+  | ToolResultEvent
+  | WebMcpToolCallEvent
+  | WorkflowToolCallEvent
+  | RemoteMcpToolCallEvent
+  | SafeToolCallEvent;
 
 const stringArgumentSchema = z.string();
 
@@ -40,69 +48,7 @@ const getStringArgument = (args: Record<string, unknown>, name: string): string 
   return parsed.success ? parsed.data : undefined;
 };
 
-// Models pass numeric arguments as numbers or numeric strings; accept both.
-const numberArgumentSchema = z.coerce.number();
-
-const getNumberArgument = (args: Record<string, unknown>, name: string): number | undefined => {
-  if (args[name] === undefined || args[name] === null) {
-    return undefined;
-  }
-  const parsed = numberArgumentSchema.safeParse(args[name]);
-
-  return parsed.success && Number.isFinite(parsed.data) ? parsed.data : undefined;
-};
-
-const isSafeToolName = (name: string): name is SafeToolName =>
-  name === 'get_memory' || name === 'search_memories' || name === 'web_search';
-
-export const isWorkflowToolName = (name: string): name is WorkflowToolName =>
-  name === 'delete_workflow' ||
-  name === 'get_workflow' ||
-  name === 'run_workflow' ||
-  name === 'save_memory' ||
-  name === 'save_workflow' ||
-  name === 'search_workflows';
-
-const toSafeToolCallEvent = (
-  toolCall: KiloGatewayToolCallRequest,
-  selectedTabId: number
-): SafeToolCallEvent | undefined => {
-  if (!isSafeToolName(toolCall.name)) {
-    return undefined;
-  }
-
-  const elementId = getStringArgument(toolCall.arguments, 'elementId');
-  const memoryId = getStringArgument(toolCall.arguments, 'memoryId');
-  const query = getStringArgument(toolCall.arguments, 'query');
-  const snapshotId = getStringArgument(toolCall.arguments, 'snapshotId');
-  const textStart = getNumberArgument(toolCall.arguments, 'textStart');
-
-  return createSafeToolCall({
-    name: toolCall.name,
-    providerToolCallId: toolCall.id,
-    ...(elementId === undefined ? {} : { elementId }),
-    ...(memoryId === undefined ? {} : { memoryId }),
-    ...(query === undefined ? {} : { query }),
-    ...(snapshotId === undefined ? {} : { snapshotId }),
-    tabId: selectedTabId,
-    ...(textStart === undefined ? {} : { textStart }),
-  });
-};
-
-export const toSafeToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number
-): SafeToolCallEvent[] =>
-  toolCalls.flatMap(toolCall => {
-    const event = toSafeToolCallEvent(toolCall, selectedTabId);
-
-    return event === undefined ? [] : [event];
-  });
-
-const KILO_BROWSER_TOOL_CALL_PREFIX = `${KILO_BROWSER_TOOL_PREFIX}browser_`;
-
-export const isKiloBrowserToolCallName = (name: string): name is KiloBrowserToolName =>
-  name.startsWith(KILO_BROWSER_TOOL_CALL_PREFIX);
+export { isKiloBrowserToolCallName, isRemoteMcpToolName, isWorkflowToolName };
 
 export const isKiloBrowserToolCallEvent = (toolCall: {
   readonly name: string;
@@ -116,80 +62,6 @@ const toUpstreamToolName = (name: KiloBrowserToolName): string =>
 const toSafeModeRefusal = (name: KiloBrowserToolName): string =>
   `${name} is not read-only: safe mode exposes only the Playwright MCP tools the upstream server marks with readOnlyHint, and this tool does not carry it. Switch to danger mode to run it.`;
 
-export type BrowserToolEvent = KiloBrowserToolCallEvent | ToolResultEvent;
-
-/*
- * An exposed browser tool call becomes a tool call event with its upstream
- * arguments verbatim. A call the current mode does not expose becomes a
- * refusal tool result instead of a silent drop, so the model always gets an
- * answer for the call it made.
- */
-export const toBrowserToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number,
-  mode: AgentMode
-): BrowserToolEvent[] =>
-  toolCalls.flatMap((toolCall): BrowserToolEvent[] => {
-    if (!isKiloBrowserToolCallName(toolCall.name)) {
-      return [];
-    }
-
-    if (mode === 'safe' && !isSafeBrowserToolName(toUpstreamToolName(toolCall.name))) {
-      return [
-        createToolResult({
-          error: toSafeModeRefusal(toolCall.name),
-          ok: false,
-          toolCallId: toolCall.id,
-        }),
-      ];
-    }
-
-    return [
-      createToolCall({
-        arguments: toolCall.arguments,
-        name: toolCall.name,
-        providerToolCallId: toolCall.id,
-        tabId: selectedTabId,
-      }),
-    ];
-  });
-
-export const isRemoteMcpToolName = (name: string): name is RemoteMcpAgentToolName =>
-  name.startsWith('mcp_');
-
-/*
- * The turn-runner view of browser calls: every kilo_browser_* call gets a
- * tool-call event, and a safe-mode refusal arrives paired with the call it
- * answers, keyed to the call event's id, so the exchange renders as one card
- * and the model reads the refusal on the next request.
- */
-export const toBrowserToolTurnEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number,
-  mode: AgentMode
-): (KiloBrowserToolCallEvent | ToolResultEvent)[] =>
-  toolCalls.flatMap(toolCall => {
-    const events = toBrowserToolCallEvents([toolCall], selectedTabId, mode);
-    const [event] = events;
-
-    if (event === undefined) {
-      return [];
-    }
-
-    if (event.type === 'tool-call' || !isKiloBrowserToolCallName(toolCall.name)) {
-      return [event];
-    }
-
-    const callEvent = createToolCall({
-      arguments: toolCall.arguments,
-      name: toolCall.name,
-      providerToolCallId: toolCall.id,
-      tabId: selectedTabId,
-    });
-
-    return [callEvent, { ...event, toolCallId: callEvent.id }];
-  });
-
 export const isRemoteMcpToolCallEvent = (toolCall: {
   readonly name: string;
 }): toolCall is RemoteMcpToolCallEvent => isRemoteMcpToolName(toolCall.name);
@@ -202,106 +74,98 @@ export const isWebMcpToolCallEvent = (toolCall: {
   readonly name: string;
 }): toolCall is WebMcpToolCallEvent => 'webMcpOrigin' in toolCall;
 
-export const toWebMcpToolCallEvents = (
-  toolCalls: readonly {
-    readonly arguments: Record<string, unknown>;
-    readonly id: string;
-    readonly name: string;
-  }[],
-  routes: ReadonlyMap<string, WebMcpToolRoute>
-): WebMcpToolCallEvent[] =>
-  toolCalls.flatMap(toolCall => {
-    const route = routes.get(toolCall.name);
-
-    if (route === undefined) {
-      return [];
-    }
-
-    return [
-      createWebMcpToolCall({
-        arguments: toolCall.arguments,
-        definitionSignature: route.definitionSignature,
-        documentId: route.documentId,
-        name: toolCall.name,
-        providerToolCallId: toolCall.id,
-        tabId: route.tabId,
-        webMcpOrigin: route.origin,
-      }),
-    ];
-  });
+interface ToolCallRoutingContext {
+  readonly mode: AgentMode;
+  readonly remoteMcpRoutes: ReadonlyMap<string, RemoteMcpToolRoute>;
+  readonly selectedTabId: number;
+  readonly webMcpRoutes: ReadonlyMap<string, WebMcpToolRoute>;
+}
 
 /*
- * Always emit an event for an mcp_ call, even when its route is gone (server
- * removed/disabled mid-turn). The executor resolves the route again and returns
- * a normal tool error, so the model still gets a result for the call it made.
+ * One pass over a gateway tool-call batch, in routing precedence order:
+ * kilo_browser_* -> routed WebMCP -> workflow -> mcp_* -> safe -> drop unknown.
+ * Browser calls always get a tool-call event; in safe mode a non-read-only one
+ * also gets its refusal result immediately after it, keyed to the call event's
+ * id, so the exchange renders as one card and the model reads the refusal on
+ * the next request. Every mcp_ call emits an event even when its route is gone
+ * (server removed/disabled mid-turn): the executor resolves the route again and
+ * returns a normal tool error, so the model still gets a result.
  */
-export const toRemoteMcpToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  routes: ReadonlyMap<string, RemoteMcpToolRoute>
-): RemoteMcpToolCallEvent[] =>
-  toolCalls.flatMap(toolCall => {
-    if (!isRemoteMcpToolName(toolCall.name)) {
-      return [];
-    }
+export const toToolCallEvents = (
+  toolCalls: readonly KiloGatewayToolCallRequest[],
+  { mode, remoteMcpRoutes, selectedTabId, webMcpRoutes }: ToolCallRoutingContext
+): ToolCallRoutingEvent[] => {
+  const events: ToolCallRoutingEvent[] = [];
 
-    const route = routes.get(toolCall.name);
-
-    return [
-      createRemoteMcpToolCall({
+  for (const toolCall of toolCalls) {
+    if (isKiloBrowserToolCallName(toolCall.name)) {
+      const callEvent = createToolCall({
         arguments: toolCall.arguments,
         name: toolCall.name,
         providerToolCallId: toolCall.id,
-        remoteToolName: route?.remoteToolName ?? '',
-        serverId: route?.serverId ?? '',
-        serverName: route?.serverName ?? '',
-      }),
-    ];
-  });
+        tabId: selectedTabId,
+      });
+      events.push(callEvent);
 
-export const toWorkflowToolCallEvent = (
-  toolCall: KiloGatewayToolCallRequest,
-  selectedTabId: number
-): WorkflowToolCallEvent | undefined => {
-  if (!isWorkflowToolName(toolCall.name)) {
-    return undefined;
-  }
-
-  return createWorkflowToolCall({
-    arguments: toolCall.arguments,
-    name: toolCall.name,
-    providerToolCallId: toolCall.id,
-    tabId: selectedTabId,
-  });
-};
-
-export const toWorkflowToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number
-): WorkflowToolCallEvent[] =>
-  toolCalls.flatMap(toolCall => {
-    const event = toWorkflowToolCallEvent(toolCall, selectedTabId);
-
-    return event === undefined ? [] : [event];
-  });
-
-export const toDangerousToolCallEvents = (
-  toolCalls: KiloGatewayToolCallRequest[],
-  selectedTabId: number
-): DangerousToolCallEvent[] => {
-  const events: DangerousToolCallEvent[] = [];
-
-  for (const toolCall of toolCalls) {
-    if (isWorkflowToolName(toolCall.name)) {
-      const event = toWorkflowToolCallEvent(toolCall, selectedTabId);
-
-      if (event !== undefined) {
-        events.push(event);
+      if (mode === 'safe' && !isSafeBrowserToolName(toUpstreamToolName(toolCall.name))) {
+        events.push(
+          createToolResult({
+            error: toSafeModeRefusal(toolCall.name),
+            ok: false,
+            toolCallId: callEvent.id,
+          })
+        );
       }
     } else {
-      const safeToolCall = toSafeToolCallEvent(toolCall, selectedTabId);
+      const webMcpRoute = webMcpRoutes.get(toolCall.name);
 
-      if (safeToolCall !== undefined) {
-        events.push(safeToolCall);
+      if (webMcpRoute !== undefined) {
+        events.push(
+          createWebMcpToolCall({
+            arguments: toolCall.arguments,
+            definitionSignature: webMcpRoute.definitionSignature,
+            documentId: webMcpRoute.documentId,
+            name: toolCall.name,
+            providerToolCallId: toolCall.id,
+            tabId: webMcpRoute.tabId,
+            webMcpOrigin: webMcpRoute.origin,
+          })
+        );
+      } else if (isWorkflowToolName(toolCall.name)) {
+        events.push(
+          createWorkflowToolCall({
+            arguments: toolCall.arguments,
+            name: toolCall.name,
+            providerToolCallId: toolCall.id,
+            tabId: selectedTabId,
+          })
+        );
+      } else if (isRemoteMcpToolName(toolCall.name)) {
+        const route = remoteMcpRoutes.get(toolCall.name);
+
+        events.push(
+          createRemoteMcpToolCall({
+            arguments: toolCall.arguments,
+            name: toolCall.name,
+            providerToolCallId: toolCall.id,
+            remoteToolName: route?.remoteToolName ?? '',
+            serverId: route?.serverId ?? '',
+            serverName: route?.serverName ?? '',
+          })
+        );
+      } else if (isSafeToolName(toolCall.name)) {
+        const memoryId = getStringArgument(toolCall.arguments, 'memoryId');
+        const query = getStringArgument(toolCall.arguments, 'query');
+
+        events.push(
+          createSafeToolCall({
+            name: toolCall.name,
+            providerToolCallId: toolCall.id,
+            ...(memoryId === undefined ? {} : { memoryId }),
+            ...(query === undefined ? {} : { query }),
+            tabId: selectedTabId,
+          })
+        );
       }
     }
   }

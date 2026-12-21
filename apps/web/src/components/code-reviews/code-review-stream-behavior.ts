@@ -1,4 +1,4 @@
-const TERMINAL_REVIEW_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+import { isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 
 type CodeReviewStreamSnapshot = {
   agentVersion: string;
@@ -18,7 +18,7 @@ export function getCodeReviewDisplayBehavior(
   snapshot: CodeReviewStreamSnapshot
 ): CodeReviewDisplayBehavior {
   const isHistorical = snapshot.agentVersion !== 'v2';
-  const isTerminal = TERMINAL_REVIEW_STATUSES.has(snapshot.status);
+  const isTerminal = isTerminalReviewStatus(snapshot.status);
   const shouldPollStatus = !isHistorical && !isTerminal;
   const shouldPollMessages = shouldPollStatus && !!snapshot.organizationId;
 

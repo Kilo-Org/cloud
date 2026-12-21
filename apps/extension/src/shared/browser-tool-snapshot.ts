@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- The aria snapshot substrate: CDP Accessibility decoding, ref allocation, box lookup and the injected DOM fallback are one cohesive unit. */
 import { z } from 'zod';
+import { ambiguousSelectorError } from './browser-agent-checks';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import type { BrowserToolRefEntry, BrowserToolSession } from './browser-tool-session';
 
@@ -11,8 +12,11 @@ import type { BrowserToolRefEntry, BrowserToolSession } from './browser-tool-ses
 export type BrowserToolPageSession = Pick<
   BrowserToolSession,
   | 'attach'
+  | 'captureViewportImage'
   | 'consoleMessages'
+  | 'isolatedProbe'
   | 'networkRequestsSinceLoad'
+  | 'probeWorlds'
   | 'registerRefs'
   | 'resolveTarget'
   | 'send'
@@ -26,6 +30,8 @@ export const MAX_BROWSER_TOOL_RESULT_LENGTH = 60_000;
 export const MAX_BROWSER_TOOL_NAME_LENGTH = 300;
 /** How many aria snapshot lines `browser_find` shows after a match. */
 export const MAX_BROWSER_TOOL_FIND_CONTEXT_LINES = 3;
+/** Lines `browser_find` walks: far past one snapshot's printed lines, still a stop for a pathologically large or deep tree. */
+export const MAX_BROWSER_TOOL_FIND_LINES = 50_000;
 
 /**
  * An extension page has no workspace root, so a Playwright `filename` argument
@@ -72,26 +78,150 @@ export const boundBrowserToolText = (text: string): string =>
     ? `${text.slice(0, MAX_BROWSER_TOOL_RESULT_LENGTH)}\n... (result truncated at ${String(MAX_BROWSER_TOOL_RESULT_LENGTH)} characters)`
     : text;
 
+interface BrowserAriaAxValue {
+  type?: string | undefined;
+  value?: string | number | boolean | undefined;
+}
+
+interface BrowserAriaNodeProperty {
+  name: string;
+  value?: BrowserAriaAxValue | undefined;
+}
+
 /**
  * The raw `Accessibility.getFullAXTree` node shape this module reads. CDP adds
  * many more fields; only the fields the snapshot needs are declared, and the
- * response is decoded with zod rather than cast.
+ * response is decoded structurally at the boundary without eagerly cloning the
+ * whole tree through zod.
  */
-const axValueSchema = z.object({
-  type: z.string().optional(),
-  value: z.union([z.boolean(), z.number(), z.string()]).optional(),
+export interface BrowserAriaNode {
+  backendDOMNodeId?: number | undefined;
+  childIds?: string[] | undefined;
+  ignored?: boolean | undefined;
+  name?: BrowserAriaAxValue | undefined;
+  nodeId: string;
+  properties?: BrowserAriaNodeProperty[] | undefined;
+  role?: BrowserAriaAxValue | undefined;
+}
+
+const isLooseObject = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a full-tree zod parse.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isStringValue = (value: unknown): value is string =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'string';
+const isNumberValue = (value: unknown): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'number' && !Number.isNaN(value);
+const isBooleanValue = (value: unknown): value is boolean =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural validation at the CDP boundary avoids allocating a schema parse per field.
+  typeof value === 'boolean';
+
+const isBrowserAriaAxValue = (value: unknown): value is BrowserAriaAxValue => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { type, value: scalar } = value;
+
+  return (
+    (type === undefined || isStringValue(type)) &&
+    (scalar === undefined ||
+      isStringValue(scalar) ||
+      isNumberValue(scalar) ||
+      isBooleanValue(scalar))
+  );
+};
+
+const isBrowserAriaNodeProperty = (value: unknown): value is BrowserAriaNodeProperty => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { name, value: propertyValue } = value;
+
+  return (
+    isStringValue(name) && (propertyValue === undefined || isBrowserAriaAxValue(propertyValue))
+  );
+};
+
+const isOptionalStringArray = (value: unknown): value is string[] | undefined =>
+  value === undefined || (Array.isArray(value) && value.every(item => isStringValue(item)));
+
+const isOptionalPropertyArray = (value: unknown): value is BrowserAriaNodeProperty[] | undefined =>
+  value === undefined ||
+  (Array.isArray(value) && value.every(item => isBrowserAriaNodeProperty(item)));
+
+const isBrowserAriaNode = (value: unknown): value is BrowserAriaNode => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { backendDOMNodeId, childIds, ignored, name, nodeId, properties, role } = value;
+
+  return (
+    isStringValue(nodeId) &&
+    (backendDOMNodeId === undefined || isNumberValue(backendDOMNodeId)) &&
+    (ignored === undefined || isBooleanValue(ignored)) &&
+    (name === undefined || isBrowserAriaAxValue(name)) &&
+    (role === undefined || isBrowserAriaAxValue(role)) &&
+    isOptionalStringArray(childIds) &&
+    isOptionalPropertyArray(properties)
+  );
+};
+
+const isFullAxTreeResult = (
+  value: unknown
+): value is { readonly nodes?: readonly BrowserAriaNode[] | undefined } => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+
+  const { nodes } = value;
+
+  return (
+    nodes === undefined || (Array.isArray(nodes) && nodes.every(node => isBrowserAriaNode(node)))
+  );
+};
+
+const decodeFullAxTreeNodes = (value: unknown): readonly BrowserAriaNode[] | undefined => {
+  if (!isFullAxTreeResult(value)) {
+    return undefined;
+  }
+
+  return value.nodes ?? [];
+};
+
+const domSnapshotRectangleSchema = z.union([
+  z.array(z.number()),
+  z.object({
+    height: z.number(),
+    width: z.number(),
+    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
+    x: z.number(),
+    // eslint-disable-next-line eslint/id-length -- keys mirror the CDP DOM.Rect shape.
+    y: z.number(),
+  }),
+]);
+const domSnapshotResultSchema = z.object({
+  documents: z
+    .array(
+      z.object({
+        layout: z
+          .object({
+            bounds: z.array(domSnapshotRectangleSchema),
+            nodeIndex: z.array(z.number()),
+          })
+          .optional(),
+        nodes: z
+          .object({
+            backendNodeId: z.array(z.number()).optional(),
+          })
+          .optional(),
+      })
+    )
+    .optional(),
 });
-const axPropertySchema = z.object({ name: z.string(), value: axValueSchema.optional() });
-const axNodeSchema = z.object({
-  backendDOMNodeId: z.number().optional(),
-  childIds: z.array(z.string()).optional(),
-  ignored: z.boolean().optional(),
-  name: axValueSchema.optional(),
-  nodeId: z.string(),
-  properties: z.array(axPropertySchema).optional(),
-  role: axValueSchema.optional(),
-});
-const fullAxTreeResultSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 const domDescribeNodeResultSchema = z.object({
   node: z.object({ backendDOMNodeId: z.number().optional() }).optional(),
 });
@@ -110,6 +240,7 @@ const runtimeEvaluateResultSchema = z.object({
 /** Hoisted so a result value is decoded without building a schema inside the read path. */
 const runtimeValueStringSchema = z.string();
 const runtimeValueNumberSchema = z.number();
+const runtimeValueBooleanSchema = z.boolean();
 const domSnapshotEnvelopeSchema = z.object({
   lines: z.array(
     z.object({
@@ -131,8 +262,6 @@ const domSnapshotEnvelopeSchema = z.object({
   ),
   truncated: z.boolean().optional(),
 });
-
-export type BrowserAriaNode = z.infer<typeof axNodeSchema>;
 
 /** One rendered `- role "name" [ref=eN]` line, or a `- text: ...` leaf. */
 export interface BrowserAriaSnapshotLine {
@@ -156,6 +285,12 @@ export interface BrowserSnapshotArguments {
   readonly depth?: number | undefined;
   readonly filename?: string | undefined;
   readonly target?: string | undefined;
+}
+
+/** A capture's own options: the tool's arguments plus how many lines the tree walk renders. */
+export interface BrowserSnapshotCaptureOptions extends BrowserSnapshotArguments {
+  /** Lines rendered before the walk stops; defaults to `MAX_BROWSER_TOOL_SNAPSHOT_LINES`. */
+  readonly maxLines?: number | undefined;
 }
 
 export interface BrowserAriaSnapshotCapture {
@@ -202,41 +337,97 @@ const normalizeAriaName = (value: string): string =>
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;
 
-const axValueText = (value: z.infer<typeof axValueSchema> | undefined): string =>
+const axValueText = (value: BrowserAriaAxValue | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
 
-const AX_LEVEL = z.number();
-const AX_TRUTHY = z.union([z.literal(true), z.literal('mixed'), z.literal('true')]);
+type AxScalarValue = string | number | boolean | undefined;
+
+const isAxLevel = (value: AxScalarValue): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- CDP AX `level` is numeric when present; a primitive check avoids a per-node schema parse.
+  typeof value === 'number' && !Number.isNaN(value);
+
+const isAxTruthy = (value: AxScalarValue): boolean =>
+  value === true || value === 'mixed' || value === 'true';
 
 /** CDP accessibility properties rendered the way the scripting backend renders its `[level=..]`/`[disabled]` set. */
 const formatAxAttributes = (node: BrowserAriaNode): string => {
-  const properties = new Map<string, z.infer<typeof axValueSchema> | undefined>();
+  let level: AxScalarValue = undefined;
+  let disabled: AxScalarValue = undefined;
+  let checked: AxScalarValue = undefined;
+  let expanded: AxScalarValue = undefined;
+  let pressed: AxScalarValue = undefined;
+  let selected: AxScalarValue = undefined;
+  let focused: AxScalarValue = undefined;
 
   for (const property of node.properties ?? []) {
-    properties.set(property.name, property.value);
-  }
+    const value = property.value?.value;
 
-  const parts: string[] = [];
-  const level = AX_LEVEL.safeParse(properties.get('level')?.value);
-
-  if (level.success) {
-    parts.push(`[level=${String(level.data)}]`);
-  }
-
-  for (const [propertyName, renderedName] of [
-    ['disabled', 'disabled'],
-    ['checked', 'checked'],
-    ['expanded', 'expanded'],
-    ['pressed', 'pressed'],
-    ['selected', 'selected'],
-    ['focused', 'active'],
-  ] as const) {
-    if (AX_TRUTHY.safeParse(properties.get(propertyName)?.value).success) {
-      parts.push(`[${renderedName}]`);
+    switch (property.name) {
+      case 'level': {
+        level = value;
+        break;
+      }
+      case 'disabled': {
+        disabled = value;
+        break;
+      }
+      case 'checked': {
+        checked = value;
+        break;
+      }
+      case 'expanded': {
+        expanded = value;
+        break;
+      }
+      case 'pressed': {
+        pressed = value;
+        break;
+      }
+      case 'selected': {
+        selected = value;
+        break;
+      }
+      case 'focused': {
+        focused = value;
+        break;
+      }
+      default: {
+        break;
+      }
     }
   }
 
-  return parts.join('');
+  let attributes = '';
+
+  if (isAxLevel(level)) {
+    attributes += `[level=${String(level)}]`;
+  }
+
+  if (isAxTruthy(disabled)) {
+    attributes += '[disabled]';
+  }
+
+  if (isAxTruthy(checked)) {
+    attributes += '[checked]';
+  }
+
+  if (isAxTruthy(expanded)) {
+    attributes += '[expanded]';
+  }
+
+  if (isAxTruthy(pressed)) {
+    attributes += '[pressed]';
+  }
+
+  if (isAxTruthy(selected)) {
+    attributes += '[selected]';
+  }
+
+  if (isAxTruthy(focused)) {
+    attributes += '[active]';
+  }
+
+  return attributes;
 };
 
 const renderSnapshotLine = (line: BrowserAriaSnapshotLine): string => {
@@ -261,17 +452,20 @@ export const renderBrowserAriaSnapshot = (snapshot: BrowserAriaSnapshot): string
 
 /**
  * Render an `Accessibility.getFullAXTree` payload as a Playwright-shaped aria
- * snapshot. Ignored wrapper nodes are flattened (their children render at the
- * wrapper's depth); interactive nodes get `[ref=eN]` where N is the backend
- * node id, so a ref resolves to the same element on every snapshot until
- * navigation clears the session registry.
+ * snapshot. A node that prints no line (ignored, unnamed, or role-less) adds
+ * no level: its children render at its depth, so a line nests only under the
+ * printed lines above it, and `depth` counts printed levels as Playwright's
+ * does. Interactive nodes get `[ref=eN]` where N is the backend node id, so a
+ * ref resolves to the same element on every snapshot until navigation clears
+ * the session registry.
  */
 export const buildBrowserAriaSnapshot = (
   nodes: readonly BrowserAriaNode[],
   options: {
-    readonly boxForBackendNodeId?: (backendNodeId: number) => string | undefined;
     readonly depth?: number;
     readonly rootBackendNodeId?: number;
+    /** Lines rendered before the walk stops; a snapshot prints `MAX_BROWSER_TOOL_SNAPSHOT_LINES`, a search reads `MAX_BROWSER_TOOL_FIND_LINES`. */
+    readonly maxLines?: number;
   } = {}
 ): BrowserAriaSnapshot => {
   const byId = new Map<string, BrowserAriaNode>();
@@ -280,40 +474,59 @@ export const buildBrowserAriaSnapshot = (
     byId.set(node.nodeId, node);
   }
 
-  const childIds = new Set<string>();
+  let roots: BrowserAriaNode[] = [];
 
-  for (const node of nodes) {
-    for (const childId of node.childIds ?? []) {
-      childIds.add(childId);
+  if (options.rootBackendNodeId === undefined) {
+    const childIds = new Set<string>();
+
+    for (const node of nodes) {
+      for (const childId of node.childIds ?? []) {
+        childIds.add(childId);
+      }
     }
+
+    roots = nodes.filter(node => !childIds.has(node.nodeId));
+  } else {
+    let rootNode: BrowserAriaNode | undefined = undefined;
+
+    for (const node of nodes) {
+      if (node.backendDOMNodeId === options.rootBackendNodeId) {
+        rootNode = node;
+        break;
+      }
+    }
+
+    /**
+     * A target the tree does not contain (a hidden element a `DOM.querySelector`
+     * still matched) must render nothing, not the whole tree: an empty root list
+     * lets the caller raise its "no node for target" error, while the fallback
+     * belongs to the no-target case only.
+     */
+    roots = rootNode === undefined ? [] : [rootNode];
   }
-
-  const rootNode =
-    options.rootBackendNodeId === undefined
-      ? undefined
-      : nodes.find(node => node.backendDOMNodeId === options.rootBackendNodeId);
-
-  /**
-   * A target the tree does not contain (a hidden element a `DOM.querySelector`
-   * still matched) must render nothing, not the whole tree: an empty root list
-   * lets the caller raise its "no node for target" error, while the fallback
-   * belongs to the no-target case only.
-   */
-  const rootsFor = (): BrowserAriaNode[] => {
-    if (options.rootBackendNodeId === undefined) {
-      return nodes.filter(node => !childIds.has(node.nodeId));
-    }
-
-    return rootNode === undefined ? [] : [rootNode];
-  };
-  const roots = rootsFor();
 
   const lines: BrowserAriaSnapshotLine[] = [];
   const refs: BrowserToolRefEntry[] = [];
   let truncated = false;
 
+  const hasKnownChild = (node: BrowserAriaNode): boolean => {
+    const { childIds } = node;
+
+    if (childIds === undefined) {
+      return false;
+    }
+
+    for (const childId of childIds) {
+      if (byId.has(childId)) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
   const visit = (node: BrowserAriaNode, depth: number): void => {
-    if (lines.length >= MAX_BROWSER_TOOL_SNAPSHOT_LINES) {
+    if (lines.length >= (options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
       truncated = true;
 
       return;
@@ -329,41 +542,42 @@ export const buildBrowserAriaSnapshot = (
       refs.push({ backendNodeId, ref });
     }
 
-    const children = (node.childIds ?? []).flatMap(childId => {
-      const child = byId.get(childId);
-
-      return child === undefined ? [] : [child];
-    });
-    const ignored = node.ignored === true;
+    const { childIds, ignored } = node;
     const textRole = TEXT_ROLES.has(role);
+    const linesBefore = lines.length;
 
-    if (!ignored) {
+    if (ignored !== true) {
       if (textRole) {
-        if (name !== '' && children.length === 0) {
+        if (name !== '' && !hasKnownChild(node)) {
           lines.push({ depth, name, role: '', textLeaf: true });
         }
       } else if (role !== '' && (name !== '' || interactive)) {
-        const box =
-          ref !== undefined && backendNodeId !== undefined
-            ? options.boxForBackendNodeId?.(backendNodeId)
-            : undefined;
         lines.push({
           attributes: formatAxAttributes(node),
           depth,
           name,
           role,
-          ...(box === undefined ? {} : { box }),
           ...(ref === undefined ? {} : { ref }),
         });
       }
     }
 
-    if (options.depth !== undefined && depth >= options.depth) {
+    const childDepth = lines.length > linesBefore ? depth + 1 : depth;
+
+    if (options.depth !== undefined && childDepth > options.depth) {
       return;
     }
 
-    for (const child of children) {
-      visit(child, ignored ? depth : depth + 1);
+    if (childIds === undefined) {
+      return;
+    }
+
+    for (const childId of childIds) {
+      const child = byId.get(childId);
+
+      if (child !== undefined) {
+        visit(child, childDepth);
+      }
     }
   };
 
@@ -374,26 +588,142 @@ export const buildBrowserAriaSnapshot = (
   return { lines, refs, truncated };
 };
 
-/**
- * `browser_snapshot` boxes are viewport-relative CSS pixels, matching
- * `Element.getBoundingClientRect`. `DOM.getBoxModel` already reports
- * viewport-relative coordinates, so no scroll conversion is applied.
- */
-const readBoxes = async (
-  session: BrowserToolPageSession,
-  refs: readonly BrowserToolRefEntry[]
-): Promise<Map<number, string>> => {
-  const boxes = new Map<number, string>();
-  const backendNodeIds = refs.flatMap(entry =>
-    entry.backendNodeId === undefined ? [] : [entry.backendNodeId]
-  );
+interface BoxTarget {
+  readonly backendNodeId: number;
+  readonly ref: string;
+}
 
-  if (backendNodeIds.length === 0) {
-    return boxes;
+// eslint-disable-next-line max-params -- the four CDP box values stay explicit instead of allocating a rectangle wrapper per ref.
+const formatBox = (left: number, top: number, width: number, height: number): string =>
+  `box=${String(Math.round(left))},${String(Math.round(top))},${String(Math.round(width))},${String(Math.round(height))}`;
+
+interface SnapshotRectangle {
+  readonly height: number;
+  readonly top: number;
+  readonly width: number;
+  readonly left: number;
+}
+
+const resolveSnapshotRectangle = (
+  rectangle: z.infer<typeof domSnapshotRectangleSchema>
+): SnapshotRectangle | undefined => {
+  if (!Array.isArray(rectangle)) {
+    const { height, width, x: left, y: top } = rectangle;
+
+    return { height, left, top, width };
   }
 
+  const [left, top, width, height] = rectangle;
+
+  return left === undefined || top === undefined || width === undefined || height === undefined
+    ? undefined
+    : { height, left, top, width };
+};
+
+interface SnapshotBoxContext {
+  readonly backendNodeIds: readonly number[];
+  readonly boxesByBackend: Map<number, string>;
+}
+
+const recordSnapshotBox = (
+  context: SnapshotBoxContext,
+  nodeIndex: number | undefined,
+  rectangle: z.infer<typeof domSnapshotRectangleSchema> | undefined
+): void => {
+  if (nodeIndex === undefined || rectangle === undefined) {
+    return;
+  }
+
+  const { backendNodeIds, boxesByBackend } = context;
+  const backendNodeId = backendNodeIds[nodeIndex];
+  const bounds = resolveSnapshotRectangle(rectangle);
+
+  if (backendNodeId !== undefined && bounds !== undefined) {
+    boxesByBackend.set(
+      backendNodeId,
+      formatBox(bounds.left, bounds.top, bounds.width, bounds.height)
+    );
+  }
+};
+
+interface DomSnapshotBoxes {
+  readonly boxes: Map<string, string>;
+  readonly fallbackTargets: readonly BoxTarget[];
+}
+
+/**
+ * One `DOMSnapshot.captureSnapshot` call resolves every main-document layout
+ * box instead of fanning out one `DOM.getBoxModel` round-trip per ref. Layout
+ * bounds are already viewport-relative CSS pixels, matching the snapshot
+ * output. Targets absent from the main document's nodes — including nodes in
+ * child documents, since DOMSnapshot omits cross-origin documents — fall back
+ * to `DOM.getBoxModel`, while main-document nodes without a layout box
+ * (detached or hidden) stay unboxed. Returns undefined when the target does
+ * not support DOMSnapshot or its main document carries no usable layout data,
+ * letting the caller keep the per-ref fallback.
+ */
+const readDomSnapshotBoxes = async (
+  session: BrowserToolPageSession,
+  targets: readonly BoxTarget[]
+): Promise<DomSnapshotBoxes | undefined> => {
+  try {
+    const parsed = domSnapshotResultSchema.safeParse(
+      await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] })
+    );
+    const documents = parsed.success ? parsed.data.documents : undefined;
+
+    if (documents === undefined || documents.length === 0) {
+      return undefined;
+    }
+
+    const [mainDocument] = documents;
+
+    if (mainDocument === undefined) {
+      return undefined;
+    }
+
+    const { layout, nodes } = mainDocument;
+    const backendNodeIds = nodes?.backendNodeId;
+
+    if (layout === undefined || backendNodeIds === undefined) {
+      return undefined;
+    }
+
+    const boxesByBackend = new Map<number, string>();
+    const context: SnapshotBoxContext = { backendNodeIds, boxesByBackend };
+    const count = Math.min(layout.bounds.length, layout.nodeIndex.length);
+
+    for (let index = 0; index < count; index += 1) {
+      recordSnapshotBox(context, layout.nodeIndex[index], layout.bounds[index]);
+    }
+
+    const mainDocumentBackendNodeIds = new Set(backendNodeIds);
+    const boxes = new Map<string, string>();
+    const fallbackTargets: BoxTarget[] = [];
+
+    for (const target of targets) {
+      const box = boxesByBackend.get(target.backendNodeId);
+
+      if (box !== undefined) {
+        boxes.set(target.ref, box);
+      } else if (!mainDocumentBackendNodeIds.has(target.backendNodeId)) {
+        fallbackTargets.push(target);
+      }
+    }
+
+    return { boxes, fallbackTargets };
+  } catch {
+    return undefined;
+  }
+};
+
+const measureBoxes = async (
+  session: BrowserToolPageSession,
+  targets: readonly BoxTarget[],
+  boxes: Map<string, string>
+): Promise<void> => {
   const measured = await Promise.all(
-    backendNodeIds.map(async backendNodeId => {
+    targets.map(async ({ backendNodeId, ref }) => {
       try {
         const parsed = domBoxModelResultSchema.safeParse(
           await session.send('DOM.getBoxModel', { backendNodeId })
@@ -406,8 +736,8 @@ const readBoxes = async (
         }
 
         return [
-          backendNodeId,
-          `box=${String(Math.round(content[0] ?? 0))},${String(Math.round(content[1] ?? 0))},${String(Math.round(model.width ?? 0))},${String(Math.round(model.height ?? 0))}`,
+          ref,
+          formatBox(content[0] ?? 0, content[1] ?? 0, model.width ?? 0, model.height ?? 0),
         ] as const;
       } catch {
         // A node without a layout box (display:none, detached) simply has no box in the snapshot.
@@ -421,22 +751,103 @@ const readBoxes = async (
       boxes.set(entry[0], entry[1]);
     }
   }
+};
+
+/**
+ * `browser_snapshot` boxes are viewport-relative CSS pixels, matching
+ * `Element.getBoundingClientRect`. Prefer one `DOMSnapshot.captureSnapshot`
+ * round-trip; fall back to `DOM.getBoxModel` per ref when the target does not
+ * support it.
+ */
+const readBoxes = async (
+  session: BrowserToolPageSession,
+  refs: readonly BrowserToolRefEntry[]
+): Promise<Map<string, string>> => {
+  const boxes = new Map<string, string>();
+  const targets: BoxTarget[] = [];
+
+  for (const entry of refs) {
+    if (entry.backendNodeId !== undefined) {
+      targets.push({ backendNodeId: entry.backendNodeId, ref: entry.ref });
+    }
+  }
+
+  if (targets.length === 0) {
+    return boxes;
+  }
+
+  const snapshotBoxes = await readDomSnapshotBoxes(session, targets);
+
+  if (snapshotBoxes !== undefined) {
+    if (snapshotBoxes.fallbackTargets.length > 0) {
+      await measureBoxes(session, snapshotBoxes.fallbackTargets, snapshotBoxes.boxes);
+    }
+
+    return snapshotBoxes.boxes;
+  }
+
+  await measureBoxes(session, targets, boxes);
 
   return boxes;
 };
 
 /**
- * The page-injected DOM snapshot used when the CDP Accessibility domain is
- * unavailable. It follows the injected page-helper contract used by
- * `agent-workflow-runner.ts`: a self-contained function string evaluated in the
- * page, returning JSON. Refs are selector-backed here because no backend node
- * ids exist without CDP.
+ * Build the page-injected DOM accessibility walker used when the CDP
+ * Accessibility domain is unavailable. The CDP fallback asks for structured
+ * lines and JSON-stringifies the result; the scripting backend asks for
+ * rendered lines with iframe placeholders and ref numbering from `refStart`.
+ * Visibility, roles, names, attributes, selectors and printed-ancestor depth
+ * live here once so the two backends cannot drift.
  */
-const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
-  var maxLines = options.maxLines;
+export const buildDomAriaSnapshotFunction = ({
+  format,
+  iframePlaceholders,
+}: {
+  readonly format: 'rendered' | 'structured';
+  readonly iframePlaceholders: boolean;
+}): string => {
+  const iframeLine =
+    format === 'rendered'
+      ? "lines.push('  '.repeat(depth) + '- iframe [ref=' + frameRef + ']');"
+      : "lines.push({ depth: depth, name: '', ref: frameRef, role: 'iframe' });";
+  const iframeBranch = iframePlaceholders
+    ? `if (element.localName === 'iframe' || element.localName === 'frame') {
+      var frameRef = refFor(element);
+      frames.push({ depth: depth, line: lines.length, owner: owners.indexOf(element), ref: frameRef });
+      ${iframeLine}
+      return;
+    }
+    `
+    : '';
+  const printedLine =
+    format === 'structured'
+      ? `var line = { attributes: attributes, depth: depth, name: name, role: role };
+      if (box !== '') { line.box = box; }
+      if (ref !== undefined) { line.ref = ref; }
+      lines.push(line);`
+      : `var quoted = name === '' ? '' : ' "' + name.split('"').join('') + '"';
+      var refPart = ref === undefined ? '' : ' [ref=' + ref + ']';
+      var boxPart = box === '' ? '' : ' [' + box + ']';
+      lines.push('  '.repeat(depth) + '- ' + role + quoted + refPart + attributes + boxPart);`;
+  const textLeafLine =
+    format === 'structured'
+      ? `lines.push({ depth: depth, name: name, role: '', textLeaf: true });`
+      : `lines.push('  '.repeat(depth) + '- text: ' + name);`;
+  const resultExpression =
+    format === 'structured'
+      ? 'JSON.stringify({ lines: lines, refs: refs, truncated: truncated });'
+      : '{ frames: frames, lines: lines, nextRef: nextRef, refs: refs, truncated: truncated };';
+  const ownersExpression = iframePlaceholders
+    ? "Array.prototype.slice.call(document.querySelectorAll('iframe, frame'))"
+    : '[]';
+
+  return `function (options) {
+  var maxLines = typeof options.maxLines === 'number' ? options.maxLines : null;
   var maxDepth = typeof options.depth === 'number' ? options.depth : null;
   var withBoxes = options.boxes === true;
   var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
+  var maxNameLength = typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)};
+  var refStart = typeof options.refStart === 'number' ? options.refStart : 0;
   var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
   var ROLE_BY_TAG = {
     a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading',
@@ -445,43 +856,76 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     th: 'columnheader', tr: 'row', ul: 'list'
   };
   var INPUT_ROLES = { button: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', reset: 'button', search: 'searchbox', submit: 'button' };
+  var ownRole = function (roles, key) {
+    return Object.prototype.hasOwnProperty.call(roles, key) ? roles[key] : '';
+  };
   var lines = [];
   var refs = [];
-  var counter = 0;
+  var nextRef = refStart;
   var truncated = false;
+  var owners = ${ownersExpression};
+  var frames = [];
   var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/gu, ' ').trim(); };
+  var visible = function (element) {
+    if (element.getAttribute('aria-hidden') === 'true') { return false; }
+    var style = window.getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  };
   var roleOf = function (element) {
     var explicit = collapse(element.getAttribute('role'));
     if (explicit !== '') { return explicit; }
     var tag = element.tagName.toLowerCase();
     if (tag === 'input') {
-      return INPUT_ROLES[(element.getAttribute('type') || 'text').toLowerCase()] || 'textbox';
+      var type = (element.getAttribute('type') || 'text').toLowerCase();
+      return ownRole(INPUT_ROLES, type) || 'textbox';
     }
-    return ROLE_BY_TAG[tag] || '';
+    return ownRole(ROLE_BY_TAG, tag);
   };
-  var nameOf = function (element) {
-    var candidates = [
-      element.getAttribute('aria-label'), element.getAttribute('alt'), element.getAttribute('placeholder'),
-      element.value, element.textContent
-    ];
-    for (var index = 0; index < candidates.length; index++) {
-      var candidate = collapse(candidates[index]);
-      if (candidate !== '') { return candidate.slice(0, options.maxNameLength); }
+  var textOf = function (element) { return collapse(element.textContent); };
+  var labelOf = function (element) {
+    var labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy !== null && labelledBy.trim() !== '') {
+      var named = labelledBy.trim().split(/\\s+/u).map(function (id) { return document.getElementById(id); }).filter(function (node) { return node !== null; }).map(textOf).join(' ').trim();
+      if (named !== '') { return named; }
     }
-    return '';
+    var labels = element.labels ? Array.prototype.slice.call(element.labels) : [];
+    return labels.map(function (label) {
+      var copy = label.cloneNode(true);
+      Array.prototype.forEach.call(copy.querySelectorAll('input, select, textarea, button'), function (control) { control.remove(); });
+      return textOf(copy);
+    }).filter(function (text) { return text !== ''; }).join(' ');
+  };
+  var accessibleNameOf = function (element) {
+    var labelled = collapse(element.getAttribute('aria-label'));
+    if (labelled !== '') { return labelled.slice(0, maxNameLength); }
+    var fromLabel = collapse(labelOf(element));
+    if (fromLabel !== '') { return fromLabel.slice(0, maxNameLength); }
+    var alt = collapse(element.getAttribute('alt'));
+    if (alt !== '') { return alt.slice(0, maxNameLength); }
+    var tag = element.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      var type = (element.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return collapse(element.value).slice(0, maxNameLength); }
+      var placeholder = collapse(element.getAttribute('placeholder'));
+      if (placeholder !== '') { return placeholder.slice(0, maxNameLength); }
+      var title = element.getAttribute('title');
+      return title === null ? '' : collapse(title).slice(0, maxNameLength);
+    }
+    return textOf(element).slice(0, maxNameLength);
   };
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
-    while (node && node.nodeType === 1 && parts.length < 10) {
-      var part = node.tagName.toLowerCase();
-      if (node.id) { parts.unshift(part + '#' + node.id); break; }
+    while (node !== null && node.nodeType === 1) {
+      var tag = node.tagName.toLowerCase();
       var parent = node.parentElement;
-      if (parent) {
-        var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
-        if (siblings.length > 1) { part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')'; }
+      if (parent === null) {
+        parts.unshift(tag);
+        break;
       }
-      parts.unshift(part);
+      var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
+      var position = siblings.indexOf(node) + 1;
+      parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
       node = parent;
     }
     return parts.join(' > ');
@@ -500,41 +944,46 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     if (document.activeElement === element) { parts.push('[active]'); }
     return parts.join('');
   };
-  var visible = function (element) {
-    var style = window.getComputedStyle(element);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+  var refFor = function (element) {
+    nextRef += 1;
+    var ref = 'e' + nextRef;
+    refs.push({ ref: ref, selector: selectorOf(element) });
+    return ref;
   };
   var walk = function (element, depth) {
-    if (lines.length >= maxLines) { truncated = true; return; }
+    if (maxLines !== null && lines.length >= maxLines) { truncated = true; return; }
     if (maxDepth !== null && depth > maxDepth) { return; }
     if (!visible(element)) { return; }
-    var role = roleOf(element);
-    var name = nameOf(element);
+    ${iframeBranch}var role = roleOf(element);
+    var name = accessibleNameOf(element);
     var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
-    var ref;
-    if (interactive) {
-      counter += 1;
-      ref = 'e' + counter;
-      refs.push({ ref: ref, selector: selectorOf(element) });
-    }
-    var children = Array.prototype.filter.call(element.children, visible);
-    if (role === '' && name !== '' && children.length === 0) {
-      lines.push({ depth: depth, name: name, role: '', textLeaf: true });
-    } else if (role !== '' && (name !== '' || interactive)) {
-      var line = { attributes: attributesOf(element), depth: depth, name: name, role: role };
-      if (ref !== undefined) { line.ref = ref; }
+    var ref = interactive ? refFor(element) : undefined;
+    var attributes = attributesOf(element);
+    var children = element.children;
+    var linesBefore = lines.length;
+    if (role !== '' && (name !== '' || interactive)) {
+      var box = '';
       if (withBoxes) {
         var rect = element.getBoundingClientRect();
-        line.box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+        box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
       }
-      lines.push(line);
+      ${printedLine}
+    } else if (role === '' && name !== '' && children.length === 0) {
+      ${textLeafLine}
     }
-    for (var index = 0; index < element.children.length; index++) { walk(element.children[index], depth + 1); }
+    var childDepth = lines.length > linesBefore ? depth + 1 : depth;
+    for (var index = 0; index < children.length; index++) { walk(children[index], childDepth); }
   };
-  var root = rootSelector === null ? (document.body || document.documentElement) : document.querySelector(rootSelector);
+  var root = options.root || (rootSelector === null ? (document.body || document.documentElement) : document.querySelector(rootSelector));
   if (root) { walk(root, 0); }
-  return JSON.stringify({ lines: lines, refs: refs, truncated: truncated });
+  return ${resultExpression}
 }`;
+};
+
+const DOM_ARIA_SNAPSHOT_FUNCTION = buildDomAriaSnapshotFunction({
+  format: 'structured',
+  iframePlaceholders: false,
+});
 
 const buildDomSnapshotExpression = (options: {
   readonly boxes?: boolean;
@@ -560,13 +1009,14 @@ const captureDomAriaSnapshot = async (
   options: {
     readonly boxes?: boolean;
     readonly depth?: number;
+    readonly maxLines?: number;
     readonly rootSelector?: string;
   }
 ): Promise<BrowserAriaSnapshot> => {
   const result = await readRuntimeEvaluateValue(
     session,
     buildDomSnapshotExpression({
-      maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+      maxLines: options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES,
       maxNameLength: MAX_BROWSER_TOOL_NAME_LENGTH,
       ...(options.boxes === undefined ? {} : { boxes: options.boxes }),
       ...(options.depth === undefined ? {} : { depth: options.depth }),
@@ -603,11 +1053,21 @@ const captureDomAriaSnapshot = async (
   return { lines, refs, truncated: parsed.data.truncated === true };
 };
 
-const resolveTargetBackendNodeId = async (
+interface ResolvedSnapshotTarget {
+  readonly backendNodeId: number;
+  readonly selector?: string;
+}
+
+/** Resolves a target once for both the accessibility tree and the DOM fallback. */
+const resolveSnapshotTarget = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<number> => {
+): Promise<ResolvedSnapshotTarget> => {
   const resolved = await session.resolveTarget(target);
+
+  if (resolved?.kind === 'ambiguous') {
+    throw new Error(ambiguousSelectorError(resolved.matches));
+  }
 
   if (resolved === undefined) {
     throw new Error(
@@ -616,7 +1076,7 @@ const resolveTargetBackendNodeId = async (
   }
 
   if (resolved.kind === 'ref') {
-    return resolved.backendNodeId;
+    return { backendNodeId: resolved.backendNodeId };
   }
 
   const parsed = domDescribeNodeResultSchema.safeParse(
@@ -630,23 +1090,17 @@ const resolveTargetBackendNodeId = async (
     );
   }
 
-  return backendNodeId;
+  return { backendNodeId, selector: resolved.selector };
 };
 
-/** The fallback walker keys off a selector, so a target must resolve to one. */
-const resolveTargetSelector = async (
+/** Resolves a snapshot target to its CDP backend node id (a ref already carries it). */
+export const resolveTargetBackendNodeId = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<string> => {
-  const resolved = await session.resolveTarget(target);
+): Promise<number> => {
+  const resolved = await resolveSnapshotTarget(session, target);
 
-  if (resolved !== undefined && resolved.kind === 'selector') {
-    return resolved.selector;
-  }
-
-  throw new Error(
-    `Target "${target}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
-  );
+  return resolved.backendNodeId;
 };
 
 /**
@@ -657,22 +1111,20 @@ const resolveTargetSelector = async (
  */
 const captureAxTreeSnapshot = async (
   session: BrowserToolPageSession,
-  options: BrowserSnapshotArguments,
+  options: BrowserSnapshotCaptureOptions,
   rootBackendNodeId: number | undefined
 ): Promise<BrowserAriaSnapshot | undefined> => {
   try {
-    const parsed = fullAxTreeResultSchema.safeParse(
-      await session.send('Accessibility.getFullAXTree')
-    );
-    const nodes = parsed.success ? (parsed.data.nodes ?? []) : [];
+    const nodes = decodeFullAxTreeNodes(await session.send('Accessibility.getFullAXTree'));
 
-    if (nodes.length === 0) {
+    if (nodes === undefined || nodes.length === 0) {
       return undefined;
     }
 
     const treeOptions = {
       ...(options.depth === undefined ? {} : { depth: options.depth }),
       ...(rootBackendNodeId === undefined ? {} : { rootBackendNodeId }),
+      ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
     };
     const initial = buildBrowserAriaSnapshot(nodes, treeOptions);
 
@@ -687,11 +1139,17 @@ const captureAxTreeSnapshot = async (
     }
 
     const boxes = await readBoxes(session, initial.refs);
+    const lines = [...initial.lines];
 
-    return buildBrowserAriaSnapshot(nodes, {
-      ...treeOptions,
-      boxForBackendNodeId: backendNodeId => boxes.get(backendNodeId),
-    });
+    for (const [index, line] of lines.entries()) {
+      const box = line.ref === undefined ? undefined : boxes.get(line.ref);
+
+      if (box !== undefined) {
+        lines[index] = { ...line, box };
+      }
+    }
+
+    return { ...initial, lines };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('The accessibility tree has no node')) {
       throw error;
@@ -709,33 +1167,44 @@ const captureAxTreeSnapshot = async (
  */
 export const captureBrowserAriaSnapshot = async (
   session: BrowserToolPageSession,
-  options: BrowserSnapshotArguments
+  options: BrowserSnapshotCaptureOptions,
+  registration: { readonly mergeRefs?: boolean } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
-  const rootBackendNodeId =
-    options.target === undefined || options.target === ''
-      ? undefined
-      : await resolveTargetBackendNodeId(session, options.target);
-  const snapshot = await captureAxTreeSnapshot(session, options, rootBackendNodeId);
+  const target = options.target === undefined || options.target === '' ? undefined : options.target;
+  const resolvedTarget =
+    target === undefined ? undefined : await resolveSnapshotTarget(session, target);
+  const snapshot = await captureAxTreeSnapshot(session, options, resolvedTarget?.backendNodeId);
 
-  const resolvedSnapshot =
-    snapshot ??
-    (await captureDomAriaSnapshot(session, {
+  let resolvedSnapshot = snapshot;
+
+  if (resolvedSnapshot === undefined) {
+    const rootSelector = target === undefined ? undefined : resolvedTarget?.selector;
+
+    if (target !== undefined && rootSelector === undefined) {
+      throw new Error(
+        `Target "${target}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
+      );
+    }
+
+    resolvedSnapshot = await captureDomAriaSnapshot(session, {
       ...(options.boxes === undefined ? {} : { boxes: options.boxes }),
       ...(options.depth === undefined ? {} : { depth: options.depth }),
-      ...(options.target === undefined || options.target === ''
-        ? {}
-        : { rootSelector: await resolveTargetSelector(session, options.target) }),
-    }));
+      ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
+      ...(rootSelector === undefined ? {} : { rootSelector }),
+    });
+  }
 
-  const targeted = options.target !== undefined && options.target !== '';
-  session.registerRefs(resolvedSnapshot.refs, { merge: targeted });
+  const targeted = target !== undefined;
+  session.registerRefs(resolvedSnapshot.refs, {
+    merge: targeted || registration.mergeRefs === true,
+  });
 
   const body =
     resolvedSnapshot.lines.length === 0
       ? '(no accessibility nodes)'
       : renderBrowserAriaSnapshot(resolvedSnapshot);
   const text = resolvedSnapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
     : body;
 
   return {
@@ -744,16 +1213,6 @@ export const captureBrowserAriaSnapshot = async (
     text: boundBrowserToolText(text),
     truncated: resolvedSnapshot.truncated,
   };
-};
-
-/** Reads the tab's visible text; shared by `browser_wait_for`. */
-export const readPageText = async (session: BrowserToolPageSession): Promise<string> => {
-  const text = await readPageString(
-    session,
-    '(document.body && document.body.innerText) || (document.body && document.body.textContent) || ""'
-  );
-
-  return text ?? '';
 };
 
 /** Evaluates an expression in the page and returns its value when it is a string. */
@@ -765,6 +1224,17 @@ export const readPageString = async (
   const asString = runtimeValueStringSchema.safeParse(result?.value);
 
   return asString.success ? asString.data : undefined;
+};
+
+/** Evaluates an expression in the page and returns its value when it is a boolean. */
+export const readPageBoolean = async (
+  session: BrowserToolPageSession,
+  expression: string
+): Promise<boolean | undefined> => {
+  const result = await readRuntimeEvaluateValue(session, expression);
+  const asBoolean = runtimeValueBooleanSchema.safeParse(result?.value);
+
+  return asBoolean.success ? asBoolean.data : undefined;
 };
 
 /**

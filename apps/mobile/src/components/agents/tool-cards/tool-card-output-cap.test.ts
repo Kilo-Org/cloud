@@ -16,7 +16,14 @@ import { TodoToolCardBody } from './todo-tool-card';
 import { WebSearchToolCardBody } from './web-search-tool-card';
 import { prepareMonoScrollContent } from '../mono-scroll-block-model';
 
-vi.mock('react-native', () => ({ View: 'View', TextInput: 'TextInput' }));
+vi.mock('react-native', () => ({
+  I18nManager: { isRTL: false },
+  // `SelectableText` renders its read-only `TextInput` on iOS only; the walker
+  // below invokes it directly, so the mock names the platform it assumes.
+  Platform: { OS: 'ios' },
+  View: 'View',
+  TextInput: 'TextInput',
+}));
 vi.mock('react-i18next', async importOriginal => {
   const actual = await importOriginal<typeof ReactI18next>();
   return {

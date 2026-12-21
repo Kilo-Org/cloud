@@ -1,10 +1,19 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
+import { stsBundle } from './sts-bundle-fixture';
+import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
-const TEST_CLIENT_SECRET = 'test-client-secret-value';
+beforeEach(() => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function makeWriteDataPointSpy() {
   return { writeDataPoint: vi.fn() };
@@ -41,9 +50,12 @@ function makeAlertConfigDOMock(): Env['ALERT_CONFIG_DO'] {
 
 function makeTestEnv(overrides?: Partial<Env>): Env {
   return {
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: {
-      get: async () => TEST_CLIENT_SECRET,
-    } as SecretsStoreSecret,
+    ...STS_ENV,
+    STS: stsBundle({
+      CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
+      O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
+      O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',
+    }),
     O11Y_API_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
     O11Y_SESSION_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
     API_METRICS_STREAM: makePipelineSpy() as unknown as Env['API_METRICS_STREAM'],
@@ -52,13 +64,6 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
     ALERT_CONFIG_DO: makeAlertConfigDOMock(),
     O11Y_CF_ACCOUNT_ID: 'test-account-id' as never,
     O11Y_API_BASE_URL: 'https://api.kilo.ai',
-    O11Y_CF_AE_API_TOKEN: { get: async () => 'test-ae-token' } as SecretsStoreSecret,
-    O11Y_SLACK_WEBHOOK_PAGE: {
-      get: async () => 'https://hooks.slack.com/test-page',
-    } as SecretsStoreSecret,
-    O11Y_SLACK_WEBHOOK_TICKET: {
-      get: async () => 'https://hooks.slack.com/test-ticket',
-    } as SecretsStoreSecret,
     ...overrides,
   };
 }
@@ -97,6 +102,20 @@ async function workerFetch(request: Request, env: Env, ctx: ExecutionContext): P
   return instance.fetch(request);
 }
 
+/**
+ * Capture the promises the worker schedules with waitUntil, so a test can settle the
+ * background export write itself.
+ */
+function trackWaitUntil(ctx: ExecutionContext): Promise<unknown>[] {
+  const scheduled: Promise<unknown>[] = [];
+  const waitUntil = ctx.waitUntil.bind(ctx);
+  ctx.waitUntil = promise => {
+    scheduled.push(promise);
+    waitUntil(promise);
+  };
+  return scheduled;
+}
+
 describe('o11y worker', () => {
   it('accepts valid /ingest/api-metrics and returns 204', async () => {
     const env = makeTestEnv();
@@ -104,7 +123,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 429 })),
     });
@@ -120,7 +139,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider: ' custom-public.v2_beta ' })),
     });
@@ -143,7 +162,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider })),
     });
@@ -166,7 +185,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 200 })),
     });
@@ -207,6 +226,37 @@ describe('o11y worker', () => {
     ]);
   });
 
+  it('returns 204 and logs a rejected Pipeline send for api metrics', async () => {
+    const pipelineSpy = makePipelineSpy();
+    pipelineSpy.send.mockRejectedValueOnce(new Error('stream unavailable after 120s'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = makeTestEnv({
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(makeValidApiMetricsBody()),
+    });
+
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const response = await workerFetch(request, env, ctx);
+    expect(response.status).toBe(204);
+    expect(scheduled).toHaveLength(1);
+    await Promise.all(scheduled);
+
+    expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
+      event: 'o11y_metrics_export_failed',
+      stream: 'api_metrics',
+      durationMs: expect.any(Number),
+      errorClass: 'Error',
+    });
+  });
+
   it('defaults inferenceProvider to empty string', async () => {
     const aeSpy = makeWriteDataPointSpy();
     const env = makeTestEnv({ O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
@@ -216,7 +266,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(body),
     });
@@ -238,7 +288,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 500 })),
     });
@@ -266,7 +316,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify({}),
     });
@@ -309,6 +359,167 @@ describe('session metrics RPC', () => {
       ingestVersion: 1,
     };
   }
+
+  it('resolves after the Analytics Engine write without waiting for the Pipeline send', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    let finishSend!: () => void;
+    pipelineSpy.send.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishSend = resolve;
+        })
+    );
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const instance = new Worker(ctx, env);
+
+    // This await returns while the send is still pending; it would hang if the RPC waited
+    // for the Pipeline write.
+    await expect(instance.ingestSessionMetrics(makeValidSessionMetrics())).resolves.toBeUndefined();
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(scheduled).toHaveLength(1);
+
+    finishSend();
+    await Promise.all(scheduled);
+    expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({
+      platform: 'cli',
+      kilo_user_id: 'user_123',
+    });
+  });
+
+  it('does not reject the RPC when the Pipeline send rejects, and logs it without identifiers', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    pipelineSpy.send.mockRejectedValueOnce(new TypeError('stream unavailable after 120s'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const instance = new Worker(ctx, env);
+
+    await expect(instance.ingestSessionMetrics(makeValidSessionMetrics())).resolves.toBeUndefined();
+    expect(scheduled).toHaveLength(1);
+    await Promise.all(scheduled);
+
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
+    expect(JSON.parse(errorLog.mock.calls[0][0] as string)).toMatchObject({
+      event: 'o11y_metrics_export_failed',
+      stream: 'session_metrics',
+      durationMs: expect.any(Number),
+      errorClass: 'TypeError',
+    });
+    const logged = errorLog.mock.calls.map(([line]) => String(line)).join('\n');
+    for (const privateValue of [
+      'user_123',
+      'org_456',
+      'ses_01234567890123456789012345',
+      'stream unavailable after 120s',
+    ]) {
+      expect(logged).not.toContain(privateValue);
+    }
+  });
+
+  it('replaces an identifier-shaped error name with a generic error class', async () => {
+    const pipelineSpy = makePipelineSpy();
+    const sendError = new Error('stream unavailable');
+    sendError.name = 'ses_01234567890123456789012345';
+    pipelineSpy.send.mockRejectedValueOnce(sendError);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = makeTestEnv({
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const instance = new Worker(ctx, env);
+
+    await instance.ingestSessionMetrics(makeValidSessionMetrics());
+    await Promise.all(scheduled);
+
+    const line = String(errorLog.mock.calls[0][0]);
+    expect(JSON.parse(line)).toMatchObject({
+      event: 'o11y_metrics_export_failed',
+      stream: 'session_metrics',
+      errorClass: 'Error',
+    });
+    expect(line).not.toContain('ses_01234567890123456789012345');
+  });
+
+  it('logs a slow Pipeline send with its duration and no identifiers', async () => {
+    const pipelineSpy = makePipelineSpy();
+    let finishSend!: () => void;
+    pipelineSpy.send.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishSend = resolve;
+        })
+    );
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = makeTestEnv({
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const instance = new Worker(ctx, env);
+
+    await instance.ingestSessionMetrics(makeValidSessionMetrics());
+    now += 30_000;
+    finishSend();
+    await Promise.all(scheduled);
+
+    expect(JSON.parse(warnLog.mock.calls[0][0] as string)).toEqual({
+      event: 'o11y_metrics_export_slow',
+      stream: 'session_metrics',
+      durationMs: 30_000,
+    });
+  });
+
+  it('logs a slow Pipeline send that is still pending at the threshold, once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const pipelineSpy = makePipelineSpy();
+      let finishSend!: () => void;
+      pipelineSpy.send.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishSend = resolve;
+          })
+      );
+      const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const env = makeTestEnv({
+        SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+      });
+      const ctx = createExecutionContext();
+      const scheduled = trackWaitUntil(ctx);
+      const instance = new Worker(ctx, env);
+
+      await instance.ingestSessionMetrics(makeValidSessionMetrics());
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(JSON.parse(warnLog.mock.calls[0][0] as string)).toEqual({
+        event: 'o11y_metrics_export_slow',
+        stream: 'session_metrics',
+        durationMs: 5_000,
+      });
+      expect(scheduled).toHaveLength(1);
+
+      finishSend();
+      await Promise.all(scheduled);
+      expect(warnLog).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('writes session metrics to Analytics Engine and Pipeline', async () => {
     const aeSpy = makeWriteDataPointSpy();

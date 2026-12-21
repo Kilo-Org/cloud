@@ -1,27 +1,43 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Hono, type Hono as HonoType } from 'hono';
 import {
   ModelIdSchema,
   parseModelId,
   queryErrorRateBaseline,
+  queryErrorRates,
   queryTtfbBaseline,
+  queryTtfbExceedRatesByThresholds,
 } from '../src/alerting/query';
 import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import type { AeQueryEnv } from '../src/alerting/query';
 import type { Env } from '../src/index';
+import { stsBundle } from './sts-bundle-fixture';
+import { STS_ENV, o11yBearer, stsJwks, stsOnlyFetch } from './sts-request-auth';
 
 function makeAeEnv(): AeQueryEnv {
   return {
+    ...STS_ENV,
     O11Y_CF_ACCOUNT_ID: 'test-account-id',
-    O11Y_CF_AE_API_TOKEN: { get: async () => 'test-ae-token' },
-  } as unknown as AeQueryEnv;
+    STS: stsBundle({ CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token' }),
+  };
 }
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 let lastSqlBody = '';
 
 function mockAeResponse(data: unknown[]): ReturnType<typeof vi.fn> {
-  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-    lastSqlBody = String(init?.body ?? '');
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const jwks = await stsJwks(input);
+    if (jwks) return jwks;
+    lastSqlBody = typeof init?.body === 'string' ? init.body : '';
     return new Response(JSON.stringify({ data }), { status: 200 });
   });
 }
@@ -93,6 +109,152 @@ describe('baseline query builders', () => {
     expect(lastSqlBody).toContain("'openai/gpt-4o-mini'");
     fetchSpy.mockRestore();
   });
+
+  it('queryErrorRateBaseline returns null when the baseline row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: 10,
+        weighted_errors_1d: 'not-a-number',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toBeNull();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbBaseline returns a zero-filled baseline when the row is malformed', async () => {
+    const fetchSpy = mockAeResponse([
+      { p50_ttfb: 'bad', p95_ttfb: 200, p99_ttfb: 300, weighted_total: 5 },
+    ]);
+    const row = await queryTtfbBaseline('openai/gpt-4o-mini', makeAeEnv());
+
+    expect(row).toEqual({
+      p50_ttfb_3d: 0,
+      p95_ttfb_3d: 0,
+      p99_ttfb_3d: 0,
+      weighted_total_3d: 0,
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRateBaseline parses decimal numeric strings', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        weighted_total_1d: '10.5',
+        weighted_errors_1d: '1.25',
+        weighted_total_3d: 20,
+        weighted_errors_3d: 2,
+        weighted_total_7d: 30,
+        weighted_errors_7d: 3,
+      },
+    ]);
+    const row = await queryErrorRateBaseline('anthropic/claude-sonnet-4.5', makeAeEnv());
+
+    expect(row).toEqual({
+      weighted_total_1d: 10.5,
+      weighted_errors_1d: 1.25,
+      weighted_total_3d: 20,
+      weighted_errors_3d: 2,
+      weighted_total_7d: 30,
+      weighted_errors_7d: 3,
+    });
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('model-filtered alert queries', () => {
+  it('queryErrorRates emits a deduplicated IN predicate for multiple models', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'gpt-4o', 'gpt-4']);
+
+    expect(rows).toEqual([]);
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody.match(/blob2 IN/g)).toHaveLength(1);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates emits an equality predicate for one model', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4']);
+
+    expect(lastSqlBody).toContain("AND blob2 = 'gpt-4'");
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates leaves the SQL unfiltered when models is omitted', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryErrorRates(5, 1, makeAeEnv());
+
+    expect(lastSqlBody).not.toContain('blob2 =');
+    expect(lastSqlBody).not.toContain('blob2 IN');
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates returns [] without fetching when models is empty', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const rows = await queryErrorRates(5, 1, makeAeEnv(), undefined, []);
+
+    expect(rows).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryErrorRates rejects an invalid model id before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(
+      queryErrorRates(5, 1, makeAeEnv(), undefined, ['gpt-4', 'bad model'])
+    ).rejects.toThrow('Invalid model id');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRatesByThresholds combines threshold predicates into one query', async () => {
+    const fetchSpy = mockAeResponse([]);
+
+    await queryTtfbExceedRatesByThresholds(
+      5,
+      1,
+      new Map([
+        [2000, ['gpt-4']],
+        [1000, ['gpt-4o', 'gpt-4']],
+      ]),
+      makeAeEnv()
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(lastSqlBody).toContain("(blob2 = 'gpt-4' AND double1 > 2000)");
+    expect(lastSqlBody).toContain("(blob2 = 'gpt-4o' AND double1 > 1000)");
+    expect(lastSqlBody).toContain("AND blob2 IN ('gpt-4', 'gpt-4o')");
+    expect(lastSqlBody.match(/double1 >/g)).toHaveLength(2);
+    fetchSpy.mockRestore();
+  });
+
+  it('queryTtfbExceedRatesByThresholds validates thresholds and models before fetching', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[Number.NaN, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[0, ['gpt-4']]], makeAeEnv())
+    ).rejects.toThrow('Invalid TTFB threshold');
+    await expect(
+      queryTtfbExceedRatesByThresholds(5, 1, [[1000, ['bad model']]], makeAeEnv())
+    ).rejects.toThrow('Invalid model id');
+    await expect(queryTtfbExceedRatesByThresholds(5, 1, [], makeAeEnv())).resolves.toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });
 
 describe('baseline route validation', () => {
@@ -104,12 +266,12 @@ describe('baseline route validation', () => {
 
   function makeRouteEnv(): Env {
     return {
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: {
-        get: async () => 'test-admin-token',
-      },
+      ...STS_ENV,
       O11Y_CF_ACCOUNT_ID: 'test-account-id',
-      O11Y_CF_AE_API_TOKEN: { get: async () => 'test-ae-token' },
-    } as unknown as Env;
+      STS: stsBundle({
+        CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
+      }),
+    };
   }
 
   async function get(url: string): Promise<Response> {
@@ -117,9 +279,10 @@ describe('baseline route validation', () => {
     return app.request(
       url,
       {
-        headers: { 'X-O11Y-ADMIN-TOKEN': 'test-admin-token' },
+        headers: { authorization: `Bearer ${await o11yBearer('alertingRead')}` },
       },
-      makeRouteEnv()
+      makeRouteEnv(),
+      { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
     );
   }
 

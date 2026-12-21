@@ -1,14 +1,23 @@
-import { runInDurableObject } from 'cloudflare:test';
-import { eq } from 'drizzle-orm';
+import { runInDurableObject, SELF } from 'cloudflare:test';
+import {
+  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
+  SESSION_TRANSCRIPT_TOKEN_ISSUER,
+  SESSION_TRANSCRIPT_TOKEN_SCHEME,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { SignJWT } from 'jose';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
+import { AUTH_CLOCK_SKEW_SECONDS } from '../../src/auth';
 import { session, sessionRoles } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
+import { createSession } from '../../src/dos/session-sync/session';
 import { errorBodySchema, sessionStateSchema, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { sessionSyncTestSecrets } from '../sts-secrets';
 
 async function setup() {
   const organizationID = crypto.randomUUID();
@@ -39,6 +48,42 @@ async function expectDenied(response: Response) {
   expect(response.status).toBe(403);
   expect(errorBodySchema.parse(await response.json()).error.code).toBe('creator_mismatch');
 }
+
+it('accepts a session-scoped web transcript credential for reads only and checks the creator ACL', async () => {
+  const { owner, other, id, hash } = await setup();
+  const token = (user: Principal, ttl = 60, iat = Math.floor(Date.now() / 1000)) =>
+    new SignJWT({ sessionID: id, organizationID: user.tenant.id, env: testEnv.ENVIRONMENT })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
+      .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
+      .setSubject(user.userID)
+      .setIssuedAt(iat)
+      .setExpirationTime(iat + ttl)
+      .sign(new TextEncoder().encode(sessionSyncTestSecrets.NEXTAUTH_SECRET));
+  const path = `/v1/sessions/${id}`;
+  const read = (path: string, token: string, method = 'GET') =>
+    SELF.fetch(`https://session-sync.test${path}`, {
+      method,
+      headers: { authorization: `${SESSION_TRANSCRIPT_TOKEN_SCHEME} ${token}` },
+    });
+  const credential = await token(owner);
+  expect((await read(path, credential)).status).toBe(200);
+  expect((await read(`${path}/entities?revision=1`, credential)).status).toBe(200);
+  expect((await read(`${path}/blobs/${hash}`, credential)).status).toBe(200);
+  expect((await read(path, credential, 'DELETE')).status).toBe(403);
+  expect((await read(`${path}/batches`, credential, 'POST')).status).toBe(403);
+  expect((await read('/v1/auth/exchange', credential, 'POST')).status).toBe(401);
+  expect((await read(`/v1/sessions/${newSessionID()}`, credential)).status).toBe(401);
+  expect((await read(path, await token(owner, 120))).status).toBe(401);
+  const now = Math.floor(Date.now() / 1000);
+  expect((await read(path, await token(owner, 60, now + AUTH_CLOCK_SKEW_SECONDS))).status).toBe(
+    200
+  );
+  expect(
+    (await read(path, await token(owner, 60, now + AUTH_CLOCK_SKEW_SECONDS + 30))).status
+  ).toBe(401);
+  await expectDenied(await read(path, await token(other)));
+});
 
 describe('session creator ACL', () => {
   it.each([
@@ -118,6 +163,49 @@ describe('session creator ACL', () => {
     expect((await api.remove(id)).status).toBe(200);
     expect(sessionStateSchema.parse(await (await api.state(id)).json())).toMatchObject({
       deleted: true,
+    });
+  });
+
+  it('persists canonical defaults, flow overrides and one owner grant through the shared builder', async () => {
+    const { owner, stub } = await setup();
+    const sessionID = newSessionID();
+    const now = 1_700_000_000_000;
+    await runInDurableObject(stub, (_instance: SessionSyncDO, ctx) => {
+      const db = drizzle(ctx.storage);
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
+      db.delete(sessionRoles).run();
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
+      db.delete(session).run();
+      const created = createSession(db, owner, sessionID, now, {
+        retention_policy: 'hosted_explicit',
+        tenant_lease: -1,
+      });
+      expect(created).toMatchObject({
+        key: 1,
+        session_id: sessionID,
+        tenant_type: owner.tenant.type,
+        tenant_id: owner.tenant.id,
+        creator_id: owner.userID,
+        source_id: null,
+        producer_epoch: 0,
+        retention_policy: 'hosted_explicit',
+        tenant_lease: -1,
+        position: 0,
+        revision: 0,
+        batches: 0,
+        run_batches: 0,
+        entity_count: 0,
+        inline_bytes: 0,
+        blob_bytes: 0,
+        created_at: now,
+        updated_at: now,
+        last_write_at: now,
+        deleted_at: null,
+      });
+      expect(db.select().from(session).get()).toEqual(created);
+      expect(db.select().from(sessionRoles).all()).toEqual([
+        { principal_id: owner.userID, role: 'owner' },
+      ]);
     });
   });
 
@@ -254,27 +342,16 @@ describe('session creator ACL', () => {
           ...migrations,
           journal: { entries: migrations.journal.entries.filter(entry => entry.idx < 4) },
         });
-        db.insert(session)
-          .values({
-            key: 1,
-            session_id: id,
-            tenant_type: owner.tenant.type,
-            tenant_id: owner.tenant.id,
-            creator_id: owner.userID,
-            source_id: crypto.randomUUID(),
-            position: 0,
-            revision: 0,
-            batches: 0,
-            entity_count: 0,
-            inline_bytes: 0,
-            blob_bytes: 0,
-            tenant_lease: 0,
-            created_at: 1000,
-            updated_at: 1000,
-            last_write_at: 1000,
-            deleted_at: deletedAt,
-          })
-          .run();
+        db.run(sql`
+          INSERT INTO session (
+            key, session_id, tenant_type, tenant_id, creator_id, source_id, position, revision,
+            batches, entity_count, inline_bytes, blob_bytes, tenant_lease, created_at, updated_at,
+            last_write_at, deleted_at
+          ) VALUES (
+            1, ${id}, ${owner.tenant.type}, ${owner.tenant.id}, ${owner.userID},
+            ${crypto.randomUUID()}, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, ${deletedAt}
+          )
+        `);
         await migrate(db, migrations);
         expect(db.select().from(sessionRoles).all()).toEqual([
           { principal_id: owner.userID, role: 'owner' },

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import * as z from 'zod';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
-import { parseAdminResponse } from './admin-fetch';
+import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 
 const SystemOneModelsResponseSchema = z.object({
   data: z.array(z.object({ id: z.string(), name: z.string() })),
@@ -18,5 +18,6 @@ export function useSystemOneModelOptions() {
   return useQuery({
     queryKey: ['auto-routing', 'system-one-models'],
     queryFn: fetchSystemOneModels,
+    retryDelay: adminRetryDelay,
   });
 }

@@ -29,7 +29,7 @@ export function CreateOrganizationDialog({ open, onOpenChange }: CreateOrganizat
     trpc.organizations.admin.create.mutationOptions({
       onSuccess: data => {
         toast.success(`Organization "${data.organization.name}" created successfully`);
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
         setName('');
         onOpenChange(false);
       },

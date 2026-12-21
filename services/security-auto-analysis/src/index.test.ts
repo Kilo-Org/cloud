@@ -3,12 +3,14 @@ import {
   markSecurityAgentCommandQueueAdmissionFailed,
 } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
+import { STS_ISSUERS, STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RemediationModule from './remediation.js';
 import { startManualRemediation } from './remediation.js';
 import { dispatchDueOwners } from './dispatcher.js';
 import worker from './index.js';
+import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
 vi.mock('@kilocode/db', () => ({
   createSecurityAgentCommand: vi.fn(),
@@ -20,6 +22,30 @@ vi.mock('./remediation.js', async importOriginal => ({
   ...(await importOriginal<typeof RemediationModule>()),
   startManualRemediation: vi.fn(),
 }));
+
+const ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+const ISSUER = STS_ISSUERS.production;
+const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+const { audience, scope } = STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL;
+const CONTROL_ENV = {
+  ENVIRONMENT: 'development',
+  INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+  STS_ENVIRONMENT: 'production',
+  STS_RESOURCE_ORIGIN: ORIGIN,
+} as unknown as CloudflareEnv;
+let signer: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+async function controlHeaders(overrides: Record<string, unknown> = {}, workload = 'web') {
+  const token = await signToken(signer, {
+    ...serviceClaims({ issuer: ISSUER, workload, audience, scope }),
+    ...overrides,
+  });
+  return { authorization: `Bearer ${token}` };
+}
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -35,6 +61,18 @@ beforeEach(() => {
   vi.mocked(createSecurityAgentCommand).mockResolvedValue({
     id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
   } as never);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === JWKS_URL) return Response.json(signer.jwks);
+      return new Response('unexpected', { status: 599 });
+    })
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 const CALLBACK_SECRET = 'callback-token-secret';
@@ -82,12 +120,12 @@ async function remediationCallbackTokenFor(
   });
 }
 
-function manualRemediationRequest(): Request {
+function manualRemediationRequest(headers: Record<string, string>): Request {
   return new Request('https://security-auto-analysis/internal/remediation/start', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-internal-api-key': 'worker-secret',
+      ...headers,
     },
     body: JSON.stringify({
       schemaVersion: 1,
@@ -109,16 +147,19 @@ describe('scheduled dispatcher', () => {
       enqueuedRemediationMessages: 3,
     });
 
+    const executionCtx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
     await expect(
       worker.scheduled(
         { cron: '* * * * *', scheduledTime: 1_700_000_000_000 } as ScheduledController,
-        { ENVIRONMENT: 'development' } as CloudflareEnv
+        { ENVIRONMENT: 'development' } as CloudflareEnv,
+        executionCtx
       )
     ).resolves.toBeUndefined();
     const dispatchId = vi.mocked(dispatchDueOwners).mock.calls[0]?.[1];
     expect(dispatchDueOwners).toHaveBeenCalledWith(
       expect.objectContaining({ ENVIRONMENT: 'development' }),
-      dispatchId
+      dispatchId,
+      executionCtx
     );
     expect(
       JSON.parse(
@@ -181,9 +222,10 @@ describe('manual remediation ingress', () => {
       reason: 'analysis_required',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({
@@ -200,9 +242,10 @@ describe('manual remediation ingress', () => {
       reason: 'finding_not_found',
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
@@ -219,9 +262,10 @@ describe('manual remediation ingress', () => {
       attemptNumber: 1,
     });
 
-    const response = await worker.fetch(manualRemediationRequest(), {
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
-    } as CloudflareEnv);
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({
@@ -235,9 +279,114 @@ describe('manual remediation ingress', () => {
   });
 });
 
+describe('internal web credentials', () => {
+  beforeEach(() => {
+    vi.mocked(startManualRemediation).mockResolvedValue({
+      admitted: true,
+      remediationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      attemptId: REMEDIATION_ATTEMPT_ID,
+      attemptNumber: 1,
+    });
+  });
+
+  it('refuses the former shared credential without admitting a command', async () => {
+    const response = await worker.fetch(
+      manualRemediationRequest({ 'x-internal-api-key': 'worker-secret' }),
+      CONTROL_ENV
+    );
+
+    expect(response.status).toBe(401);
+    expect(startManualRemediation).not.toHaveBeenCalled();
+  });
+
+  it('admits a scoped web STS token without reading the shared secret', async () => {
+    const binding = CONTROL_ENV.INTERNAL_API_SECRET;
+    if (binding === undefined) throw new Error('INTERNAL_API_SECRET fixture is missing');
+    const readSecret = vi.spyOn(binding, 'get');
+    const response = await worker.fetch(
+      manualRemediationRequest(await controlHeaders()),
+      CONTROL_ENV
+    );
+
+    expect(response.status).toBe(202);
+    expect(startManualRemediation).toHaveBeenCalledOnce();
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Promise<Record<string, string>>]>([
+    [
+      'another scope',
+      async () => controlHeaders({ scope: 'security-auto-analysis:internal.read' }),
+    ],
+    ['a workload other than web', async () => controlHeaders({}, 'ai-gateway')],
+  ])('refuses %s with no admission side effect', async (_label, make) => {
+    const response = await worker.fetch(manualRemediationRequest(await make()), CONTROL_ENV);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
+    expect(startManualRemediation).not.toHaveBeenCalled();
+  });
+
+  it('serves the protected-resource metadata with static values only', async () => {
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}/.well-known/oauth-protected-resource`),
+      CONTROL_ENV
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(body).toMatchObject({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [scope],
+    });
+    expect(JSON.stringify(body)).not.toContain('worker-secret');
+  });
+});
+
 describe('security analysis callback ingress', () => {
+  it('does not admit an HTTP HMAC or caller props in production', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
+    const response = await worker.fetch(
+      callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+      {
+        CALLBACK_TOKEN_SECRET: { get },
+        ENVIRONMENT: 'production',
+      } as unknown as CloudflareEnv,
+      { props: { caller: 'cloud-agent-next' } } as unknown as ExecutionContext
+    );
+    expect(response.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rejects production callbacks without an attempt token before reading the callback secret', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
+        {
+          method: 'POST',
+        }
+      ),
+      {
+        CALLBACK_TOKEN_SECRET: { get },
+        ENVIRONMENT: 'production',
+      } as unknown as CloudflareEnv
+    );
+    expect(response.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
     } as CloudflareEnv);
 
@@ -246,6 +395,7 @@ describe('security analysis callback ingress', () => {
 
   it('rejects callback traffic with the raw internal secret alone', async () => {
     const response = await worker.fetch(callbackRequest({ 'X-Internal-Secret': 'worker-secret' }), {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
     } as CloudflareEnv);
@@ -256,22 +406,65 @@ describe('security analysis callback ingress', () => {
   it('rejects callback traffic with a callback token scoped to another finding', async () => {
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor(OTHER_FINDING_ID) }),
-      { CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET } } as CloudflareEnv
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+      } as CloudflareEnv
     );
 
     expect(response.status).toBe(401);
   });
 
-  it('rejects callbacks while Worker callback ingress routing is paused', async () => {
+  it('rejects callbacks without an attempt token before reading the callback secret', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
       new Request(
         `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
         { method: 'POST' }
       ),
-      { SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: 'false' } as CloudflareEnv
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get },
+      } as unknown as CloudflareEnv
     );
 
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Missing callback attempt token',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('rejects callbacks with invalid payloads using the route-specific error', async () => {
+    const queued: MessageSendRequest<unknown>[][] = [];
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}?attempt=${ATTEMPT_TOKEN}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-Callback-Token': await callbackTokenFor(),
+          },
+          body: JSON.stringify({ status: 'not-a-real-status' }),
+        }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+        CALLBACK_QUEUE: {
+          sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
+            queued.push(batch);
+          },
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: string; issues: unknown[] };
+    expect(body.error).toBe('Invalid callback payload');
+    expect(body.issues.length).toBeGreaterThan(0);
+    expect(queued).toHaveLength(0);
   });
 
   it('accepts authenticated callbacks by enqueuing durable Worker finalization', async () => {
@@ -279,6 +472,7 @@ describe('security analysis callback ingress', () => {
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
       {
+        ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         CALLBACK_QUEUE: {
           sendBatch: async batch => {
@@ -317,6 +511,7 @@ describe('security analysis callback ingress', () => {
       }
     );
     const response = await worker.fetch(request, {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       CALLBACK_QUEUE: {
         sendBatch: async batch => {
@@ -351,7 +546,7 @@ describe('security analysis callback ingress', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-internal-api-key': 'worker-secret',
+            ...(await controlHeaders()),
           },
           body: JSON.stringify({
             schemaVersion: 1,
@@ -361,7 +556,7 @@ describe('security analysis callback ingress', () => {
           }),
         }),
         {
-          INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+          ...CONTROL_ENV,
           HYPERDRIVE: { connectionString: 'postgres://worker' },
           MANUAL_ANALYSIS_QUEUE: {
             sendBatch: async () => {
@@ -385,7 +580,7 @@ describe('security analysis callback ingress', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...(await controlHeaders()),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -397,7 +592,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...CONTROL_ENV,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         MANUAL_ANALYSIS_QUEUE: {
           sendBatch: async batch => {
@@ -429,7 +624,7 @@ describe('security analysis callback ingress', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...(await controlHeaders()),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -439,7 +634,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...CONTROL_ENV,
         REMEDIATION_COMMAND_QUEUE: {
           sendBatch: async batch => {
             queued.push(batch);
@@ -458,6 +653,56 @@ describe('security analysis callback ingress', () => {
       commandId,
       actorUserId: 'user-123',
     });
+  });
+
+  it('rejects remediation callbacks without an attempt token', async () => {
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}`,
+        { method: 'POST' }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Missing callback attempt token',
+    });
+  });
+
+  it('rejects remediation callbacks with invalid payloads using the route-specific message', async () => {
+    const queued: MessageSendRequest<unknown>[][] = [];
+    const response = await worker.fetch(
+      new Request(
+        `https://security-auto-analysis/internal/security-remediation-callback/${REMEDIATION_ATTEMPT_ID}?attempt=${ATTEMPT_TOKEN}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'X-Callback-Token': await remediationCallbackTokenFor(),
+          },
+          body: JSON.stringify({ status: 'not-a-real-status' }),
+        }
+      ),
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+        REMEDIATION_CALLBACK_QUEUE: {
+          sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
+            queued.push(batch);
+          },
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: string; issues: unknown[] };
+    expect(body.error).toBe('Invalid remediation callback payload');
+    expect(body.issues.length).toBeGreaterThan(0);
+    expect(queued).toHaveLength(0);
   });
 
   it('accepts authenticated remediation callbacks by enqueuing durable finalization', async () => {
@@ -482,6 +727,7 @@ describe('security analysis callback ingress', () => {
         }
       ),
       {
+        ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         REMEDIATION_CALLBACK_QUEUE: {
           sendBatch: async batch => {

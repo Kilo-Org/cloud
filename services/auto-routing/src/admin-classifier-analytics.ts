@@ -5,7 +5,9 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { Handler } from 'hono';
 import * as z from 'zod';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type { HonoEnv } from './hono-env';
+import { readAutoRoutingSecret, requestContext } from './secrets';
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
 // The original auto_routing_classifier_metrics dataset holds old-schema rows
@@ -93,8 +95,17 @@ function numberValue(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-function buildSinceClause(period: AnalyticsPeriod): string {
-  return `timestamp > NOW() - ${PERIODS[period].interval}`;
+// Every admin aggregate describes the /decide population only. Manual
+// classify-only rows (blob10 = 'classify_only') stay in the dataset, with their
+// failure subtype and cost, for direct queries. Historic rows never wrote blob10
+// and are decision rows, so the filter excludes classify-only rather than
+// matching 'decision'. `blob10 != 'classify_only'` would also drop historic rows
+// if the missing blob ever reads as NULL; if() returns its else branch whenever
+// the condition is not true, so '' and NULL both stay counted.
+const DECISION_ROWS_PREDICATE = "if(blob10 = 'classify_only', 0, 1) = 1";
+
+function buildDecisionRowsClause(period: AnalyticsPeriod): string {
+  return `timestamp > NOW() - ${PERIODS[period].interval} AND ${DECISION_ROWS_PREDICATE}`;
 }
 
 async function queryAnalyticsEngine<RowSchema extends z.ZodType>(
@@ -133,7 +144,7 @@ function buildSummaryQuery(period: AnalyticsPeriod): string {
       avgIf(double1, double1 > 0) AS avg_duration_ms,
       quantileExactWeighted(0.95)(double1, _sample_interval * IF(double1 > 0, 1, 0)) AS p95_duration_ms
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildSinceClause(period)}
+    WHERE ${buildDecisionRowsClause(period)}
     FORMAT JSON
   `;
 }
@@ -144,7 +155,7 @@ function buildStatusBreakdownQuery(period: AnalyticsPeriod): string {
       blob3 AS status,
       SUM(_sample_interval) AS requests
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildSinceClause(period)}
+    WHERE ${buildDecisionRowsClause(period)}
     GROUP BY status
     ORDER BY requests DESC
     LIMIT 20
@@ -159,7 +170,7 @@ function buildTaskTypeBreakdownQuery(period: AnalyticsPeriod): string {
       SUM(_sample_interval) AS requests,
       avgIf(double3, double3 >= 0) AS avg_confidence
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildSinceClause(period)} AND blob4 != ''
+    WHERE ${buildDecisionRowsClause(period)} AND blob4 != ''
     GROUP BY task_type
     ORDER BY requests DESC
     LIMIT 20
@@ -175,7 +186,7 @@ function buildTaskSubtypeBreakdownQuery(period: AnalyticsPeriod): string {
       SUM(_sample_interval) AS requests,
       avgIf(double3, double3 >= 0) AS avg_confidence
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildSinceClause(period)} AND blob4 != '' AND blob5 != ''
+    WHERE ${buildDecisionRowsClause(period)} AND blob4 != '' AND blob5 != ''
     GROUP BY task_type, subtask_type
     ORDER BY requests DESC
     LIMIT 20
@@ -189,7 +200,7 @@ function buildClassifierModelBreakdownQuery(period: AnalyticsPeriod): string {
       blob1 AS classifier_model,
       SUM(_sample_interval) AS requests
     FROM ${ANALYTICS_DATASET}
-    WHERE ${buildSinceClause(period)}
+    WHERE ${buildDecisionRowsClause(period)}
     GROUP BY classifier_model
     ORDER BY requests DESC
     LIMIT 20
@@ -203,8 +214,14 @@ function isLocalRequest(url: string): boolean {
 }
 
 function isMissingLocalAnalyticsSecret(error: unknown): boolean {
+  if (error instanceof Error && error.message.includes('Secret "O11Y_CF_AE_API_TOKEN" not found')) {
+    return true;
+  }
+  // The read comes from the bundle client, whose refusal names the
+  // bundle rather than the Secrets Store entry.
   return (
-    error instanceof Error && error.message.includes('Secret "O11Y_CF_AE_API_TOKEN" not found')
+    error instanceof SecretUnavailableError &&
+    (error.reason === 'missing' || error.reason === 'not_granted')
   );
 }
 
@@ -223,7 +240,7 @@ export const classifierAnalyticsHandler: Handler<HonoEnv> = async c => {
   let modelRows: ClassifierModelBreakdownRow[];
 
   try {
-    const apiToken = await c.env.O11Y_CF_AE_API_TOKEN.get();
+    const apiToken = await readAutoRoutingSecret(c.env, 'O11Y_CF_AE_API_TOKEN', requestContext(c));
     [summaryRows, statusRows, taskRows, subtypeRows, modelRows] = await Promise.all([
       queryAnalyticsEngine(c.env, apiToken, buildSummaryQuery(period), SummaryRowSchema),
       queryAnalyticsEngine(

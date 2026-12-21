@@ -1,4 +1,7 @@
-const CALLBACK_TOKEN_HEX_PATTERN = /^[0-9a-f]{64}$/;
+import { callerLabel, observeInternalAuth } from './internal-auth-observation';
+
+type Version = 'v1' | 'v2';
+const CALLBACK_TOKEN_HEX_PATTERN = /^(?:[0-9a-f]{64}|v2\.[0-9a-f]{96})$/;
 
 export type CallbackTokenParams = {
   secret: string | null | undefined;
@@ -8,14 +11,15 @@ export type CallbackTokenParams = {
 
 export type VerifyCallbackTokenParams = CallbackTokenParams & {
   token: string | null | undefined;
+  /**
+   * Reports each acceptance for the item-9 counter (design section 9.4); the token's `scope` is the
+   * route label. Omit to write nothing.
+   */
+  observation?: { receiver: string; caller?: string | null };
 };
 
 function encodeResourceParts(resourceParts: readonly string[]): string {
   return resourceParts.map(part => `${part.length}:${part}`).join('');
-}
-
-function buildCallbackTokenMessage(params: Omit<CallbackTokenParams, 'secret'>): string {
-  return `callback:v1:${params.scope}:${encodeResourceParts(params.resourceParts)}`;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -39,7 +43,11 @@ function hasCallbackTokenSecret(secret: string | null | undefined): secret is st
   return typeof secret === 'string' && secret.trim().length > 0;
 }
 
-export async function deriveCallbackToken(params: CallbackTokenParams): Promise<string> {
+// Step 2 writer flip: emit v2. (HMAC-SHA-384); verifiers still accept legacy v1 during drain.
+export const deriveCallbackToken = mint.bind(null, 'v2');
+export const deriveCallbackTokenV2 = mint.bind(null, 'v2');
+
+async function mint(version: Version, params: CallbackTokenParams): Promise<string> {
   const secret = params.secret;
   if (!hasCallbackTokenSecret(secret)) {
     throw new Error('Callback token secret must be configured and non-empty');
@@ -49,7 +57,7 @@ export async function deriveCallbackToken(params: CallbackTokenParams): Promise<
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
+    { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
     false,
     ['sign']
   );
@@ -57,21 +65,31 @@ export async function deriveCallbackToken(params: CallbackTokenParams): Promise<
     'HMAC',
     key,
     encoder.encode(
-      buildCallbackTokenMessage({ scope: params.scope, resourceParts: params.resourceParts })
+      `callback:${version}:${params.scope}:${encodeResourceParts(params.resourceParts)}`
     )
   );
 
-  return bytesToHex(new Uint8Array(signature));
+  const tag = bytesToHex(new Uint8Array(signature));
+  return version === 'v2' ? `v2.${tag}` : tag;
 }
 
 export async function verifyCallbackToken(params: VerifyCallbackTokenParams): Promise<boolean> {
-  if (!params.token || !CALLBACK_TOKEN_HEX_PATTERN.test(params.token)) {
+  if (typeof params.token !== 'string' || !CALLBACK_TOKEN_HEX_PATTERN.test(params.token)) {
     return false;
   }
   if (!hasCallbackTokenSecret(params.secret)) {
     return false;
   }
 
-  const expectedToken = await deriveCallbackToken(params);
-  return equalLengthStringsMatch(expectedToken, params.token);
+  const expectedToken = await mint(params.token.startsWith('v2.') ? 'v2' : 'v1', params);
+  if (!equalLengthStringsMatch(expectedToken, params.token)) return false;
+  if (params.observation !== undefined) {
+    observeInternalAuth(
+      params.observation.receiver,
+      params.scope,
+      'legacy_shared_secret',
+      callerLabel(params.observation.caller)
+    );
+  }
+  return true;
 }

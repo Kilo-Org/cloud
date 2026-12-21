@@ -1,7 +1,8 @@
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { WorkOS } from '@workos-inc/node';
-const workos = new WorkOS(WORKOS_API_KEY);
+import { LinkWorkosRefused, linkWorkos } from '@/lib/organizations/link-workos';
+import {
+  WorkOsOrganizationLinkError,
+  linkWorkOsOrganization,
+} from '@/lib/organizations/workos-organization-link';
 
 export async function run(organizationId: string, workosOrgId: string) {
   if (!organizationId || !workosOrgId) {
@@ -16,15 +17,20 @@ export async function run(organizationId: string, workosOrgId: string) {
     'to local organization:',
     organizationId
   );
-  const org = await getOrganizationById(organizationId);
-  if (!org) {
-    console.error('Organization not found:', organizationId);
+  try {
+    const linked = await linkWorkos(organizationId, workosOrgId);
+    if (!linked) {
+      console.error('Organization not found:', organizationId);
+      process.exit(1);
+    }
+    await linkWorkOsOrganization(organizationId, workosOrgId);
+  } catch (error) {
+    if (!(error instanceof LinkWorkosRefused) && !(error instanceof WorkOsOrganizationLinkError)) {
+      throw error;
+    }
+    console.error(error.message);
     process.exit(1);
   }
-  await workos.organizations.updateOrganization({
-    organization: workosOrgId,
-    externalId: organizationId,
-  });
   console.log('Successfully linked WorkOS organization to local organization');
   process.exit(0);
 }

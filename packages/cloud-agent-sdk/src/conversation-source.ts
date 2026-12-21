@@ -4,44 +4,46 @@ import {
   kilo2ConversationMessageSchema,
   kilo2PartId,
 } from '@kilocode/session-ingest-contracts';
-import { normalize, type ChatEvent, type NormalizedEvent } from './normalizer';
+import { normalize, type NormalizedEvent } from './normalizer';
+import { setBounded, setBoundedExpiring } from './bounded-map';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
 import {
+  projectKilo2Message,
   readKilo2ContentLayout,
-  readKilo2Messages,
   isCompactionSummaryPart,
+  kilo2ContentLayoutKey,
+  kilo2PartPosition,
   type Kilo2ContentLayout,
 } from './kilo2-source-messages';
 import type { SessionSnapshot } from './types';
+import { structurallyEqual } from './storage/helpers';
 
 const MAX_TRACKED_MESSAGES = 2048;
+const EMISSION_CACHE_TTL_MS = 60_000;
 
-/** Sets `key` as the newest entry, evicting the oldest past the bound. */
-function remember<V>(map: Map<string, V>, key: string, value: V) {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > MAX_TRACKED_MESSAGES) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-}
+type ProjectedMessage = SessionSnapshot['messages'][number];
+type EmittedMessage = {
+  info: ProjectedMessage['info'];
+  parts: Map<string, ProjectedMessage['parts'][number]>;
+  expiresAt: number;
+};
+
+const conversationEnvelopeSchema = z.object({ type: z.string(), properties: z.unknown() });
+
+const conversationTextEventDataSchema = z.object({
+  assistantMessageID: z.string(),
+  ordinal: z.number().int().nonnegative(),
+  delta: z.string().optional(),
+  text: z.string().optional(),
+});
 
 export type ConversationSource = { version: 'v1' } | { version: 'v2' };
-
-function positionFromPartId(messageId: string, partId: string): number | undefined {
-  const prefix = `${messageId}_`;
-  if (!partId.startsWith(prefix)) return undefined;
-  const suffix = partId.slice(prefix.length);
-  // Tool-result files are derivative attachments of a native content position.
-  if (!/^\d{6}(?:_file_\d+)?$/.test(suffix)) return undefined;
-  return Number(suffix.slice(0, 6));
-}
 
 function layoutFromProjected(
   message: SessionSnapshot['messages'][number]
 ): Kilo2ContentLayout | undefined {
   const parts = message.parts.filter(part => !isCompactionSummaryPart(part));
-  const located = parts.map(part => positionFromPartId(message.info.id, part.id));
+  const located = parts.map(part => kilo2PartPosition(message.info.id, part.id));
   if (located.some(position => position === undefined)) return undefined;
   const summary = message.info.role === 'assistant' && message.info.summary === true;
   const ordinals = new Map<string, number>();
@@ -55,7 +57,7 @@ function layoutFromProjected(
     if (part.type !== 'text' && part.type !== 'reasoning') continue;
     const ordinal = ordinals.get(part.type) ?? 0;
     ordinals.set(part.type, ordinal + 1);
-    positions.set(`${part.type}:${ordinal}`, position);
+    positions.set(kilo2ContentLayoutKey(part.type, ordinal), position);
   }
   return { positions, next };
 }
@@ -65,6 +67,20 @@ export function createConversationSourceReader() {
   // Native content order is array position; a text event names its part by ordinal.
   const layouts = new Map<string, Kilo2ContentLayout>();
   const reasoningStarts = new Map<string, Map<string, number>>();
+  // Last projected message info and parts emitted per message, so a live
+  // update re-emits only what changed. Bounded and TTL-expiring to match the
+  // other reader caches; a miss or expiry falls back to full emission.
+  const emittedMessages = new Map<string, EmittedMessage>();
+  function markCompleted(messageId: string): void {
+    completed.add(messageId);
+    if (completed.size > MAX_TRACKED_MESSAGES) {
+      const oldest = completed.values().next().value;
+      if (oldest) completed.delete(oldest);
+    }
+  }
+  function invalidateEmittedPart(messageId: string, partId: string): void {
+    emittedMessages.get(messageId)?.parts.delete(partId);
+  }
   function observeReasoning(
     messageId: string,
     parts: SessionSnapshot['messages'][number]['parts']
@@ -72,20 +88,20 @@ export function createConversationSourceReader() {
     const starts = reasoningStarts.get(messageId) ?? new Map<string, number>();
     for (const part of parts)
       if (part.type === 'reasoning' && !starts.has(part.id)) starts.set(part.id, part.time.start);
-    if (starts.size) remember(reasoningStarts, messageId, starts);
+    if (starts.size) setBounded(reasoningStarts, messageId, starts, MAX_TRACKED_MESSAGES);
   }
   function positionOf(messageId: string, kind: string, ordinal: number): number {
     const layout = layouts.get(messageId) ?? {
       positions: new Map<string, number>(),
       next: 0,
     };
-    let position = layout.positions.get(`${kind}:${ordinal}`);
+    let position = layout.positions.get(kilo2ContentLayoutKey(kind, ordinal));
     if (position === undefined) {
       // A started item is appended, as the native message appends it.
       position = layout.next++;
-      layout.positions.set(`${kind}:${ordinal}`, position);
+      layout.positions.set(kilo2ContentLayoutKey(kind, ordinal), position);
     }
-    remember(layouts, messageId, layout);
+    setBounded(layouts, messageId, layout, MAX_TRACKED_MESSAGES);
     return position;
   }
   function readV2(type: string, properties: unknown): NormalizedEvent[] {
@@ -93,53 +109,56 @@ export function createConversationSourceReader() {
       const parsed = kilo2ConversationMessageSchema.safeParse(properties);
       if (!parsed.success) return [];
       const { source, message, parentID } = parsed.data;
-      if (message.time.completed !== undefined) {
-        completed.add(message.id);
-        if (completed.size > 2048) {
-          const oldest = completed.values().next().value;
-          if (oldest) completed.delete(oldest);
-        }
-      }
-      remember(layouts, message.id, readKilo2ContentLayout(message));
-      const display = readKilo2Messages(source.session, [message])[0];
+      if (message.time.completed !== undefined) markCompleted(message.id);
+      setBounded(layouts, message.id, readKilo2ContentLayout(message), MAX_TRACKED_MESSAGES);
+      // A live event must never throw into the socket handler: omit only the message
+      // that cannot display and keep the rest of the event batch.
+      const display = projectKilo2Message(source.session, message, parentID);
       if (!display) return [];
       observeReasoning(message.id, display.parts);
-      if (display.info.role === 'assistant' && parentID !== undefined)
-        display.info.parentID = parentID;
-      return [
-        { type: 'message.updated', info: display.info },
-        ...display.parts.map((part): ChatEvent => ({ type: 'message.part.updated', part })),
-      ];
+      const now = Date.now();
+      const previous = emittedMessages.get(message.id);
+      const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
+      const events: NormalizedEvent[] = [];
+      if (!cached || !structurallyEqual(cached.info, display.info)) {
+        events.push({ type: 'message.updated', info: display.info });
+      }
+      const emittedParts = new Map<string, ProjectedMessage['parts'][number]>();
+      for (const part of display.parts) {
+        emittedParts.set(part.id, part);
+        const priorPart = cached?.parts.get(part.id);
+        if (!priorPart || !structurallyEqual(priorPart, part)) {
+          events.push({ type: 'message.part.updated', part });
+        }
+      }
+      setBoundedExpiring(
+        emittedMessages,
+        message.id,
+        { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
+        MAX_TRACKED_MESSAGES,
+        now
+      );
+      return events;
     }
     if (type !== 'conversation.event') return [];
     const parsed = kilo2ConversationEventSchema.safeParse(properties);
     if (!parsed.success) return [];
     const event = parsed.data.event;
-    if (
-      /^session\.(shell\.|synthetic$|execution\.|tool\.(called|started|ended|success|failed)$)|^(form\.|permission\.)/.test(
-        event.type
-      )
-    )
-      return [{ type: 'background.invalidated' }];
+    if (event.type === 'rpc.kilocode.board.changed') return [{ type: 'agent-board.invalidated' }];
     const kind = event.type.startsWith('session.text.')
       ? 'text'
       : event.type.startsWith('session.reasoning.')
         ? 'reasoning'
         : undefined;
     if (!kind) return [];
-    const data = z
-      .object({
-        assistantMessageID: z.string(),
-        ordinal: z.number().int().nonnegative(),
-        delta: z.string().optional(),
-        text: z.string().optional(),
-      })
-      .safeParse(event.data);
-    if (!data.success || completed.has(data.data.assistantMessageID)) return [];
+    const data = conversationTextEventDataSchema.safeParse(event.data);
+    if (!data.success) return [];
+    if (event.type.endsWith('.delta') && completed.has(data.data.assistantMessageID)) return [];
     const id = kilo2PartId(
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
     );
+    invalidateEmittedPart(data.data.assistantMessageID, id);
     if (event.type.endsWith('.delta'))
       return [
         {
@@ -156,7 +175,7 @@ export function createConversationSourceReader() {
       const starts = reasoningStarts.get(data.data.assistantMessageID) ?? new Map<string, number>();
       const start = starts.get(id) ?? event.created ?? 0;
       starts.set(id, start);
-      remember(reasoningStarts, data.data.assistantMessageID, starts);
+      setBounded(reasoningStarts, data.data.assistantMessageID, starts, MAX_TRACKED_MESSAGES);
       reasoningTime = {
         start,
         ...(event.type.endsWith('.ended') ? { end: event.created ?? start } : {}),
@@ -180,6 +199,9 @@ export function createConversationSourceReader() {
   return {
     observeProjected(messages: SessionSnapshot['messages']): void {
       for (const message of messages) {
+        if (message.info.role === 'assistant' && message.info.time.completed !== undefined) {
+          markCompleted(message.info.id);
+        }
         observeReasoning(message.info.id, message.parts);
         const layout = layoutFromProjected(message);
         if (!layout) continue;
@@ -190,21 +212,19 @@ export function createConversationSourceReader() {
             if (!layout.positions.has(item)) layout.positions.set(item, position);
           layout.next = Math.max(layout.next, live.next);
         }
-        remember(layouts, message.info.id, layout);
+        setBounded(layouts, message.info.id, layout, MAX_TRACKED_MESSAGES);
       }
     },
     /** Select the native reader at the SDK boundary. Renderers receive display events. */
     read(raw: CloudAgentEvent): { source: ConversationSource; events: NormalizedEvent[] } {
-      const envelope = z.object({ type: z.string(), properties: z.unknown() }).safeParse(raw.data);
-      if (
-        raw.streamEventType === 'kilocode' &&
-        envelope.success &&
-        envelope.data.type.startsWith('conversation.')
-      )
-        return {
-          source: { version: 'v2' },
-          events: readV2(envelope.data.type, envelope.data.properties),
-        };
+      if (raw.streamEventType === 'kilocode') {
+        const envelope = conversationEnvelopeSchema.safeParse(raw.data);
+        if (envelope.success && envelope.data.type.startsWith('conversation.'))
+          return {
+            source: { version: 'v2' },
+            events: readV2(envelope.data.type, envelope.data.properties),
+          };
+      }
       const event = normalize(raw);
       return { source: { version: 'v1' }, events: event ? [event] : [] };
     },

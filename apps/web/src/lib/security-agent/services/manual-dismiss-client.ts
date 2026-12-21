@@ -1,17 +1,14 @@
 import 'server-only';
+import { STS_SECURITY_SYNC_DISMISS_FINDING } from '@kilocode/sts-contracts';
 import {
   postSecurityWorkerCommand,
   type AcceptedSecurityWorkerCommand,
 } from './security-sync-worker-client';
-
-type ManualFindingDismissalOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
-
-type DismissReason = 'fix_started' | 'no_bandwidth' | 'tolerable_risk' | 'inaccurate' | 'not_used';
+import type { SecurityReviewOwner } from '../core/types';
+import type { DismissReason } from '../core/schemas';
 
 type SubmitManualFindingDismissalParams = {
-  owner: ManualFindingDismissalOwner;
+  owner: SecurityReviewOwner;
   actor: { id: string; email?: string | null };
   findingId: string;
   installationId: string;
@@ -26,6 +23,7 @@ export async function submitManualFindingDismissal(
 ): Promise<AcceptedSecurityWorkerCommand> {
   return postSecurityWorkerCommand({
     path: '/internal/dismiss-finding',
+    scope: STS_SECURITY_SYNC_DISMISS_FINDING,
     service: 'dismissal',
     disabledRoutingError: 'Finding dismissal Worker routing is disabled',
     body: {

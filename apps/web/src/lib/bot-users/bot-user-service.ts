@@ -1,14 +1,16 @@
 import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
-import { eq, and, isNull, like } from 'drizzle-orm';
+import { eq, and, isNull, inArray, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { logExceptInTest, errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import crypto from 'crypto';
 import { isUniqueViolation } from '@/lib/db-errors';
 import type { BotType } from './types';
 import {
+  BOT_EMAIL_DOMAIN,
   generateBotUserId,
   generateBotUserEmail,
   getBotDisplayName,
@@ -93,6 +95,61 @@ export async function getUnblockedBotUserForOrg(
   return bot?.user ?? null;
 }
 
+export type BotUserOrgStatus =
+  | { status: 'ready'; botUser: User }
+  | { status: 'blocked'; botUserId: string };
+
+/**
+ * Batch-load bot-user readiness for a set of organizations in one query.
+ * Ready means the organization's bot user exists, is unblocked, and is a member
+ * of that exact organization. Blocked bots are reported separately so callers
+ * can reject them without another lookup or membership write. Organizations
+ * missing a bot row or a membership are omitted so callers can provision them.
+ */
+export async function getBotUserStatusesForOrgs(
+  organizationIds: string[],
+  botType: BotType
+): Promise<Map<string, BotUserOrgStatus>> {
+  const statuses = new Map<string, BotUserOrgStatus>();
+  const uniqueOrganizationIds = [...new Set(organizationIds)];
+  if (uniqueOrganizationIds.length === 0) {
+    return statuses;
+  }
+
+  const botIdByOrgId = new Map(
+    uniqueOrganizationIds.map(orgId => [generateBotUserId(orgId, botType), orgId])
+  );
+  const rows = await db
+    .select({
+      botUser: kilocode_users,
+      membershipOrganizationId: organization_memberships.organization_id,
+    })
+    .from(kilocode_users)
+    .leftJoin(
+      organization_memberships,
+      eq(organization_memberships.kilo_user_id, kilocode_users.id)
+    )
+    .where(
+      and(eq(kilocode_users.is_bot, true), inArray(kilocode_users.id, [...botIdByOrgId.keys()]))
+    );
+
+  for (const row of rows) {
+    const organizationId = botIdByOrgId.get(row.botUser.id);
+    if (!organizationId) continue;
+
+    if (isBlockedBotUser(row.botUser)) {
+      statuses.set(organizationId, { status: 'blocked', botUserId: row.botUser.id });
+      continue;
+    }
+
+    if (row.membershipOrganizationId === organizationId) {
+      statuses.set(organizationId, { status: 'ready', botUser: row.botUser });
+    }
+  }
+
+  return statuses;
+}
+
 type BotUserIdentity = { id: string; email: string; displayName: string };
 
 /**
@@ -107,6 +164,8 @@ async function insertBotUser({ id, email, displayName }: BotUserIdentity): Promi
     .values({
       id,
       google_user_email: email,
+      normalized_email: normalizeEmail(email),
+      email_domain: BOT_EMAIL_DOMAIN,
       google_user_name: displayName,
       google_user_image_url:
         'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==', // Gray circle placeholder
@@ -159,9 +218,14 @@ async function findOrCreateBotUser(
  * Ensure bot user is a member of the organization
  * Adds membership if it doesn't exist
  */
-async function ensureBotIsOrgMember(botUserId: string, organizationId: string): Promise<void> {
-  const [existing] = await db
-    .select()
+async function ensureBotIsOrgMember(
+  botUserId: string,
+  organizationId: string,
+  requireMemberRole = false,
+  executor: Pick<typeof db, 'select' | 'insert'> = db
+): Promise<void> {
+  const membershipQuery = executor
+    .select({ role: organization_memberships.role })
     .from(organization_memberships)
     .where(
       and(
@@ -170,8 +234,12 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
       )
     )
     .limit(1);
+  const [existing] = await membershipQuery;
 
   if (existing) {
+    if (requireMemberRole && existing.role !== 'member') {
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
+    }
     logExceptInTest('[ensureBotIsOrgMember] Bot is already an org member', {
       botUserId,
       organizationId,
@@ -180,7 +248,7 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
   }
 
   // Add bot as organization member; a concurrent insert of the same pair is a no-op.
-  await db
+  const [inserted] = await executor
     .insert(organization_memberships)
     .values({
       organization_id: organizationId,
@@ -189,12 +257,21 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
     })
     .onConflictDoNothing({
       target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
-    });
+    })
+    .returning({ id: organization_memberships.id });
+  if (requireMemberRole && !inserted) {
+    const [concurrent] = await membershipQuery;
+    if (concurrent?.role !== 'member') {
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
+    }
+  }
 
-  logExceptInTest('[ensureBotIsOrgMember] Added bot to organization', {
-    botUserId,
-    organizationId,
-  });
+  logExceptInTest(
+    inserted
+      ? '[ensureBotIsOrgMember] Added bot to organization'
+      : '[ensureBotIsOrgMember] Bot is already an org member',
+    { botUserId, organizationId }
+  );
 }
 
 /**
@@ -217,9 +294,9 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
       throw new Error(`Cannot use blocked bot user ${botId}`);
     }
 
-    logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
-
     await ensureBotIsOrgMember(botUser.id, organizationId);
+
+    logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
 
     return botUser;
   } catch (error) {
@@ -259,22 +336,40 @@ export async function ensureInternalBotUser(input: {
     throw new Error('Invalid internal bot slug');
   }
   const id = internalBotUserId(input.slug);
-  const { user, created } = await findOrCreateBotUser(
+  const { created } = await findOrCreateBotUser(
     { id, email: internalBotUserEmail(input.slug), displayName: input.displayName },
     selectUserById
   );
 
-  if (!user.is_bot) {
-    throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
-  }
-  if (isBlockedBotUser(user)) {
-    throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
-  }
-  if (!user.api_token_pepper?.trim()) {
-    throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
-  }
+  // Lock the bot row and write the membership in one transaction so a concurrent
+  // removal cannot retire the bot between the eligibility check and the insert.
+  const user = await db.transaction(async tx => {
+    const [user] = await tx
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, id))
+      .for('update')
+      .limit(1);
+    if (!user || !user.is_bot) {
+      throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
+    }
+    if (isBlockedBotUser(user)) {
+      throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
+    }
+    if (!user.api_token_pepper?.trim()) {
+      throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
+    }
+    if (user.is_admin || user.is_super_admin) {
+      throw new InternalBotUnusableError(`Bot user ${id} is staff`);
+    }
+    if (user.google_user_email !== internalBotUserEmail(input.slug)) {
+      throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
+    }
 
-  await ensureBotIsOrgMember(user.id, input.organizationId);
+    await ensureBotIsOrgMember(user.id, input.organizationId, true, tx);
+    return user;
+  });
+
   return { user, created };
 }
 

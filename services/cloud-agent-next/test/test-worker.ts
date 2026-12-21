@@ -20,8 +20,20 @@ import type {
   SendCloudAgentSessionNotificationResult,
 } from '../src/notifications-binding.js';
 import { createTestSessionIngestDouble } from './integration/helpers/session-ingest-double.js';
+import { SENTRY_PROBE_CREDENTIALS } from './integration/helpers/sentry-durable-object.js';
+import { instrumentCloudAgentDurableObject } from '../src/sentry.js';
+import {
+  createTestSessionSyncDouble,
+  createTestStsDouble,
+} from './integration/helpers/session-sync-double.js';
 import { isSandboxControlId } from '../src/sandbox-control/stub';
-import { admitSandboxWrapperUpgrade } from '../src/sandbox-control/socket-admission.js';
+import {
+  admitSandboxTerminalUpgrade,
+  admitSandboxWrapperUpgrade,
+} from '../src/sandbox-control/socket-admission.js';
+import { SANDBOX_TERMINAL_PATH_PREFIX } from '../src/shared/sandbox-terminal-protocol.js';
+import { admitPreviewTunnelUpgrade } from '../src/preview-tunnel/tunnel-admission.js';
+import { PREVIEW_TUNNEL_PATH_PREFIX } from '../src/shared/preview-tunnel-protocol.js';
 import { SandboxControlV2 } from '../src/control-plane/sandbox/sandbox-do';
 import { SandboxSessionV2 } from '../src/control-plane/session/session-do';
 import { getSandboxSessionStub } from '../src/sandbox-session/session-stub';
@@ -65,19 +77,98 @@ const notificationsStub = createNotificationsStub();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it
-// through `runInDurableObject` on this same Durable Object.
+// through `runInDurableObject` on this same Durable Object. `SESSION_SYNC` and
+// `STS` are replaced the same way so `/kilo/session` reads its tenant from a
+// Session Sync double instead of taking a production fallback.
 export class UserKiloFacade extends RealUserKiloFacade {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+    super(ctx, {
+      ...env,
+      SESSION_INGEST: createTestSessionIngestDouble(ctx.storage),
+      SESSION_SYNC: createTestSessionSyncDouble(ctx.storage),
+      STS: createTestStsDouble(),
+    });
   }
 }
 
 // The test Worker binds the production `SANDBOX_CONTROL`/`SANDBOX_SESSION`
 // names to the control-plane V2 classes, matching production after the C1c flip.
-export { SandboxControlV2, SandboxSessionV2 };
+export { SandboxControlV2 };
+
+/**
+ * The Session DO publishes to `SESSION_INGEST`; the workers suite binds no such
+ * service, so give it the same storage-backed double the facade uses. Without
+ * this, live-state publication paths are unreachable in integration tests.
+ */
+export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+  }
+}
+export { SandboxSessionV2TestDouble as SandboxSessionV2 };
+export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
+export { StreamTicketNonceDO } from '../src/persistence/StreamTicketNonceDO.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
+export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';
+export {
+  SentryBillingAdmissionContainer,
+  SentrySessionProbe,
+  SentryLegacySessionProbe,
+  SentrySandboxControlProbe,
+  SentrySandboxContainerProbe,
+  SentryDisabledProbe,
+  SentryDownFeedProbe,
+} from './integration/helpers/sentry-durable-object.js';
+export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
+export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
+export { VercelSnapshotBuild } from '../src/legacy-runtime-tombstones.js';
+
+const STREAM_PROBE_TELEMETRY = {
+  ...SENTRY_PROBE_CREDENTIALS,
+  // The UTS socket recheck reads its environment from `ENVIRONMENT`, and only the two UTS
+  // environments resolve a feed gate. A dev deployment is what these probes model.
+  ENVIRONMENT: 'development',
+};
+
+class SessionStreamProbeBase extends SandboxSessionV2 {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+  }
+}
+
+const InstrumentedSessionStreamProbe = instrumentCloudAgentDurableObject(
+  SessionStreamProbeBase,
+  'session'
+);
+
+/**
+ * The Session Durable Object with production Sentry instrumentation, so the stream tests exercise
+ * the instrumented `env` a deployed session reads its feed binding from.
+ */
+export class SentrySessionStreamProbe extends InstrumentedSessionStreamProbe {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY });
+  }
+}
+
+/** The same Durable Object over the outage probe feed, for the unavailable recheck. */
+export class SentrySessionStreamDownProbe extends InstrumentedSessionStreamProbe {
+  constructor(ctx: DurableObjectState, env: Env) {
+    const feed = (env as Env & { UTS_FEED_DOWN?: Env['UTS_FEED'] }).UTS_FEED_DOWN;
+    if (feed === undefined) throw new Error('the UTS feed down probe binding is missing');
+    super(ctx, { ...env, ...STREAM_PROBE_TELEMETRY, UTS_FEED: feed });
+  }
+}
+
+export {
+  FeedReadsDownProbe,
+  FeedReadsProbe,
+  ProductionFeedReader,
+  ProductionFeedReaderDown,
+  SignerKeysProbe,
+} from './integration/helpers/uts-feed-reader-probes.js';
 
 type TestEnv = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
@@ -85,6 +176,7 @@ type TestEnv = {
   SANDBOX_CONTROL: Env['SANDBOX_CONTROL'];
   SANDBOX_SESSION: Env['SANDBOX_SESSION'];
   NEXTAUTH_SECRET: Env['NEXTAUTH_SECRET'];
+  PREVIEW_TUNNEL: Env['PREVIEW_TUNNEL'];
 };
 
 function routeToUserKiloFacade(request: Request, env: TestEnv, userId: string): Promise<Response> {
@@ -128,6 +220,19 @@ export default {
     if (url.pathname.startsWith('/sandbox-control/')) {
       const sandboxId = decodeURIComponent(url.pathname.slice('/sandbox-control/'.length));
       return admitSandboxWrapperUpgrade(request, env, sandboxId);
+    }
+
+    if (url.pathname.startsWith(SANDBOX_TERMINAL_PATH_PREFIX)) {
+      const [sandboxId = '', terminalId = ''] = url.pathname
+        .slice(SANDBOX_TERMINAL_PATH_PREFIX.length)
+        .split('/')
+        .map(decodeURIComponent);
+      return admitSandboxTerminalUpgrade(request, env, sandboxId, terminalId);
+    }
+
+    if (url.pathname.startsWith(PREVIEW_TUNNEL_PATH_PREFIX)) {
+      const sandboxId = decodeURIComponent(url.pathname.slice(PREVIEW_TUNNEL_PATH_PREFIX.length));
+      return admitPreviewTunnelUpgrade(request, env, sandboxId);
     }
 
     if (url.pathname.startsWith('/sandbox-control-v2/')) {

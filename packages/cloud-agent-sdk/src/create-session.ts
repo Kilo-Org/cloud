@@ -162,12 +162,42 @@ export function parseCreateSessionResponse(raw: unknown): CreateSessionParseResu
 export type CreateRemoteSessionRawResult = unknown;
 
 /**
+ * Shared `create_session` command runner for both session-scoped and
+ * connection-scoped creates: builds the wire data and durable mutation IDs,
+ * sends the extended attempt, and bare-retries old CLIs exactly once when
+ * non-clone extended fields are present.
+ */
+export async function executeCreateSessionCommand(
+  send: (data: CreateSessionWireData, mutationId: string | undefined) => Promise<unknown>,
+  input?: CreateRemoteSessionInput
+): Promise<CreateRemoteSessionRawResult> {
+  const data = buildCreateSessionWireData(input);
+  // `directory` is an extended field; the `:bare` retry omits it for old CLIs.
+  // Remove `:bare` when every supported CLI accepts it.
+  const hasExtendedFields = hasExtendedCreateSessionFields(data);
+  const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
+  const { extended: extendedMutationId, bare: bareMutationId } = createSessionWireMutationIds(
+    input?.mutationId
+  );
+  try {
+    return await send(data, extendedMutationId);
+  } catch (error) {
+    // A clone id must never take the bare retry because that would create a
+    // fresh session instead of cloning.
+    if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
+      return send({ protocolVersion: 1 }, bareMutationId);
+    }
+    throw error;
+  }
+}
+
+/**
  * Connection-scoped `create_session` for the `kilo remote` process-per-session
  * spawn flow. Unlike the session-scoped `createSession` in
  * `cli-live-transport.ts` (which fences the command to a known Kilo sessionId),
  * this helper targets a specific CLI viewer connection and omits any
  * `sessionId` on the wire — the CLI is expected to provision a fresh
- * `KiloSessionId` for the new cloud-agent session.
+ * `KiloSessionId` for the new remote CLI session.
  *
  * When `input.mutationId` is supplied it is forwarded on the wire as a durable
  * dedupe identity: the extended attempt uses `${key}:ext` and the old-CLI bare
@@ -189,37 +219,14 @@ export async function createRemoteSessionOnConnection(
   connectionId: string,
   input?: CreateRemoteSessionInput
 ): Promise<CreateRemoteSessionRawResult> {
-  const data = buildCreateSessionWireData(input);
-  // `directory` is an extended field; the `:bare` retry omits it for old CLIs.
-  // Remove `:bare` when every supported CLI accepts it.
-  const hasExtendedFields = hasExtendedCreateSessionFields(data);
-  const hasCloneField = input?.cloneFromKiloSessionId !== undefined;
-  const { extended: extendedMutationId, bare: bareMutationId } = createSessionWireMutationIds(
-    input?.mutationId
-  );
-  try {
-    return await connection.sendCommandToConnection({
+  return executeCreateSessionCommand((data, mutationId) => {
+    return connection.sendCommandToConnection({
       command: 'create_session',
       data,
       expectedConnectionId: connectionId,
-      ...(extendedMutationId !== undefined ? { mutationId: extendedMutationId } : {}),
+      ...(mutationId !== undefined ? { mutationId } : {}),
     });
-  } catch (error) {
-    // Only bare-retry when extended fields made the original wire differ from
-    // `{ protocolVersion: 1 }`; otherwise the retry is byte-identical noise.
-    // Old form is one bare protocolVersion 1 retry for extended fields; a
-    // clone id must never use that fallback because it would create a fresh
-    // session.
-    if (!hasCloneField && hasExtendedFields && isInvalidCreateSessionCommand(error)) {
-      return connection.sendCommandToConnection({
-        command: 'create_session',
-        data: { protocolVersion: 1 },
-        expectedConnectionId: connectionId,
-        ...(bareMutationId !== undefined ? { mutationId: bareMutationId } : {}),
-      });
-    }
-    throw error;
-  }
+  }, input);
 }
 
 /**

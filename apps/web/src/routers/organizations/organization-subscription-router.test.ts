@@ -6,11 +6,13 @@ import {
   organizations,
   organization_memberships,
   organization_seats_purchases,
+  type OrganizationSeatsPurchase,
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { retrieveSubscription } from '@/lib/stripe';
+import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
+import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
 import { organizationsSubscriptionRouter } from './organization-subscription-router';
 
 jest.mock('@/lib/stripe', () => ({
@@ -20,8 +22,20 @@ jest.mock('@/lib/stripe', () => ({
   getPriceIdForPlanAndCycle: jest.fn(() => 'price_teams_annual'),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@/lib/organizations/organization-seats', () => {
+  const actual = jest.requireActual('@/lib/organizations/organization-seats');
+  return { ...actual, getOrganizationSeatUsage: jest.fn(actual.getOrganizationSeatUsage) };
+});
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-seat-purchases', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-seat-purchases'
+  );
+  return { ...actual, getMostRecentSeatPurchase: jest.fn(actual.getMostRecentSeatPurchase) };
+});
+
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     checkout: {
       sessions: {
         retrieve: jest.fn(),
@@ -33,8 +47,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       update: jest.fn(),
       release: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 const organizationId = randomUUID();
 const subscriptionId = `sub_cycle_race_${randomUUID()}`;
@@ -481,5 +498,149 @@ describe('checkout session status of an organization', () => {
     ).rejects.toMatchObject(notFound);
 
     expect(client.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  });
+});
+
+const purchaseRecord: OrganizationSeatsPurchase = {
+  id: randomUUID(),
+  organization_id: organizationId,
+  subscription_stripe_id: subscriptionId,
+  subscription_status: 'active',
+  seat_count: 2,
+  amount_usd: 36,
+  starts_at: new Date().toISOString(),
+  expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+  idempotency_key: randomUUID(),
+  billing_cycle: 'monthly',
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function within<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+describe('subscription overview of an organization', () => {
+  function caller() {
+    return organizationsSubscriptionRouter.createCaller({ user, headersList: new Headers() });
+  }
+
+  it('starts the purchase lookup and Stripe fetch while seat usage is pending', async () => {
+    const seatUsage = deferred<{ used: number; total: number }>();
+    const purchaseLookupStarted = deferred<void>();
+    const stripeFetchStarted = deferred<void>();
+    jest.mocked(getOrganizationSeatUsage).mockImplementationOnce(() => seatUsage.promise);
+    jest.mocked(getMostRecentSeatPurchase).mockImplementationOnce(async () => {
+      purchaseLookupStarted.resolve();
+      return purchaseRecord;
+    });
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockImplementationOnce(async () => {
+      stripeFetchStarted.resolve();
+      return subscription;
+    });
+
+    const responsePromise = caller().get({ organizationId });
+    await within(
+      purchaseLookupStarted.promise,
+      1000,
+      'purchase lookup waited for seat usage instead of running concurrently'
+    );
+    await within(
+      stripeFetchStarted.promise,
+      1000,
+      'Stripe fetch waited for seat usage instead of running concurrently'
+    );
+
+    expect(retrieveSubscription).toHaveBeenCalledWith(subscriptionId);
+    seatUsage.resolve({ used: 2, total: 3 });
+
+    await expect(responsePromise).resolves.toMatchObject({
+      seatsUsed: 2,
+      totalSeats: 3,
+      paidSeatItemId: 'si_paid',
+      latestSeatPurchaseStatus: 'active',
+    });
+  });
+
+  it('returns null subscription fields when no seat purchase exists', async () => {
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 1, total: 4 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(null);
+
+    await expect(caller().get({ organizationId })).resolves.toEqual({
+      subscription: null,
+      seatsUsed: 1,
+      totalSeats: 4,
+      nextSeatCount: null,
+      nextSeatCountEffectiveAt: null,
+      paidSeatItemId: null,
+      latestSeatPurchaseStatus: null,
+    });
+    expect(retrieveSubscription).not.toHaveBeenCalled();
+  });
+
+  it('keeps purchase and usage fields when Stripe subscription retrieval fails', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(getOrganizationSeatUsage).mockResolvedValueOnce({ used: 2, total: 3 });
+    jest.mocked(getMostRecentSeatPurchase).mockResolvedValueOnce(purchaseRecord);
+    jest
+      .mocked(retrieveSubscription)
+      .mockReset()
+      .mockRejectedValueOnce(new Error('stripe unavailable'));
+
+    await expect(caller().get({ organizationId })).resolves.toMatchObject({
+      subscription: null,
+      seatsUsed: 2,
+      totalSeats: 3,
+      paidSeatItemId: null,
+      latestSeatPurchaseStatus: 'active',
+    });
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+});
+
+describe('billing history of an organization', () => {
+  it('reads an empty history without creating a Stripe customer', async () => {
+    await db.insert(organization_seats_purchases).values({
+      organization_id: organizationWithoutCustomerId,
+      subscription_stripe_id: `sub_history_${randomUUID()}`,
+      subscription_status: 'active',
+      seat_count: 1,
+      amount_usd: 18,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getBillingHistory({ organizationId: organizationWithoutCustomerId })
+    ).resolves.toEqual({ entries: [], hasMore: false, cursor: null });
+
+    const organization = await db.query.organizations.findFirst({
+      where: (table, { eq }) => eq(table.id, organizationWithoutCustomerId),
+    });
+    expect(organization?.stripe_customer_id).toBeNull();
   });
 });

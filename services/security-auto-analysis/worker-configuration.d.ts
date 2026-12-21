@@ -2,11 +2,15 @@ declare type Hyperdrive = {
   connectionString: string;
 };
 
+declare type QueueRetryOptions = {
+  delaySeconds?: number;
+};
+
 declare type Message<T> = {
   body: T;
   attempts: number;
   ack(): void;
-  retry(): void;
+  retry(options?: QueueRetryOptions): void;
 };
 
 declare type MessageBatch<T> = {
@@ -40,17 +44,39 @@ declare type GitTokenForRepoResult =
         | 'invalid_org_id';
     };
 
+/** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
 declare type GitTokenService = {
-  getTokenForRepo(params: {
-    githubRepo: string;
-    userId: string;
-    orgId?: string;
-    expectedIntegrationId?: string;
-  }): Promise<GitTokenForRepoResult>;
+  getTokenForRepo(
+    params: {
+      githubRepo: string;
+      userId: string;
+      orgId?: string;
+      expectedIntegrationId?: string;
+    },
+    auth?: string
+  ): Promise<GitTokenForRepoResult>;
+  getTokenForRepositoryId(
+    params: {
+      repositoryId: number;
+      userId: string;
+      orgId?: string;
+      expectedIntegrationId: string;
+    },
+    auth?: string
+  ): Promise<GitTokenForRepoResult>;
   getToken(
     installationId: string,
     appType?: 'standard' | 'lite',
-    expectedIntegrationId?: string
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
+  ): Promise<string>;
+  getRepositoryToken(
+    installationId: string,
+    appType: 'standard' | 'lite',
+    expectedIntegrationId: string,
+    repositoryId: number,
+    auth?: string
   ): Promise<string>;
 };
 
@@ -80,18 +106,19 @@ declare type CloudflareEnv = {
   REMEDIATION_CALLBACK_QUEUE: Queue<import('./src/remediation').SecurityRemediationCallbackMessage>;
   CLOUD_AGENT_NEXT: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
   GIT_TOKEN_SERVICE: GitTokenService;
-  NEXTAUTH_SECRET: SecretBinding;
-  INTERNAL_API_SECRET: SecretBinding;
-  CALLBACK_TOKEN_SECRET: SecretBinding;
+  NEXTAUTH_SECRET?: SecretBinding;
+  INTERNAL_API_SECRET?: SecretBinding;
+  CALLBACK_TOKEN_SECRET?: SecretBinding;
+  STS?: import('@kilocode/secrets-client').BundleBinding &
+    import('@kilocode/service-token-client').MintBinding;
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;
-  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker' | 'web';
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: string;
   SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: string;
-  SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: string | undefined;
   MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED: string | undefined;
-  SHARED_RESOURCE_TOKENS_ENABLED: string | boolean | undefined;
   NEXT_PUBLIC_POSTHOG_KEY: string | undefined;
 };
 

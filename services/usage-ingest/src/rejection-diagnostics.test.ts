@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
 import worker from './index';
 import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import { type Env } from './publish-usage';
@@ -12,9 +12,12 @@ const queueResult: SendResult = {
 function setup() {
   const send = vi.fn<Env['USAGE_INGEST_QUEUE']['send']>().mockResolvedValue(queueResult);
   const env: Env = {
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    USAGE_INGEST_ENKRYPT_QUEUE: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    USAGE_INGEST_ENKRYPT_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
   };
   return { send, env };
 }
@@ -84,7 +87,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
     const logs = capture();
     const { env, send } = setup();
     const core = { ...usage.core, cost: 1.5, created_at: marker, organization_id: marker };
-    const metadata = { ...usage.metadata, api_kind: marker, user_prompt_prefix: marker };
+    const metadata = { ...usage.metadata, api_kind: marker, http_user_agent: marker };
     const req = request(JSON.stringify({ ...usage, core, metadata, [marker]: marker }), {
       Cookie: marker,
       'X-Private': marker,
@@ -153,7 +156,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       { code: 'invalid_type', path: ['core', marker], expected: 'string', message: marker },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected: 'number',
         message: marker,
       }
@@ -163,7 +166,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       request(
         JSON.stringify({
           ...usage,
-          metadata: { ...usage.metadata, max_tokens: null },
+          metadata: { ...usage.metadata, status_code: null },
           bouncer_usage_event: { request_id: marker, payload: { [marker]: marker } },
         })
       ),
@@ -193,7 +196,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected_type: 'number',
         received_type: 'null',
       },
@@ -288,7 +291,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       return value;
     });
     await vi.waitFor(() =>
-      expect(send).toHaveBeenCalledExactlyOnceWith(usage, { contentType: 'json' })
+      expect(send).toHaveBeenCalledExactlyOnceWith(wireUsage, { contentType: 'json' })
     );
     expect(responded).toBe(false);
     accepted.resolve(queueResult);

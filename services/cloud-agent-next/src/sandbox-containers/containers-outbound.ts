@@ -1,23 +1,91 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { EgressAuditRequestSchema } from '../shared/egress-audit.js';
-import { isAllowedEgressUrl, nativeEgressAllowlistSchema } from './egress-policy.js';
-import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
+import { getSentryConfig } from '../shared/sentry.js';
+import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { nativeEgressPolicySchema } from './egress-policy.js';
+import { isolatedRepositoryOutbound } from './isolated-repository-outbound.js';
+import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.js';
+import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
+import {
+  resolveOutboundCredential,
+  type OutboundCredentialTarget,
+} from '../sandbox-control/resolve-outbound-credential.js';
+import type { CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  isWebSocketUpgrade,
+  logContainerEgressWebSocketAttempt,
+} from './containers-outbound-diagnostics.js';
 
-const SESSION_SYNC_HOSTNAME = new URL(CLOUD_AGENT_SESSION_SYNC_ORIGIN).hostname;
+type SentryEnv = Parameters<typeof getSentryConfig>[0];
+
+export type ContainersOutboundEnv = Cloudflare.Env & CloudAgentNextSecretsEnv & SentryEnv;
+
+/** The configured Sentry envelope endpoint, which the runtime may reach in every egress mode. */
+function trustedSentryEnvelopeHostname(request: Request, env: SentryEnv): string | undefined {
+  const sentry = getSentryConfig(env);
+  if (!sentry || request.method !== 'POST') return undefined;
+  const dsn = new URL(sentry.dsn);
+  const url = new URL(request.url);
+  return url.origin === dsn.origin &&
+    !url.username &&
+    !url.password &&
+    url.pathname === `/api${dsn.pathname}/envelope/`
+    ? dsn.hostname
+    : undefined;
+}
 
 export type ContainersOutboundProps = {
   containerId: string;
   egressAllowlist?: string[];
   egressAudit?: boolean;
   allocationRef?: string;
+  credentialTarget?: OutboundCredentialTarget;
+  isolatedReadOnlyRepository?: string;
 };
 
-export class ContainersOutbound extends WorkerEntrypoint<Cloudflare.Env, ContainersOutboundProps> {
+const outboundCredentialTargets: ReadonlySet<string> = new Set<string>([
+  'sandbox',
+  'environment-build',
+]);
+
+export class ContainersOutbound extends WorkerEntrypoint<
+  ContainersOutboundEnv,
+  ContainersOutboundProps
+> {
   async fetch(request: Request): Promise<Response> {
-    const { containerId, egressAllowlist, egressAudit, allocationRef } = this.ctx.props;
+    if (!isWebSocketUpgrade(request)) return this.handleRequest(request);
+    const startedAt = Date.now();
+    let status = 0;
+    let threw = false;
+    try {
+      const response = await this.handleRequest(request);
+      status = response.status;
+      return response;
+    } catch (error) {
+      threw = true;
+      throw error;
+    } finally {
+      logContainerEgressWebSocketAttempt({
+        request,
+        status,
+        durationMs: Date.now() - startedAt,
+        threw,
+      });
+    }
+  }
+
+  private async handleRequest(request: Request): Promise<Response> {
+    const {
+      containerId,
+      egressAllowlist,
+      egressAudit,
+      allocationRef,
+      credentialTarget,
+      isolatedReadOnlyRepository,
+    } = this.ctx.props;
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||
       (egressAudit === true &&
@@ -25,71 +93,74 @@ export class ContainersOutbound extends WorkerEntrypoint<Cloudflare.Env, Contain
     ) {
       return new Response('Egress audit unavailable', { status: 502 });
     }
+    if (credentialTarget !== undefined && !outboundCredentialTargets.has(credentialTarget)) {
+      return new Response('SCM authorization unavailable', { status: 502 });
+    }
     if (!containerId) {
       return new Response('SCM authorization unavailable', { status: 502 });
+    }
+    if (isolatedReadOnlyRepository !== undefined) {
+      const policy = nativeEgressPolicySchema.safeParse({
+        allocationRef,
+        allowlist: egressAllowlist,
+        egressAudit,
+        isolatedReadOnlyRepository,
+      });
+      const ref = decodeCloudflareProviderRef(allocationRef ?? null);
+      if (!policy.success || !ref?.containment || credentialTarget !== 'sandbox') {
+        return new Response('Egress policy unavailable', { status: 502 });
+      }
+      return isolatedRepositoryOutbound({
+        request,
+        env: this.env,
+        ctx: this.ctx,
+        containerId,
+        sandboxId: ref.sandboxId,
+        repository: isolatedReadOnlyRepository,
+      });
     }
     const policy = nativeEgressAllowlistSchema.optional().safeParse(egressAllowlist);
     if (!policy.success) {
       return new Response('Egress policy unavailable', { status: 502 });
     }
-    const url = new URL(request.url);
-    const allowed = policy.data === undefined || isAllowedEgressUrl(url, policy.data);
-    if (egressAudit === true) {
-      try {
-        const input = EgressAuditRequestSchema.parse({
-          requestId: crypto.randomUUID(),
-          allocationRef,
-          timestamp: new Date().toISOString(),
-          method: request.method.slice(0, 32),
-          hostname: url.hostname.slice(0, 253).replace(/[^a-zA-Z0-9._:[\]-]/g, '_'),
-          protocol: url.protocol,
-          port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)),
-          decision: allowed ? 'allowed' : 'denied',
-        });
-        await withDORetry(
-          () =>
-            this.env.SANDBOX_CONTAINERS.get(this.env.SANDBOX_CONTAINERS.idFromString(containerId)),
-          async stub => {
-            try {
-              await stub.recordEgressRequest(input);
-            } catch (error) {
-              throw Object.assign(new Error('Egress audit persistence failed'), {
-                retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
-              });
+    const sentryHostname =
+      policy.data === undefined ? undefined : trustedSentryEnvelopeHostname(request, this.env);
+    // The pinned allowlist stays unchanged; only this request may reach the envelope host.
+    const allowlist =
+      policy.data === undefined || sentryHostname === undefined
+        ? policy.data
+        : (nativeEgressAllowlistSchema.safeParse([...policy.data, sentryHostname]).data ??
+          policy.data);
+    const stamped =
+      typeof request.headers?.has === 'function'
+        ? await withRuntimeProxyOrigin(request, this.env, containerId, this.ctx)
+        : request;
+    return proxySandboxEgress(
+      stamped,
+      this.env,
+      {
+        ...(allowlist === undefined ? {} : { allowlist }),
+        routeNetworkSecrets: request =>
+          substituteNetworkSecrets(
+            request,
+            credentialTarget === undefined ? { containerId } : { containerId, credentialTarget },
+            input => resolveOutboundCredential(this.env, input)
+          ),
+        ...(egressAudit === true && allocationRef !== undefined
+          ? {
+              audit: {
+                allocationRef,
+                store: () => egressAuditStore(this.env, { containerId }),
+              },
             }
-          },
-          'recordEgressRequest',
-          {
-            maxAttempts: 3,
-            baseBackoffMs: 100,
-            maxBackoffMs: 500,
-            scope: { deadlineAt: Date.now() + 5_000 },
-          }
-        );
-      } catch {
-        return new Response('Egress audit unavailable', { status: 502 });
-      }
-    }
-    if (!allowed) return new Response('Egress destination disallowed', { status: 403 });
-    if (egressAudit === true || policy.data !== undefined) {
-      const headers = new Headers(request.headers);
-      if (policy.data !== undefined) headers.set('Host', url.host);
-      request = new Request(request, { headers, redirect: 'manual' });
-    }
-    // Match the allowlist's canonical form so `session-sync.kiloapps.io.` cannot skip the binding.
-    if (egressDomainSchema.safeParse(url.hostname).data === SESSION_SYNC_HOSTNAME) {
-      // The runtime handle must reach Session Sync only through its binding.
-      if (url.origin !== CLOUD_AGENT_SESSION_SYNC_ORIGIN) {
-        return new Response('Session Sync requires HTTPS', { status: 403 });
-      }
-      if (!this.env.SESSION_SYNC) {
-        return Response.json(
-          { error: { code: 'auth_unavailable', retryable: true } },
-          { status: 503 }
-        );
-      }
-      return this.env.SESSION_SYNC.fetch(request);
-    }
-    return handleManagedScmOutbound(request, this.env, { containerId });
+          : {}),
+      },
+      upstream =>
+        handleManagedScmOutbound(upstream, this.env, {
+          containerId,
+          ...(credentialTarget === undefined ? {} : { credentialTarget }),
+          executionCtx: this.ctx,
+        })
+    );
   }
 }

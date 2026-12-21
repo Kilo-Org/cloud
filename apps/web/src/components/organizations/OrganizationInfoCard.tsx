@@ -9,6 +9,8 @@ import {
   useOrganizationWithMembers,
   useUpdateSuppressTrialMessaging,
   useUpdateKiloEncrypt,
+  useUpdateGitHubEgressEnabled,
+  useUpdateAllowNonSsoSignInMethods,
 } from '@/app/api/organizations/hooks';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -32,7 +34,6 @@ import {
 } from 'lucide-react';
 import {
   useIsKiloAdmin,
-  useIsAutoTopUpEnabled,
   useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
 import BuyOrganizationCreditsDialog from '@/components/payment/BuyOrganizationCreditsDialog';
@@ -183,6 +184,8 @@ function Inner(props: InnerProps) {
   const updateCompanyDomain = useUpdateCompanyDomain();
   const updateSuppressTrialMessaging = useUpdateSuppressTrialMessaging();
   const updateKiloEncrypt = useUpdateKiloEncrypt();
+  const updateGitHubEgressEnabled = useUpdateGitHubEgressEnabled();
+  const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
   const expiringCreditGroups = useExpiringCredits(id);
 
@@ -266,7 +269,6 @@ function Inner(props: InnerProps) {
   };
 
   const isKiloAdmin = useIsKiloAdmin();
-  const isAutoTopUpEnabled = useIsAutoTopUpEnabled();
   const isInAdminDashboard = isKiloAdmin && showAdminControls;
   const canManageBilling = useCanManageBilling();
   const hierarchyQuery = useAdminOrganizationHierarchy(id, isInAdminDashboard);
@@ -303,6 +305,28 @@ function Inner(props: InnerProps) {
       });
     } catch (error) {
       console.error('Failed to toggle AI Guardrails:', error);
+    }
+  };
+
+  const handleGitHubEgressEnabledToggle = async () => {
+    try {
+      await updateGitHubEgressEnabled.mutateAsync({
+        organizationId: id,
+        github_egress_enabled: !info.settings?.github_egress_enabled,
+      });
+    } catch (error) {
+      console.error('Failed to toggle GitHub Egress:', error);
+    }
+  };
+
+  const handleAllowNonSsoSignInMethodsToggle = async () => {
+    try {
+      await updateAllowNonSsoSignInMethods.mutateAsync({
+        organizationId: id,
+        allow_non_sso_sign_in_methods: !info.settings?.allow_non_sso_sign_in_methods,
+      });
+    } catch (error) {
+      console.error('Failed to toggle non-SSO sign-in methods:', error);
     }
   };
 
@@ -455,7 +479,7 @@ function Inner(props: InnerProps) {
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
-              {auto_top_up_enabled && isAutoTopUpEnabled && (
+              {auto_top_up_enabled && (
                 <Link
                   href={`/organizations/${id}/payment-details`}
                   className="text-muted-foreground hover:text-foreground text-sm hover:underline"
@@ -561,6 +585,42 @@ function Inner(props: InnerProps) {
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   title="Toggle AI Guardrails for this organization"
                   aria-label="Toggle AI Guardrails for this organization"
+                >
+                  <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="text-muted-foreground text-sm font-medium">GitHub Egress</label>
+              <div className="mt-1 flex items-center gap-2">
+                <BooleanBadge positive={info.settings?.github_egress_enabled ?? false}>
+                  {info.settings?.github_egress_enabled ? 'Enabled' : 'Disabled'}
+                </BooleanBadge>
+                <button
+                  onClick={handleGitHubEgressEnabledToggle}
+                  disabled={updateGitHubEgressEnabled.isPending}
+                  className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  title="Toggle GitHub Egress for this organization"
+                  aria-label="Toggle GitHub Egress for this organization"
+                >
+                  <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="text-muted-foreground text-sm font-medium">
+                Non-SSO Sign-in Methods for SSO Members
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <BooleanBadge positive={info.settings?.allow_non_sso_sign_in_methods ?? false}>
+                  {info.settings?.allow_non_sso_sign_in_methods ? 'Allowed' : 'Not allowed'}
+                </BooleanBadge>
+                <button
+                  onClick={handleAllowNonSsoSignInMethodsToggle}
+                  disabled={updateAllowNonSsoSignInMethods.isPending}
+                  className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  title="Toggle whether members of this organization's SSO domain can link other sign-in methods"
+                  aria-label="Toggle whether members of this organization's SSO domain can link other sign-in methods"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>

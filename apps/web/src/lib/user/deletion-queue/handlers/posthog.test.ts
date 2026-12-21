@@ -8,6 +8,7 @@ import { UserDeletionStepKey, UserDeletionStepStatus } from '@kilocode/db/schema
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { USER_DELETION_DEFAULT_POSTHOG_HOST } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { encryptDeletionResourceIds } from '@/lib/user/deletion-queue/deletion-crypto';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { hmacResourceRef } from '@/lib/user/deletion-queue/deletion-hmac';
 import { enqueueHistoricalUserDeletion } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
@@ -343,7 +344,55 @@ describe('handlePosthog', () => {
     expect(activity).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          details_json: { resource_hmac: hmacResourceRef(extra.id) },
+          details_json: { resource_hmac: await hmacResourceRef(extra.id) },
+        }),
+      ])
+    );
+  });
+
+  it('batches extra-identity email lookups into a single query', async () => {
+    const extraA = await insertTestUser({
+      google_user_email: `extra-a-${crypto.randomUUID()}@example.com`,
+    });
+    const extraB = await insertTestUser({
+      google_user_email: `extra-b-${crypto.randomUUID()}@example.com`,
+    });
+    const { request, step, context, email } = await setupLookupRequest();
+    mockPosthogFetch({
+      email,
+      persons: [
+        {
+          uuid: PERSON_A,
+          emails: [email, extraA.google_user_email, extraB.google_user_email],
+        },
+      ],
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+
+    const outcome = await handlePosthog({ request, step, context });
+    const userLookupCalls = selectSpy.mock.calls.filter(([fields]) => {
+      const selection = fields as unknown;
+      return selection !== null && typeof selection === 'object' && 'blocked_reason' in selection;
+    });
+    selectSpy.mockRestore();
+    expect(outcome.kind).toBe('succeeded');
+    expect(userLookupCalls).toHaveLength(1);
+    const activity = await db
+      .select()
+      .from(user_deletion_activity)
+      .where(
+        and(
+          eq(user_deletion_activity.request_id, request.id),
+          eq(user_deletion_activity.event_type, 'posthog_shared_identity')
+        )
+      );
+    expect(activity).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          details_json: { resource_hmac: await hmacResourceRef(extraA.id) },
+        }),
+        expect.objectContaining({
+          details_json: { resource_hmac: await hmacResourceRef(extraB.id) },
         }),
       ])
     );
@@ -398,6 +447,72 @@ describe('handlePosthog', () => {
     const finalStep = await loadStep(request.id);
     const outcome = await handlePosthog({ request, step: finalStep, context });
     expect(outcome.kind).toBe('succeeded');
+  });
+
+  it('returns claim_lost without overwriting progress when the claim is lost during verification', async () => {
+    const { request, step, context } = await setupSubmittedEffect([PERSON_A]);
+    const reassignedClaim = crypto.randomUUID();
+    await db
+      .update(user_deletion_steps)
+      .set({ claim_token: reassignedClaim })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, request.id),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+        )
+      );
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith(`/persons/${PERSON_A}/`)) return jsonResponse({ uuid: PERSON_A });
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+      kind: 'retry',
+      errorCode: 'claim_lost',
+      httpStatusClass: 'error',
+    });
+
+    const updated = await loadStep(request.id);
+    expect(updated.claim_token).toBe(reassignedClaim);
+    expect(updated.progress_json).toEqual(step.progress_json);
+  });
+
+  it('does not overwrite progress when the claim is lost while reserving the effect', async () => {
+    const { request, step, context, email } = await setupLookupRequest();
+    const reassignedClaim = crypto.randomUUID();
+    mockPosthogFetch({
+      email,
+      persons: [{ uuid: PERSON_A, emails: [email] }],
+    });
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async (name, fallback) => {
+      if (name === 'USER_DELETION_ENCRYPTION_KEY') {
+        await db
+          .update(user_deletion_steps)
+          .set({ claim_token: reassignedClaim })
+          .where(
+            and(
+              eq(user_deletion_steps.request_id, request.id),
+              eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+            )
+          );
+      }
+      return originalRead ? originalRead(name, fallback) : fallback;
+    });
+    try {
+      await expect(handlePosthog({ request, step, context })).resolves.toEqual({
+        kind: 'retry',
+        errorCode: 'claim_lost',
+        httpStatusClass: 'error',
+      });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+
+    const updated = await loadStep(request.id);
+    expect(updated.claim_token).toBe(reassignedClaim);
+    expect(updated.progress_json).toEqual(step.progress_json);
   });
 
   it('does not succeed when the first person is gone but another remains', async () => {
@@ -592,7 +707,7 @@ async function setupSubmittedEffect(
     .set({
       progress_json: {
         provider_ref: options.providerRef ?? 'submitted',
-        encrypted_resource_ids: encryptDeletionResourceIds(personIds),
+        encrypted_resource_ids: await encryptDeletionResourceIds(personIds),
         checkpoint_at: new Date().toISOString(),
       },
     })

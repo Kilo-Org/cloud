@@ -1,0 +1,50 @@
+import { and, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+
+import { createPublicReportLoader, type PublicReport } from '@/lib/public-report';
+import { organizations } from '@kilocode/db/schema';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+
+export const ossSponsorsSchema = z.array(
+  z.object({
+    githubUrl: z.string().min(1),
+    tier: z.number(),
+  })
+);
+
+export type OssSponsor = z.infer<typeof ossSponsorsSchema>[number];
+
+async function loadOssSponsors(): Promise<OssSponsor[]> {
+  const ossOrgs = await readDb
+    .select({
+      settings: organizations.settings,
+    })
+    .from(organizations)
+    .where(
+      and(
+        sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
+        sql`${organizations.settings}->>'oss_github_url' IS NOT NULL`,
+        isNull(organizations.deleted_at)
+      )
+    );
+
+  const sponsors: OssSponsor[] = [];
+  for (const org of ossOrgs) {
+    const tier = org.settings.oss_sponsorship_tier;
+    const githubUrl = org.settings.oss_github_url;
+    if (tier != null && githubUrl) {
+      sponsors.push({ githubUrl, tier });
+    }
+  }
+
+  return sponsors;
+}
+
+export const ossSponsorsReport: PublicReport<OssSponsor[]> = {
+  errorMessage: 'Failed to fetch OSS sponsors',
+  loader: createPublicReportLoader({
+    load: loadOssSponsors,
+    schema: ossSponsorsSchema,
+    source: 'public-oss-sponsors-api',
+  }),
+};

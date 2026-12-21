@@ -174,3 +174,17 @@ it('tells the model what each tool expects, in the schema', async () => {
   expect(shown(zero)).toMatchObject({ default: false });
   expect(shown(plain)).toMatchObject({ default: true });
 });
+
+it('advertises the deadline the runtime actually honours for a wait-true tool', async () => {
+  const omitted = await answered(tool({ wait: true, inlineFor: Duration.zero }));
+  const explicit = await answered(tool({ wait: true, inlineFor: Duration.zero }), true);
+
+  /* `wait: true` with a zero deadline has no waiting time to spend, so the
+     schema default must agree with the immediate backgrounding. */
+  expect(shown(omitted)).toMatchObject({ default: false });
+  expect(bodyOf(omitted.value)).toContain('still running');
+  /* The model can still insist on waiting: it uses the session deadline, not
+     the tool's zero. */
+  expect(shown(explicit)).toMatchObject({ default: false });
+  expect(bodyOf(explicit.value)).toBe('nine');
+});

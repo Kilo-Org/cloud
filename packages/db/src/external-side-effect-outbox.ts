@@ -19,6 +19,11 @@
  * `resetInviteEmailForResend` resets the existing row for a `resendInvite`
  * mutation: it returns the row to `pending` with a cleared attempt clock and
  * never inserts a second row, so the unique `invitation_id` constraint holds.
+ *
+ * `payload.acceptInviteUrl` holds the invite bearer. Phase 1 keeps it (dual-read
+ * compatibility with instances that only rearm the row), and a resend writes
+ * the fresh URL for the rotated token. A later contract phase redacts it once
+ * delivery or revocation has finished with it.
  */
 import { and, eq, exists, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
@@ -260,9 +265,9 @@ export async function reclaimStaleInviteEmails(
 
 /**
  * Resets the existing outbox row for a `resendInvite` mutation: returns it to
- * `pending` with a cleared attempt clock and error, ready for the next cron
- * pass. It updates the existing row rather than inserting a second one, so the
- * unique `invitation_id` constraint is never violated.
+ * `pending` with a cleared attempt clock and error, and writes the fresh accept
+ * URL the caller minted for the rotated invitation token, so a reset row always
+ * carries the link its send needs.
  *
  * The update is fenced on the linked invitation still being valid: it only
  * matches while the `organization_invitations` row has `expires_at > now()` and
@@ -278,7 +283,8 @@ export async function reclaimStaleInviteEmails(
  */
 export async function resetInviteEmailForResend(
   database: SideEffectOutboxDatabase,
-  invitationId: string
+  invitationId: string,
+  acceptInviteUrl: string
 ): Promise<ExternalSideEffectOutboxRow | null> {
   const [updated] = await database
     .update(external_side_effect_outbox)
@@ -288,6 +294,7 @@ export async function resetInviteEmailForResend(
       next_attempt_at: sql`now()`,
       claimed_at: null,
       last_error: null,
+      payload: sql`jsonb_set(${external_side_effect_outbox.payload}, '{acceptInviteUrl}', to_jsonb(${acceptInviteUrl}::text))`,
     })
     .where(
       and(

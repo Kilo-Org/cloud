@@ -1,11 +1,17 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
-export { withDORetry, DEFAULT_DO_RETRY_CONFIG } from './do-retry.js';
-export type { DORetryConfig, DORetryScope } from './do-retry.js';
+export { withCallScope, stubRetryForDeadline } from './call-scope.js';
+export type { CallScope, StubRetry } from './call-scope.js';
 
-export { backendAuthMiddleware } from './backend-auth-middleware.js';
+export {
+  isTransientDurableObjectFailure,
+  isTransientR2Failure,
+  isDurableObjectRetryDeadline,
+  isNetworkConnectionLost,
+} from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
+export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';
 
 export { createR2Client } from './r2-client.js';
 export type { R2Client, R2ClientConfig } from './r2-client.js';
@@ -19,7 +25,7 @@ export { formatError } from './format-error.js';
 
 export { extractBearerToken } from './extract-bearer-token.js';
 
-export { sha256Hex } from './sha256.js';
+export { sha256Hex, sha384Hex, sha512Hex } from './sha256.js';
 
 export { createErrorHandler } from './error-handler.js';
 
@@ -29,10 +35,12 @@ export type { Owner, MCPServerConfig } from './types.js';
 
 export {
   CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS,
+  analysisCreditAdmissionResultSchema,
   createCloudAgentNextFetchClient,
   isCloudAgentNextBillingErrorBody,
 } from './cloud-agent-next-client.js';
 export type {
+  AnalysisCreditAdmissionResult,
   CloudAgentNextFetchClient,
   CallbackTarget,
   CloudAgentTerminalReason,
@@ -63,7 +71,6 @@ export {
   KILOCLAW_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   AI_ATTRIBUTION_AUDIENCE,
-  HTML_DEPLOY_AUDIENCE,
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -73,7 +80,17 @@ export {
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from './internal-service-token-audiences.js';
 export {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
+  ExportDispatchTargetClaimsSchema,
+  mintExportDispatchTarget,
+  verifyExportDispatchTarget,
+} from './export-dispatch-target.js';
+export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
+export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
+  BITBUCKET_CODE_REVIEW_WEBHOOK_CALLBACK_PATH_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
@@ -81,16 +98,33 @@ export {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
+  BITBUCKET_WORKSPACE_GRANT_ID_KEY,
+  BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
+  BitbucketWorkspaceAccessTokenMetadataSchema,
+  BitbucketWorkspaceWorkflowGrantMetadataSchema,
+  NonEmptyBitbucketMetadataStringSchema,
+  buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketWorkspaceAccessTokenAad,
   hasBitbucketAccessTokenFamilyPrefix,
+  hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
+  parseBitbucketCodeReviewWebhookCallbackPath,
+  parseBitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
 export type {
   BitbucketWorkspaceAccessTokenAadInput,
   BitbucketWorkspaceAccessTokenInvalidationReason,
+  BitbucketWorkspaceAccessTokenMetadata,
   BitbucketWorkspaceAccessTokenRequiredScope,
+  BitbucketWorkspaceWorkflowGrantMetadata,
 } from './bitbucket-workspace-access-token.js';
+export {
+  BITBUCKET_LEGACY_SUMMARY_MARKER,
+  BITBUCKET_SUMMARY_HEADING,
+  isBitbucketCodeReviewSummaryBody,
+} from './bitbucket-review-summary.js';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
@@ -138,6 +172,7 @@ export {
   verifyKiloToken,
   kiloTokenPayload,
   KILO_TOKEN_VERSION,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
 } from './kilo-token.js';
 export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
 export {
@@ -171,11 +206,27 @@ export { redactSensitiveHeaders } from './redact-headers.js';
 export { getVercelExecutionRegion } from './vercel-execution-region.js';
 export type { VercelExecutionRegion } from './vercel-execution-region.js';
 
+export {
+  classifyGitHubAccessDenialPhrase,
+  classifyGitHubRateLimitPhrase,
+  isGitHubRateLimitPhrase,
+} from './github-error-signals.js';
+export type {
+  GitHubAccessDenialPhraseSignal,
+  GitHubRateLimitPhraseSignal,
+} from './github-error-signals.js';
+
 export { normalizeGitUrl } from './normalize-git-url.js';
 
 export { chunkArray } from './chunk-array.js';
 
-export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+export { webUrlHost } from './web-url-host.js';
+
+export {
+  deriveCallbackToken,
+  deriveCallbackTokenV2,
+  verifyCallbackToken,
+} from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
 
 export {
@@ -255,8 +306,10 @@ export type {
 export {
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
-  hasInheritedOrganizationAccess,
+  findEffectiveOrganizationMemberRole,
+  hasEffectiveOrganizationAccess,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationMembershipJoinCondition,
@@ -265,6 +318,10 @@ export {
   personalOrActiveOrganizationCondition,
   personalOrInheritedOrganizationCondition,
 } from './organization-membership.js';
+export type {
+  OrganizationColumns,
+  OrganizationMembershipColumns,
+} from './organization-membership.js';
 
 export {
   MAX_AUTO_COMMIT_MESSAGE_BYTES,
@@ -272,3 +329,27 @@ export {
   autoCommitRecordSchema,
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
+
+export { honoExecutionCtx } from './sts-sender.js';
+export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
+
+export { readBoundedBody, readBoundedStream } from './bounded-stream-reader.js';
+export type {
+  BoundedBodyReadOptions,
+  BoundedBodyReadResult,
+  BoundedStreamReadResult,
+} from './bounded-stream-reader.js';
+
+export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
+
+export { serveFavicon } from './serve-favicon.js';
+
+export * from './audit-outbox.js';
+
+export {
+  STALE_ALARM_GRACE_MS,
+  isStalePastAlarm,
+  shouldReplaceAlarm,
+  scheduleAlarmAt,
+} from './durable-object-alarm.js';
+export type { AlarmStorage } from './durable-object-alarm.js';

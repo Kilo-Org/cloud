@@ -5,6 +5,7 @@ import {
   KILO_PASS_YEARLY_MONTHLY_BONUS_PERCENT,
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 import { formatIsoDateLabel, getNextBonusCreditsDateInlineLabel } from './nextBonusCreditsLabels';
 import type { KiloPassSubscription } from './kiloPassSubscription';
@@ -155,10 +156,6 @@ export type KiloPassSubscriptionInfoView = {
     cancel: { label: 'Cancel subscription' } | null;
   };
 };
-
-function isStripeSubscriptionEnded(status: KiloPassSubscription['status']): boolean {
-  return status === 'canceled' || status === 'unpaid' || status === 'incomplete_expired';
-}
 
 function formatUsdLabel(value: number | null | undefined): string | null {
   if (typeof value !== 'number') return null;

@@ -1,4 +1,4 @@
-import { beforeAll, describe, it, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, it, expect } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import {
@@ -121,6 +121,38 @@ describe('mapModelIdToVercel', () => {
   });
 });
 
+describe('versioned model IDs', () => {
+  it.each([
+    ['typesafe/jev-1.16', 'typesafe-ai/jev-1.16.0'],
+    ['typesafe/jev-2.0', 'typesafe-ai/jev-2.0.0'],
+    ['cohere/embed-v4', 'cohere/embed-v4.0'],
+    ['cohere/embed-5-fast', 'cohere/embed-v5.0-fast'],
+    ['cohere/embed-5-pro', 'cohere/embed-v5.0-pro'],
+  ])('round-trips %s as %s', (openRouterId, vercelId) => {
+    expect(mapResolvedModelIdToVercelWithoutOverrides(openRouterId)).toBe(vercelId);
+    expect(mapVercelModelIdToOpenRouter(vercelId, new Map())).toBe(openRouterId);
+  });
+
+  it.each(['jev', 'jev-router', 'jev-1.16:free', 'jev-1.16.1'])(
+    'only rewrites the TypeSafe prefix for %s',
+    name => {
+      expect(mapResolvedModelIdToVercelWithoutOverrides(`typesafe/${name}`)).toBe(
+        `typesafe-ai/${name}`
+      );
+      expect(mapVercelModelIdToOpenRouter(`typesafe-ai/${name}`, new Map())).toBe(
+        `typesafe/${name}`
+      );
+    }
+  );
+
+  it('keeps an explicit override ahead of a version rule in both directions', () => {
+    const override = new Map([['typesafe/jev-1.13', 'typesafe-ai/jev']]);
+    expect(mapResolvedModelIdToVercel('typesafe/jev-1.13', override)).toBe('typesafe-ai/jev');
+    expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev', override)).toBe('typesafe/jev-1.13');
+    expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev-1.13.0', override)).toBeUndefined();
+  });
+});
+
 describe('mapVercelModelIdToOpenRouter', () => {
   const overrideMap = new Map(overrides.map(o => [o.openrouter_model_id, o.vercel_model_id]));
 
@@ -146,6 +178,21 @@ describe('mapVercelModelIdToOpenRouter', () => {
     );
   });
 
+  it('maps a Vercel free model back to the OpenRouter free id of its override', () => {
+    const freeOverrides = new Map([
+      ['nvidia/nemotron-3.5-lightning:free', 'nvidia/nemotron-3.5-lightning-free'],
+    ]);
+    expect(mapVercelModelIdToOpenRouter('nvidia/nemotron-3.5-lightning-free', freeOverrides)).toBe(
+      'nvidia/nemotron-3.5-lightning:free'
+    );
+    expect(mapResolvedModelIdToVercel('nvidia/nemotron-3.5-lightning:free', freeOverrides)).toBe(
+      'nvidia/nemotron-3.5-lightning-free'
+    );
+    expect(mapResolvedModelIdToVercel('nvidia/nemotron-3.5-lightning', freeOverrides)).toBe(
+      'nvidia/nemotron-3.5-lightning'
+    );
+  });
+
   it('returns undefined when an override sends the reversed id to another Vercel model', () => {
     expect(
       mapVercelModelIdToOpenRouter('alibaba/qwen-max', new Map([['qwen/qwen-max', 'other/model']]))
@@ -164,4 +211,28 @@ describe('mapVercelModelIdToOpenRouter', () => {
       expect(mapResolvedModelIdToVercel(openRouterModelId ?? '', overrideMap)).toBe(vercelModelId);
     }
   );
+});
+
+describe('readVercelModelIdOverrides', () => {
+  // The uncached reader is the unit under test: the cached getter would serve its last value for a
+  // minute and hide a reseed.
+  beforeEach(async () => {
+    await cleanupDbForTest();
+  });
+
+  it('resolves an empty map when no config row exists', async () => {
+    await expect(readVercelModelIdOverrides()).resolves.toEqual(new Map());
+  });
+
+  it('resolves an empty map when the column is NULL', async () => {
+    await db.insert(ai_gateway_config).values({ config: {} });
+    await expect(readVercelModelIdOverrides()).resolves.toEqual(new Map());
+  });
+
+  it('resolves the stored mapping', async () => {
+    await db.insert(ai_gateway_config).values({ vercel_model_id_overrides: { overrides } });
+    await expect(readVercelModelIdOverrides()).resolves.toEqual(
+      new Map(overrides.map(o => [o.openrouter_model_id, o.vercel_model_id]))
+    );
+  });
 });

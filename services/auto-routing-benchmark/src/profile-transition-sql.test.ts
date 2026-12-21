@@ -7,24 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
 import { markProfilesFailedForRunStatement, markProfilesReadyForRunStatement } from './db';
-
-const SCHEMA_SQL = `
-  CREATE TABLE benchmark_profiles (
-    model TEXT NOT NULL,
-    variant TEXT NOT NULL DEFAULT '',
-    engine_identity TEXT NOT NULL,
-    repetitions INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    run_id TEXT,
-    failure_reason TEXT,
-    requested_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    completed_at TEXT,
-    platform_requested INTEGER NOT NULL DEFAULT 0,
-    user_requested INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (model, variant, engine_identity, repetitions)
-  );
-`;
+import { applyBenchmarkMigrations } from '../test/sqlite-d1';
 
 type SqlQuery = { sql: string; params: unknown[] };
 
@@ -99,13 +82,13 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
 
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
-    db.exec(SCHEMA_SQL);
+    applyBenchmarkMigrations(db);
   });
 
   it('transitions running rows owned by this run_id to ready', () => {
     insertProfile(db, { model: 'm/owned', status: 'running', run_id: 'run-old' });
 
-    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now)));
+    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now, 0)));
 
     expect(allProfiles(db)).toEqual([
       {
@@ -114,6 +97,27 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
         run_id: 'run-old',
         failure_reason: null,
         completed_at: now,
+      },
+    ]);
+  });
+
+  it('does not update a non-running row owned by the same run_id', () => {
+    insertProfile(db, {
+      model: 'm/ready',
+      status: 'ready',
+      run_id: 'run-old',
+      completed_at: '2026-07-28T09:00:00.000Z',
+    });
+
+    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now, 0)));
+
+    expect(allProfiles(db)).toEqual([
+      {
+        model: 'm/ready',
+        status: 'ready',
+        run_id: 'run-old',
+        failure_reason: null,
+        completed_at: '2026-07-28T09:00:00.000Z',
       },
     ]);
   });
@@ -129,7 +133,7 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
       updated_at: '2026-07-28T11:00:00.000Z',
     });
 
-    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now)));
+    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-old', now, 0)));
 
     expect(allProfiles(db)).toEqual([
       {
@@ -150,7 +154,7 @@ describe('markProfilesReadyForRunStatement (real SQLite)', () => {
       completed_at: '2026-07-28T09:00:00.000Z',
     });
 
-    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-other', now)));
+    runQuery(db, toSql(markProfilesReadyForRunStatement(orm, 'run-other', now, 0)));
 
     expect(allProfiles(db)).toEqual([
       {
@@ -171,13 +175,23 @@ describe('markProfilesFailedForRunStatement (real SQLite)', () => {
 
   beforeEach(() => {
     db = new DatabaseSync(':memory:');
-    db.exec(SCHEMA_SQL);
+    applyBenchmarkMigrations(db);
   });
 
   it('transitions running rows owned by this run_id to failed', () => {
     insertProfile(db, { model: 'm/owned', status: 'running', run_id: 'run-old' });
 
-    runQuery(db, toSql(markProfilesFailedForRunStatement(orm, 'run-old', 'enqueue failed', now)));
+    runQuery(
+      db,
+      toSql(
+        markProfilesFailedForRunStatement(
+          orm,
+          'run-old',
+          { failureClass: 'run_init_failed', reason: 'enqueue failed' },
+          now
+        )
+      )
+    );
 
     expect(allProfiles(db)).toEqual([
       {
@@ -199,7 +213,17 @@ describe('markProfilesFailedForRunStatement (real SQLite)', () => {
       updated_at: '2026-07-28T11:00:00.000Z',
     });
 
-    runQuery(db, toSql(markProfilesFailedForRunStatement(orm, 'run-old', 'boom', now)));
+    runQuery(
+      db,
+      toSql(
+        markProfilesFailedForRunStatement(
+          orm,
+          'run-old',
+          { failureClass: 'unknown', reason: 'boom' },
+          now
+        )
+      )
+    );
 
     expect(allProfiles(db)).toEqual([
       {
@@ -220,7 +244,17 @@ describe('markProfilesFailedForRunStatement (real SQLite)', () => {
       completed_at: '2026-07-28T09:00:00.000Z',
     });
 
-    runQuery(db, toSql(markProfilesFailedForRunStatement(orm, 'run-other', 'late fail', now)));
+    runQuery(
+      db,
+      toSql(
+        markProfilesFailedForRunStatement(
+          orm,
+          'run-other',
+          { failureClass: 'unknown', reason: 'late fail' },
+          now
+        )
+      )
+    );
 
     expect(allProfiles(db)).toEqual([
       {
@@ -249,7 +283,17 @@ describe('markProfilesFailedForRunStatement (real SQLite)', () => {
     });
     insertProfile(db, { model: 'm/d', status: 'running', run_id: 'run-other' });
 
-    runQuery(db, toSql(markProfilesFailedForRunStatement(orm, 'run-old', 'timeout', now)));
+    runQuery(
+      db,
+      toSql(
+        markProfilesFailedForRunStatement(
+          orm,
+          'run-old',
+          { failureClass: 'run_timed_out', reason: 'timeout' },
+          now
+        )
+      )
+    );
 
     expect(allProfiles(db)).toEqual([
       {

@@ -6,13 +6,20 @@ import {
   publicCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import {
-  createAllowPredicateFromProviderAllowList,
   createAllowPredicateFromRestrictions,
+  type CustomLlmGrantee,
   type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
+import type { ByokPrivateProviderDefinition } from '@kilocode/db/schema-types';
+import { byok_api_keys } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { testByokEnvelope } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { CLAUDE_SONNET_LATEST_MODEL_ALIAS } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 
 const RESTRICTED_PUBLIC_MODEL = 'test/restricted-public';
+const unrestricted = { requireModelInCurrentSnapshot: false, modelDenyList: [] };
 
 function lookup(map: Record<string, string[]>): ProviderLookup {
   return async modelId => new Set(map[modelId] ?? []);
@@ -30,9 +37,8 @@ describe('model access predicates', () => {
   });
 
   test('undefined provider allow list only applies model deny list', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      ['openai/gpt-4o'],
-      undefined,
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, modelDenyList: ['openai/gpt-4o'] },
       lookup({ 'anthropic/claude-3-opus': ['anthropic'] })
     );
 
@@ -41,9 +47,8 @@ describe('model access predicates', () => {
   });
 
   test('empty model deny list allows all known models from allowed providers', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      [],
-      ['openai'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['openai'] },
       lookup({ 'openai/gpt-4o': ['openai'] })
     );
 
@@ -51,15 +56,17 @@ describe('model access predicates', () => {
   });
 
   test('model deny list normalizes model ids', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(['openai/gpt-4o'], undefined);
+    const isAllowed = createAllowPredicateFromRestrictions({
+      ...unrestricted,
+      modelDenyList: ['openai/gpt-4o'],
+    });
 
     await expect(isAllowed('openai/gpt-4o:free')).resolves.toBe(false);
   });
 
   test('provider allow list denies models offered only by unlisted providers', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      undefined,
-      ['openai'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['openai'] },
       lookup({ 'baidu/ernie': ['baidu-qianfan'] })
     );
 
@@ -67,17 +74,82 @@ describe('model access predicates', () => {
   });
 
   test('provider allow list allows models with at least one listed provider', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      undefined,
-      ['openai'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['openai'] },
       lookup({ 'openai/gpt-4o': ['baidu-qianfan', 'openai'] })
     );
 
     await expect(isAllowed('openai/gpt-4o')).resolves.toBe(true);
   });
 
+  describe('virtual-provider routers', () => {
+    const ROUTER_MODEL = 'router/auto';
+    const routerOnly = lookup({ [ROUTER_MODEL]: ['virtual'] });
+
+    test('admits a virtual-only router when the allow list permits a real provider too', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        { ...unrestricted, providerAllowList: ['virtual', 'openai'] },
+        routerOnly
+      );
+
+      await expect(isAllowed(ROUTER_MODEL)).resolves.toBe(true);
+    });
+
+    test('denies a virtual-only router when the allow list permits only the virtual provider', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        { ...unrestricted, providerAllowList: ['virtual'] },
+        routerOnly
+      );
+
+      await expect(isAllowed(ROUTER_MODEL)).resolves.toBe(false);
+    });
+
+    test('denies a virtual-only router when the allow list omits the virtual provider', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        { ...unrestricted, providerAllowList: ['openai'] },
+        routerOnly
+      );
+
+      await expect(isAllowed(ROUTER_MODEL)).resolves.toBe(false);
+    });
+
+    test('admits a virtual-only router in the snapshot without a provider allow list', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        { ...unrestricted, requireModelInCurrentSnapshot: true },
+        routerOnly
+      );
+
+      await expect(isAllowed(ROUTER_MODEL)).resolves.toBe(true);
+    });
+
+    test('model deny list still wins over a permitted virtual router', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        {
+          ...unrestricted,
+          modelDenyList: [ROUTER_MODEL],
+          providerAllowList: ['virtual', 'openai'],
+        },
+        routerOnly
+      );
+
+      await expect(isAllowed(ROUTER_MODEL)).resolves.toBe(false);
+    });
+
+    test('does not widen a model served by a real provider and the virtual provider', async () => {
+      const isAllowed = createAllowPredicateFromRestrictions(
+        { ...unrestricted, providerAllowList: ['openai'] },
+        lookup({ 'openai/gpt-4o': ['openai', 'virtual'] })
+      );
+
+      await expect(isAllowed('openai/gpt-4o')).resolves.toBe(true);
+    });
+  });
+
   test('provider allow list denies models missing from the current snapshot', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(undefined, ['openai'], lookup({}));
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['openai'] },
+      lookup({})
+    );
 
     await expect(isAllowed('grok-4.5')).resolves.toBe(false);
   });
@@ -128,6 +200,106 @@ describe('model access predicates', () => {
 
     await expect(deniedByModelPolicy(CLAUDE_SONNET_LATEST_MODEL_ALIAS)).resolves.toBe(false);
     await expect(missingFromSnapshot(CLAUDE_SONNET_LATEST_MODEL_ALIAS)).resolves.toBe(false);
+  });
+
+  describe('private provider models', () => {
+    const PRIVATE_PROVIDER_ID = 'private-a1b2c3d4e5';
+    const CATALOG_PRIVATE_PROVIDER_ID = 'private-b1c2d3e4f5';
+    const DISABLED_PRIVATE_PROVIDER_ID = 'private-c1d2e3f4g5';
+    let organizationId: string;
+    let otherOrganizationId: string;
+
+    function privateProviderDefinition(): ByokPrivateProviderDefinition {
+      return {
+        type: 'standard',
+        credentials_type: 'api_key',
+        name: 'Acme',
+        base_url: 'https://llm.acme.example/v1',
+        api_kinds: ['chat_completions'],
+        reasoning_format: 'reasoning-details',
+        send_prompt_cache_key: false,
+        disable_url_suffix: false,
+        send_max_completion_tokens: false,
+        models: [
+          {
+            id: 'acme/coder',
+            internal_id: 'coder-v2',
+            context_length: 1000,
+            max_completion_tokens: 10,
+          },
+        ],
+      };
+    }
+
+    beforeAll(async () => {
+      const user = await insertTestUser();
+      organizationId = (
+        await createTestOrganization(`Private provider ${crypto.randomUUID()}`, user.id, 0)
+      ).id;
+      otherOrganizationId = (
+        await createTestOrganization(`Private provider ${crypto.randomUUID()}`, user.id, 0)
+      ).id;
+      await db.insert(byok_api_keys).values(
+        [
+          { providerId: PRIVATE_PROVIDER_ID, catalogMode: false, isEnabled: true },
+          { providerId: CATALOG_PRIVATE_PROVIDER_ID, catalogMode: true, isEnabled: true },
+          { providerId: DISABLED_PRIVATE_PROVIDER_ID, catalogMode: false, isEnabled: false },
+        ].map(key => ({
+          organization_id: organizationId,
+          provider_id: key.providerId,
+          encrypted_api_key_envelope: testByokEnvelope('{"type":"api_key","api_key":"secret"}'),
+          created_by: user.id,
+          is_enabled: key.isEnabled,
+          settings: {
+            serve_catalog_models: key.catalogMode,
+            private_provider: privateProviderDefinition(),
+          },
+        }))
+      );
+    });
+
+    function isAllowed(modelId: string, grantee: CustomLlmGrantee | undefined) {
+      return createAllowPredicateFromRestrictions(
+        {
+          requireModelInCurrentSnapshot: true,
+          providerAllowList: [],
+          modelDenyList: [modelId],
+          customLlmGrantee: grantee,
+        },
+        lookup({})
+      )(modelId);
+    }
+
+    test('exempts a model the grantee organization private provider lists', async () => {
+      await expect(
+        isAllowed(`${PRIVATE_PROVIDER_ID}/acme/coder`, { organizationId, groupIds: [] })
+      ).resolves.toBe(true);
+    });
+
+    test.each([
+      ['an unlisted model', `${PRIVATE_PROVIDER_ID}/acme/other`, () => organizationId],
+      [
+        'a catalog-mode private provider',
+        `${CATALOG_PRIVATE_PROVIDER_ID}/acme/coder`,
+        () => organizationId,
+      ],
+      [
+        'a disabled private provider',
+        `${DISABLED_PRIVATE_PROVIDER_ID}/acme/coder`,
+        () => organizationId,
+      ],
+      ['an unknown private provider', 'private-zzzzzzzzzz/acme/coder', () => organizationId],
+      ['another organization', `${PRIVATE_PROVIDER_ID}/acme/coder`, () => otherOrganizationId],
+    ])('does not exempt %s', async (_case, modelId, grantee) => {
+      await expect(isAllowed(modelId, { organizationId: grantee(), groupIds: [] })).resolves.toBe(
+        false
+      );
+    });
+
+    test('does not exempt a private provider model without a grantee', async () => {
+      await expect(isAllowed(`${PRIVATE_PROVIDER_ID}/acme/coder`, undefined)).resolves.toBe(false);
+      await expect(isAllowed('private-provider-short/acme/coder', undefined)).resolves.toBe(false);
+    });
   });
 
   describe('custom LLMs', () => {
@@ -238,9 +410,8 @@ describe('model access predicates', () => {
   });
 
   test('provider allow list still applies model deny list', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      ['openai/gpt-4o'],
-      ['openai'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, modelDenyList: ['openai/gpt-4o'], providerAllowList: ['openai'] },
       lookup({ 'openai/gpt-4o': ['openai'] })
     );
 
@@ -262,9 +433,8 @@ describe('model access predicates', () => {
   });
 
   test('provider allow list hides restricted public custom LLMs when every restricted provider is disabled', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      undefined,
-      ['deepseek', 'fireworks'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['deepseek', 'fireworks'] },
       lookup({ 'stepfun/step-5-preview': ['fireworks', 'stepfun'] })
     );
 
@@ -273,9 +443,8 @@ describe('model access predicates', () => {
   });
 
   test('provider allow list keeps restricted public custom LLMs when a restricted provider remains enabled', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(
-      undefined,
-      ['stepfun', 'fireworks'],
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['stepfun', 'fireworks'] },
       lookup({ 'stepfun/step-5-preview': ['fireworks'] })
     );
 
@@ -283,7 +452,10 @@ describe('model access predicates', () => {
   });
 
   test('provider allow list still evaluates restricted public custom LLMs missing from the snapshot', async () => {
-    const isAllowed = createAllowPredicateFromProviderAllowList(undefined, ['stepfun'], lookup({}));
+    const isAllowed = createAllowPredicateFromRestrictions(
+      { ...unrestricted, providerAllowList: ['stepfun'] },
+      lookup({})
+    );
 
     await expect(isAllowed(RESTRICTED_PUBLIC_MODEL)).resolves.toBe(true);
     await expect(isAllowed('unknown/model')).resolves.toBe(false);

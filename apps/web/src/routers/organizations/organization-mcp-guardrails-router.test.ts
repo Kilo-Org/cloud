@@ -12,7 +12,7 @@ import {
   type NewOrganizationMcpConnectEvent,
   type User,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
 
@@ -25,6 +25,9 @@ jest.mock('@/lib/organizations/guardrails/catalog', () => ({
   resolveMcpCatalogItem: (...args: unknown[]) => mockResolve(...args),
   findMcpCatalogMatch: (...args: unknown[]) => mockFindMatch(...args),
 }));
+
+// The connection tests seed thousands of events and run EXPLAIN ANALYZE.
+jest.setTimeout(30_000);
 
 const registryItem: McpCatalogItem = {
   source: 'mcp_registry',
@@ -111,6 +114,12 @@ describe('organization guardrails router', () => {
     await db
       .delete(organization_guardrails)
       .where(eq(organization_guardrails.organization_id, organizationId));
+  });
+
+  afterEach(() => {
+    // A test that times out while a pool.query spy is installed must not leak
+    // the spy into later tests, where it would wrap its own original query.
+    jest.restoreAllMocks();
   });
 
   describe('access', () => {
@@ -950,6 +959,225 @@ describe('organization guardrails router', () => {
       expect(vscode.connections[0].deniedUsers).toBe(1);
     });
 
+    it('resolves the latest target and server name within the active decision and client filters', async () => {
+      const identityKey = 'remote:https://mcp.example.com/mcp';
+      await db.insert(organization_mcp_connect_events).values([
+        event({
+          decision: 'denied',
+          identity_key: identityKey,
+          target: { kind: 'remote', url: 'https://first.example.com/mcp' },
+          server_name: 'first-name',
+          created_at: '2026-10-01T10:00:00Z',
+        }),
+        event({
+          decision: 'denied',
+          identity_key: identityKey,
+          target: { kind: 'remote', url: 'https://denied-latest.example.com/mcp' },
+          server_name: 'denied-latest-name',
+          client: 'vscode',
+          kilo_user_id: member.id,
+          created_at: '2026-10-02T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          identity_key: identityKey,
+          target: { kind: 'remote', url: 'https://allowed-latest.example.com/mcp' },
+          server_name: null,
+          created_at: '2026-10-03T10:00:00Z',
+        }),
+      ]);
+      const caller = await createCallerForUser(owner.id);
+
+      const all = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+      });
+      expect(all.connections).toEqual([
+        expect.objectContaining({
+          identityKey,
+          target: { kind: 'remote', url: 'https://allowed-latest.example.com/mcp' },
+          serverName: null,
+          allowedUsers: 1,
+          deniedUsers: 2,
+        }),
+      ]);
+
+      const denied = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        decision: 'denied',
+      });
+      expect(denied.connections).toEqual([
+        expect.objectContaining({
+          identityKey,
+          target: { kind: 'remote', url: 'https://denied-latest.example.com/mcp' },
+          serverName: 'denied-latest-name',
+          allowedUsers: 0,
+          deniedUsers: 2,
+        }),
+      ]);
+
+      const vscode = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        client: 'vscode',
+      });
+      expect(vscode.connections).toEqual([
+        expect.objectContaining({
+          identityKey,
+          target: { kind: 'remote', url: 'https://denied-latest.example.com/mcp' },
+          serverName: 'denied-latest-name',
+        }),
+      ]);
+    });
+
+    it('paginates connections deterministically and resolves latest events with a bounded lateral lookup', async () => {
+      const groupCount = 55;
+      const baseTime = Date.UTC(2026, 9, 1);
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (let i = 0; i < groupCount; i++) {
+        const suffix = String(i).padStart(2, '0');
+        const identityKey = `npm:package-${suffix}`;
+        values.push(
+          event({
+            decision: 'denied',
+            identity_key: identityKey,
+            target: { kind: 'package', ecosystem: 'npm', identifier: `old-package-${suffix}` },
+            server_name: `old-server-${suffix}`,
+            created_at: new Date(baseTime - 60_000).toISOString(),
+          }),
+          event({
+            decision: 'denied',
+            identity_key: identityKey,
+            target: { kind: 'package', ecosystem: 'npm', identifier: `package-${suffix}` },
+            server_name: `server-${suffix}`,
+            created_at: new Date(baseTime).toISOString(),
+          })
+        );
+        // Enough history per group that the per-group top-1 lookup prefers the
+        // identity-scoped index over scanning all organization events.
+        for (let j = 0; j < 98; j++) {
+          values.push(
+            event({
+              decision: 'denied',
+              identity_key: identityKey,
+              target: { kind: 'package', ecosystem: 'npm', identifier: `older-${suffix}-${j}` },
+              server_name: `older-server-${suffix}-${j}`,
+              created_at: new Date(baseTime - 61_000 - j * 1000).toISOString(),
+            })
+          );
+        }
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+
+      const caller = await createCallerForUser(owner.id);
+      type CapturedQuery = { text: string; params: unknown[] };
+      const originalQuery = pool.query.bind(pool);
+      const captured: CapturedQuery[] = [];
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+        const [config, queryValues] = args;
+        let text = '';
+        let params: unknown[] = [];
+        if (typeof config === 'string') {
+          text = config;
+          if (Array.isArray(queryValues)) params = queryValues;
+        } else if (config && typeof config === 'object') {
+          const queryConfig = config as { text?: string; values?: unknown[] };
+          text = queryConfig.text ?? '';
+          params = Array.isArray(queryValues) ? queryValues : (queryConfig.values ?? []);
+        }
+        captured.push({ text, params });
+        return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+      }) as unknown as typeof pool.query);
+
+      let firstPage: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.listConnections>>;
+      try {
+        firstPage = await caller.organizations.mcpGuardrails.listConnections({ organizationId });
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      expect(firstPage.nextCursor).toBe(50);
+      expect(firstPage.connections).toHaveLength(50);
+      expect(firstPage.connections[0]).toEqual(
+        expect.objectContaining({
+          identityKey: 'npm:package-00',
+          target: { kind: 'package', ecosystem: 'npm', identifier: 'package-00' },
+          serverName: 'server-00',
+        })
+      );
+      expect(firstPage.connections[49]?.identityKey).toBe('npm:package-49');
+
+      const secondPage = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: 50,
+      });
+      expect(secondPage.nextCursor).toBeNull();
+      expect(secondPage.connections.map(connection => connection.identityKey)).toEqual(
+        Array.from({ length: 5 }, (_, i) => `npm:package-${50 + i}`)
+      );
+      expect(secondPage.connections[0]?.serverName).toBe('server-50');
+
+      const pastEnd = await caller.organizations.mcpGuardrails.listConnections({
+        organizationId,
+        cursor: 100,
+      });
+      expect(pastEnd).toEqual({ connections: [], nextCursor: null });
+
+      const query = captured.find(
+        candidate =>
+          candidate.text.includes('organization_mcp_connect_events') &&
+          candidate.text.includes('max(')
+      );
+      if (!query) throw new Error('listConnections query was not captured');
+      expect(query.text).toMatch(/INNER JOIN LATERAL/i);
+      expect(query.text).not.toMatch(
+        /array_agg\s*\([^)]*\b(?:target|server_name)\b[^)]*order\s+by/i
+      );
+      expect(query.text).toMatch(/created_at"?\s*(?:<=|<)\s*paged_connections\.last_seen_at/);
+
+      type PlanNode = {
+        'Node Type'?: string;
+        'Relation Name'?: string;
+        'Index Name'?: string;
+        Plans?: PlanNode[];
+      };
+      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
+        if (Array.isArray(value)) {
+          for (const item of value) collectPlanNodes(item, nodes);
+          return nodes;
+        }
+        if (value === null || typeof value !== 'object') return nodes;
+        const record = value as Record<string, unknown>;
+        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'Node Type') collectPlanNodes(child, nodes);
+        }
+        return nodes;
+      };
+      const client = await pool.connect();
+      let explain: { rows: Record<string, unknown>[] };
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        explain = await client.query({
+          text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+          values: query.params,
+        });
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+      const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const nodes = collectPlanNodes(parsed);
+      expect(
+        nodes.some(
+          node =>
+            node['Relation Name'] === 'organization_mcp_connect_events' &&
+            node['Index Name'] === 'IDX_org_mcp_connect_events_org_identity' &&
+            /^Index (Only )?Scan$/.test(node['Node Type'] ?? '')
+        )
+      ).toBe(true);
+    });
+
     it('lists the users behind a server with their names', async () => {
       await seedEvents();
       const caller = await createCallerForUser(owner.id);
@@ -991,6 +1219,152 @@ describe('organization guardrails router', () => {
       await expect(
         memberCaller.organizations.mcpGuardrails.listConnections({ organizationId })
       ).rejects.toThrow();
+    });
+
+    it('keeps missing users and non-UUID user ids with numeric connect counts', async () => {
+      await db.insert(organization_mcp_connect_events).values([
+        event({
+          decision: 'allowed',
+          kilo_user_id: 'oauth-user-without-profile',
+          created_at: '2026-10-06T10:00:00Z',
+        }),
+        event({
+          decision: 'allowed',
+          kilo_user_id: 'oauth-user-without-profile',
+          created_at: '2026-10-07T10:00:00Z',
+        }),
+      ]);
+      const caller = await createCallerForUser(owner.id);
+
+      const result = await caller.organizations.mcpGuardrails.connectionUsers({
+        organizationId,
+        identityKey: 'remote:https://mcp.example.com/mcp',
+        decision: 'allowed',
+      });
+
+      expect(result.users).toEqual([
+        {
+          userId: 'oauth-user-without-profile',
+          name: null,
+          email: null,
+          client: 'cli',
+          decision: 'allowed',
+          connects: 2,
+          lastSeenAt: '2026-10-07T10:00:00.000Z',
+        },
+      ]);
+      expect(typeof result.users[0].connects).toBe('number');
+    });
+
+    it('limits groups before joining users and preserves ordering', async () => {
+      const groupCount = 205;
+      const baseTime = Date.UTC(2026, 9, 1);
+      const values: NewOrganizationMcpConnectEvent[] = [];
+      for (let i = 0; i < groupCount; i++) {
+        const userId = `deleted-user-${i}`;
+        const createdAt = baseTime + i * 60_000;
+        values.push(
+          event({
+            decision: 'denied',
+            kilo_user_id: userId,
+            created_at: new Date(createdAt).toISOString(),
+          }),
+          event({
+            decision: 'denied',
+            kilo_user_id: userId,
+            created_at: new Date(createdAt + 1_000).toISOString(),
+          })
+        );
+      }
+      await db.insert(organization_mcp_connect_events).values(values);
+
+      type CapturedQuery = { text: string; params: unknown[] };
+      type PlanNode = {
+        'Node Type'?: string;
+        'Join Type'?: string;
+        'Relation Name'?: string;
+        'Actual Rows'?: number;
+        Plans?: PlanNode[];
+      };
+      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
+        if (Array.isArray(value)) {
+          for (const item of value) collectPlanNodes(item, nodes);
+          return nodes;
+        }
+        if (value === null || typeof value !== 'object') return nodes;
+        const record = value as Record<string, unknown>;
+        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+        for (const [key, child] of Object.entries(record)) {
+          if (key !== 'Node Type') collectPlanNodes(child, nodes);
+        }
+        return nodes;
+      };
+      const hasRelation = (node: PlanNode, relation: string): boolean =>
+        node['Relation Name'] === relation ||
+        (node.Plans ?? []).some(child => hasRelation(child, relation));
+
+      const caller = await createCallerForUser(owner.id);
+      const originalQuery = pool.query.bind(pool);
+      const captured: CapturedQuery[] = [];
+      const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+        const [config, queryValues] = args;
+        let text = '';
+        let params: unknown[] = [];
+        if (typeof config === 'string') {
+          text = config;
+          if (Array.isArray(queryValues)) params = queryValues;
+        } else if (config && typeof config === 'object') {
+          const queryConfig = config as { text?: string; values?: unknown[] };
+          text = queryConfig.text ?? '';
+          params = Array.isArray(queryValues) ? queryValues : (queryConfig.values ?? []);
+        }
+        captured.push({ text, params });
+        return (originalQuery as unknown as (...a: unknown[]) => unknown)(...args);
+      }) as unknown as typeof pool.query);
+
+      let result: Awaited<ReturnType<typeof caller.organizations.mcpGuardrails.connectionUsers>>;
+      try {
+        result = await caller.organizations.mcpGuardrails.connectionUsers({
+          organizationId,
+          identityKey: 'remote:https://mcp.example.com/mcp',
+          decision: 'denied',
+        });
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      expect(result.users).toHaveLength(200);
+      expect(result.users[0]).toEqual({
+        userId: 'deleted-user-204',
+        name: null,
+        email: null,
+        client: 'cli',
+        decision: 'denied',
+        connects: 2,
+        lastSeenAt: new Date(baseTime + 204 * 60_000 + 1_000).toISOString(),
+      });
+      expect(result.users[199].userId).toBe('deleted-user-5');
+      expect(result.users.every(user => typeof user.connects === 'number')).toBe(true);
+
+      const query = captured.find(
+        candidate =>
+          candidate.text.includes('organization_mcp_connect_events') &&
+          candidate.text.includes('max(')
+      );
+      if (!query) throw new Error('connectionUsers query was not captured');
+      const explain = await pool.query({
+        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+        values: query.params,
+      });
+      const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const joinNode = collectPlanNodes(parsed).find(
+        node =>
+          (node['Join Type'] === 'Left' || /Left Join/.test(node['Node Type'] ?? '')) &&
+          hasRelation(node, 'kilocode_users')
+      );
+      expect(joinNode).toBeDefined();
+      expect(joinNode?.['Actual Rows']).toBeLessThanOrEqual(200);
     });
 
     it('approves a server as the matching registry entry', async () => {

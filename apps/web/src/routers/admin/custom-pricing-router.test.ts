@@ -3,29 +3,14 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config, type User } from '@kilocode/db/schema';
 import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 
 let admin: User;
 let nonAdmin: User;
 
 const config: CustomPricingConfig = {
-  models: [
-    {
-      model: 'vendor/model-a',
-      discountPercentage: 20,
-      pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million: 0.8,
-            completion_per_million: 4,
-            input_cache_read_per_million: 0.08,
-            input_cache_write_per_million: null,
-          },
-        },
-      ],
-    },
-  ],
+  free_models: ['vendor/model-a', 'vendor/model-b:free'],
+  expensive_models: ['vendor/model-pro'],
 };
 
 beforeEach(async () => {
@@ -41,7 +26,7 @@ beforeEach(async () => {
 
 describe('adminCustomPricingRouter', () => {
   it('rejects a non-admin caller', async () => {
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
     await expect(caller.admin.customPricing.get()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(caller.admin.customPricing.set({ config })).rejects.toMatchObject({
       code: 'FORBIDDEN',
@@ -49,7 +34,7 @@ describe('adminCustomPricingRouter', () => {
   });
 
   it('returns null when unset', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     await expect(caller.admin.customPricing.get()).resolves.toEqual({
       config: null,
     });
@@ -58,38 +43,41 @@ describe('adminCustomPricingRouter', () => {
   it('stores, updates, and clears the config without touching other columns', async () => {
     const preferredModels = { models: ['provider/model-a'] };
     await db.insert(ai_gateway_config).values({
-      config: { vercel_routing_enabled: false },
+      config: { vercel_routing_opt_out_models: [] },
       preferred_models: preferredModels,
     });
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.customPricing.set({ config });
     expect((await caller.admin.customPricing.get()).config).toEqual(config);
 
-    await caller.admin.customPricing.set({ config: { models: [] } });
-    expect((await caller.admin.customPricing.get()).config).toEqual({ models: [] });
+    await caller.admin.customPricing.set({ config: { free_models: [] } });
+    expect((await caller.admin.customPricing.get()).config).toEqual({
+      free_models: [],
+      expensive_models: [],
+    });
 
     await caller.admin.customPricing.set({ config: null });
     expect((await caller.admin.customPricing.get()).config).toBeNull();
 
     const [row] = await db.select().from(ai_gateway_config);
     expect(row).toMatchObject({
-      config: { vercel_routing_enabled: false },
+      config: { vercel_routing_opt_out_models: [] },
       preferred_models: preferredModels,
       custom_pricing: null,
     });
   });
 
   it('rejects an invalid config without writing', async () => {
-    const caller = await createCallerForUser(admin.id);
-    const [entry] = config.models;
+    const caller = await createSessionCallerForUser(admin.id);
     await expect(
       caller.admin.customPricing.set({
-        config: {
-          models: [{ ...entry, pricing: [{ ...entry.pricing[0], start_context_length: 1 }] }],
-        },
+        config: { free_models: ['vendor/model-a', 'vendor/model-a'] },
       })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Duplicate model'),
+    });
     expect(await db.select().from(ai_gateway_config)).toEqual([]);
   });
 });

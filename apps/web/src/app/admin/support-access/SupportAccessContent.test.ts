@@ -74,7 +74,9 @@ const mockEmergencies = { data: undefined as SupportRow[] | undefined, error: nu
 const mockOrgSearch = { data: undefined, isFetching: false, error: null };
 const mockMutate = jest.fn();
 
-jest.mock('next-auth/react', () => ({ useSession: () => mockSession }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ kiloUserId: mockSession.data?.kiloUserId }),
+}));
 // The spread in each component query erases wiring identity, so each options
 // object carries a routing tag (kind) that the mocked useQuery switches on.
 jest.mock('@tanstack/react-query', () => ({

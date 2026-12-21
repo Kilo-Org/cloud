@@ -1,3 +1,4 @@
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { fail } from './protocol';
 
 /** The platform may omit flags when an exception crosses an RPC boundary. */
@@ -10,6 +11,11 @@ export function isOverloaded(error: unknown): boolean {
     error.message ===
       'Your account is generating too much load on Durable Objects. Please back off and try again later.'
   );
+}
+
+/** True for overloads and transient Durable Object resets or transport failures. */
+export function isRetryableDurableObjectFailure(error: unknown): boolean {
+  return isOverloaded(error) || isTransientDurableObjectFailure(error);
 }
 
 export type FailureCause =
@@ -47,17 +53,6 @@ export function failureCause(error: unknown): FailureCause {
     if (message === 'Presence watch budget exceeded') return 'watch_budget';
   }
   return isOverloaded(error) ? 'platform_unknown' : 'unknown';
-}
-
-/** Do not carry a retryable flag into the immediate RPC retry policy. */
-export class ServiceOverloaded extends Error {
-  constructor() {
-    super('Session synchronization is temporarily overloaded');
-  }
-}
-
-export function rpcError(error: unknown): unknown {
-  return isOverloaded(error) ? new ServiceOverloaded() : error;
 }
 
 export function overloaded() {

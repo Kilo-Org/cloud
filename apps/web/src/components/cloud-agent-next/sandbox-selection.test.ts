@@ -3,7 +3,6 @@ import {
   getSandboxAllocationRequest,
   type SandboxDestination,
   type SandboxSelectionCapabilities,
-  type SelectableSandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   formatSandboxCapacity,
@@ -11,14 +10,10 @@ import {
   getSandboxSelectionOptions,
 } from './sandbox-selection';
 
-const vercelLarge = getSandboxAllocationRequest('vercel-large');
-const byocLarge = {
-  provider: { id: 'vercel', account: 'byoc' },
-  instanceType: 'large',
-} satisfies SelectableSandboxAllocationRequest;
+const awsLarge = getSandboxAllocationRequest('aws-ec2-8g');
 const capabilities: SandboxSelectionCapabilities = {
   enabled: true,
-  options: [{ allocation: structuredClone(vercelLarge) }],
+  options: [{ allocation: structuredClone(awsLarge) }],
 };
 
 describe('formatSandboxCapacity', () => {
@@ -28,8 +23,12 @@ describe('formatSandboxCapacity', () => {
     [getSandboxAllocationRequest('cloudflare-containers-standard-3'), '2 vCPU / 8 GiB'],
     [getSandboxAllocationRequest('cloudflare-containers-standard-4'), '4 vCPU / 12 GiB'],
     [getSandboxAllocationRequest('isolated-standard'), '4 vCPU / 12 GiB'],
-    [getSandboxAllocationRequest('vercel-small'), '2 vCPU / 4 GiB'],
-    [byocLarge, '4 vCPU / 8 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-4g'), '2 vCPU · 4 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-8g'), '2 vCPU · 8 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-8g-4vcpu'), '4 vCPU · 8 GiB'],
+    [getSandboxAllocationRequest('aws-ec2-16g'), '4 vCPU · 16 GiB'],
+    // A stored retired Vercel destination still displays.
+    [getSandboxAllocationRequest('vercel-small'), 'Small'],
     [{ provider: { id: 'vercel', account: 'byoc' }, instanceType: 'default' }, 'Provider default'],
   ] satisfies Array<[SandboxDestination, string]>)(
     'reports the vCPU and memory a destination runs with: %j',
@@ -45,8 +44,7 @@ describe('formatSandboxInstance', () => {
     [getSandboxAllocationRequest('cloudflare-shared'), '4 vCPU / 12 GiB · Large · Shared'],
     [getSandboxAllocationRequest('cloudflare-containers-standard-3'), '2 vCPU / 8 GiB · Medium'],
     [getSandboxAllocationRequest('cloudflare-containers-standard-4'), '4 vCPU / 12 GiB · Large'],
-    [getSandboxAllocationRequest('vercel-small'), '2 vCPU / 4 GiB · Small'],
-    [byocLarge, '4 vCPU / 8 GiB · Medium'],
+    [getSandboxAllocationRequest('vercel-small'), 'Small'],
     [{ provider: { id: 'vercel', account: 'byoc' }, instanceType: 'default' }, 'Provider default'],
   ] satisfies Array<[SandboxDestination, string]>)(
     'formats an instance without repeating its account/provider heading: %j',
@@ -67,10 +65,10 @@ describe('getSandboxSelectionOptions', () => {
   it('places BYOC before Kilo and gathers each provider without reordering instances', () => {
     const options: SandboxSelectionCapabilities['options'] = [
       { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
-      { allocation: vercelLarge },
-      { allocation: { ...byocLarge, instanceType: 'small' } },
+      { allocation: awsLarge },
+      { allocation: getSandboxAllocationRequest('aws-ec2-4g') },
       { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
-      { allocation: getSandboxAllocationRequest('vercel-small') },
+      { allocation: getSandboxAllocationRequest('aws-ec2-16g') },
     ];
     const originalOrder = [...options];
     expect(getSandboxSelectionOptions({ enabled: true, options })).toEqual([

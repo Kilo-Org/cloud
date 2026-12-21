@@ -9,9 +9,11 @@ set -euo pipefail
 #   scripts/typecheck-all.sh --group <name>   # CI: one group of KILO_AFFECTED
 #
 # Groups split the work across parallel CI jobs:
-#   web       apps/web, scripts/web-env and storybook
-#   trpc      the tRPC build and the apps that compile against it
-#   packages  every other workspace package
+#   web         apps/web, dev and storybook
+#   trpc        the tRPC build and the apps that compile against it
+#   packages-1  one half of the other workspace packages
+#   packages-2  the other half
+#   packages    every other workspace package (local convenience)
 #
 # The incremental run and the groups read one selection document from
 # scripts/affected-workspaces.mjs, which owns which workspaces a revision
@@ -21,14 +23,24 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# WXT generates the tsconfig apps/extension/tsconfig.json extends during its
+# postinstall (`wxt prepare`). An install with scripts disabled (`--ignore-scripts`)
+# skips that hook, so prepare the extension before any typecheck that includes it.
+prepare_extension_types() {
+  if [ ! -f apps/extension/.wxt/tsconfig.json ]; then
+    pnpm --filter kilo-extension exec wxt prepare
+  fi
+}
+
 changes_only=false
 group=""
 case "${1:-}" in
   --changes-only) changes_only=true ;;
-  --group) group="${2:?--group needs web, trpc or packages}" ;;
+  --group) group="${2:?--group needs web, trpc, packages-1, packages-2 or packages}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
+script_dir=$(cd "$(dirname "$0")" && pwd)
 
 # Exclude the root package so the recursive workspace typecheck does not invoke
 # this script again.
@@ -131,8 +143,17 @@ if [ -n "$group" ]; then
       if affects web; then
         # A full check: from main's build info, an edit to a shared module
         # rechecks more than a full check costs.
-        tsgo --noEmit -p apps/web/tsconfig.json --incremental false
-        tsgo --noEmit -p scripts/web-env/tsconfig.json
+        tsgo --noEmit -p apps/web/tsconfig.json --incremental false &
+        pid1=$!
+        tsgo --noEmit -p dev/tsconfig.json &
+        pid2=$!
+        rc1=0
+        wait "$pid1" || rc1=$?
+        rc2=0
+        wait "$pid2" || rc2=$?
+        if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+          exit 1
+        fi
       fi
       if affects @kilocode/storybook; then
         pnpm --filter @kilocode/storybook run typecheck
@@ -154,6 +175,7 @@ if [ -n "$group" ]; then
         export KILO_TYPECHECK_TRPC_BUILT=1
       fi
       if affects kilo-extension && ! extension_ci_typechecks; then
+        prepare_extension_types
         pnpm --filter kilo-extension run typecheck
       fi
       ;;
@@ -168,7 +190,7 @@ if [ -n "$group" ]; then
         --filter '!kilo-extension'
       )
       if [ "$full" = true ]; then
-        pnpm -r "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=8 "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
         exit 0
       fi
       filters=()
@@ -180,7 +202,55 @@ if [ -n "$group" ]; then
         esac
       done <<< "$selected_packages"
       if [ ${#filters[@]} -gt 0 ]; then
-        pnpm -r "${filters[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
+      fi
+      ;;
+    packages-1 | packages-2)
+      # The partition comes from the same rule the detector and the cache key
+      # read: sorted package names dealt alternately across the two groups.
+      package_group_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$group")
+      other_group="packages-2"
+      [ "$group" = "packages-2" ] && other_group="packages-1"
+      other_members=$(node "$script_dir/affected-workspaces.mjs" --package-group "$other_group")
+      filters=()
+      if [ "$full" = true ]; then
+        if [ "$group" = "packages-1" ]; then
+          # Run every non-excluded workspace except packages-2 so any workspace
+          # missed by static partition enumeration still typechecks in full mode.
+          filters+=(
+            "${workspace_typecheck_filters[@]}"
+            --filter '!@kilocode/storybook'
+            --filter '!kilo-app'
+            --filter '!kilo-extension'
+          )
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            filters+=(--filter "!$name")
+          done <<< "$other_members"
+        else
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            filters+=(--filter "$name")
+          done <<< "$package_group_members"
+        fi
+      else
+        while IFS= read -r name; do
+          [ -z "$name" ] && continue
+          case "$name" in
+            web | @kilocode/trpc | @kilocode/storybook | kilo-app | kilo-extension) ;;
+            *)
+              if grep -Fxq -- "$name" <<< "$package_group_members"; then
+                filters+=(--filter "$name")
+              elif [ "$group" = "packages-1" ] && ! grep -Fxq -- "$name" <<< "$other_members"; then
+                # Fail closed for any workspace missed by static partition enumeration.
+                filters+=(--filter "$name")
+              fi
+              ;;
+          esac
+        done <<< "$selected_packages"
+      fi
+      if [ ${#filters[@]} -gt 0 ]; then
+        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
       fi
       ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;
@@ -250,23 +320,26 @@ fi
 
 # 2. Root typechecks (always — they are fast with incremental tsgo)
 tsgo --noEmit -p apps/web/tsconfig.json
-tsgo --noEmit -p scripts/web-env/tsconfig.json
+tsgo --noEmit -p dev/tsconfig.json
 
 # 3. Workspace typecheck
 if ! $changes_only || [ "$full" = true ]; then
   echo "[typecheck] checking all workspace packages"
+  prepare_extension_types
   pnpm -r "${workspace_typecheck_filters[@]}" run typecheck
   exit 0
 fi
 
 # The selection names the changed workspaces and every workspace that reads
-# them. The root checks above compile apps/web and scripts/web-env, and step 1
-# builds @kilocode/trpc.
+# them. The root checks above compile apps/web and dev, and
+# step 1 builds @kilocode/trpc.
 filters=()
+extension_selected=false
 while IFS= read -r name; do
   [ -z "$name" ] && continue
   case "$name" in
     web | @kilocode/trpc) continue ;;
+    kilo-extension) extension_selected=true ;;
   esac
   filters+=(--filter "$name")
 done <<< "$selected_packages"
@@ -274,6 +347,10 @@ done <<< "$selected_packages"
 if [ ${#filters[@]} -eq 0 ]; then
   echo "[typecheck] no workspace packages affected, skipping workspace typecheck"
   exit 0
+fi
+
+if [ "$extension_selected" = true ]; then
+  prepare_extension_types
 fi
 
 echo "[typecheck] checking affected packages: ${filters[*]}"

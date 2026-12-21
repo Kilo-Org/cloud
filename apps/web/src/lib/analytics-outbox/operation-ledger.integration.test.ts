@@ -14,8 +14,11 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { analytics_event_outbox, operation_ledgers } from '@kilocode/db/schema';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import type { AnalyticsEventMap } from '@kilocode/app-shared/analytics';
+import { purgeExpired } from '@kilocode/db/analytics-outbox';
 import {
   admitOperation,
+  formatSandboxV1OperationKey,
+  getOperation,
   settleOperation,
   markReconcilePending,
   recordOperationProgress,
@@ -24,9 +27,30 @@ import {
   CanonicalResultTooLargeError,
   OutboxEventValidationError,
   type OutboxEventInput,
+  type AdmitOperationInput,
 } from '@kilocode/db/operation-ledger';
 
 const SESSION_DOMAIN = 'session' as const;
+
+function sandboxOperation(orgId: string | null = null) {
+  return {
+    userId: 'user-1',
+    orgId,
+    domain: 'sandbox_v1',
+    intent: 'create_sandbox',
+    operationKey: formatSandboxV1OperationKey({
+      orgId,
+      operation: 'create_sandbox',
+      idempotencyKey: 'key-1',
+    }),
+    taxonomy: 'safe-retry',
+    leaseSeconds: 60,
+    retentionSeconds: 86_400,
+    initialCanonicalResult: { requestSha256: 'a'.repeat(64) },
+    expectedCanonicalField: { key: 'requestSha256', value: 'a'.repeat(64) },
+    claimToken: 'claim-a',
+  } satisfies AdmitOperationInput;
+}
 
 function terminalSessionEvent(
   properties?: Partial<AnalyticsEventMap['session_create_settled']>
@@ -90,6 +114,352 @@ describe('operation ledger (integration)', () => {
   afterAll(async () => {
     await db.delete(analytics_event_outbox).where(sql`true`);
     await db.delete(operation_ledgers).where(sql`true`);
+  });
+
+  it('admits independently for personal and organization scopes using the same key', async () => {
+    const operations = [sandboxOperation(), sandboxOperation('org-1'), sandboxOperation('org-2')];
+    const admissions = await Promise.all(operations.map(input => admitOperation(db, input)));
+    expect(admissions.map(result => result.admission)).toEqual([
+      'admitted',
+      'admitted',
+      'admitted',
+    ]);
+    expect(await db.select().from(operation_ledgers)).toHaveLength(3);
+    expect(
+      formatSandboxV1OperationKey({
+        orgId: 'org-1',
+        operation: 'create',
+        parentId: 'workspace/a:b',
+        idempotencyKey: 'c',
+      })
+    ).not.toBe(
+      formatSandboxV1OperationKey({
+        orgId: 'org-1',
+        operation: 'create',
+        parentId: 'workspace/a',
+        idempotencyKey: 'b:c',
+      })
+    );
+  });
+
+  it('expires a sandbox receipt after 24 hours and admits the key again with a new body', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    expect(Date.parse(original.row.expires_at) - Date.parse(original.row.admitted_at)).toBe(
+      86_400_000
+    );
+    await db
+      .update(operation_ledgers)
+      .set({
+        expires_at: sql`now() - interval '1 second'`,
+        lease_expires_at: sql`now() - interval '1 second'`,
+      })
+      .where(eq(operation_ledgers.id, original.row.id));
+    expect(await getOperation(db, input)).toBeNull();
+
+    const requestSha256 = 'b'.repeat(64);
+    const fresh = await admitOperation(db, {
+      ...input,
+      initialCanonicalResult: { requestSha256 },
+      expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+      claimToken: 'claim-b',
+    });
+    if (fresh.admission !== 'admitted') throw new Error('Expected admission after expiry');
+    expect(fresh.row.id).not.toBe(original.row.id);
+    expect(fresh.row.canonical_result).toEqual({ requestSha256, _claimToken: 'claim-b' });
+  });
+
+  it.each([
+    ['admitted', 'duplicate_in_flight'],
+    ['reconcile_pending', 'duplicate_reconcile_in_progress'],
+  ] as const)('keeps a live %s sandbox claim after receipt expiry', async (status, admission) => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const [expired] = await db
+      .update(operation_ledgers)
+      .set({
+        status,
+        expires_at: sql`now() - interval '1 second'`,
+        lease_expires_at: sql`now() + interval '1 minute'`,
+      })
+      .where(eq(operation_ledgers.id, original.row.id))
+      .returning();
+
+    const retry = { ...input, retryFailed: true, claimToken: 'claim-b' };
+    await expect(admitOperation(db, retry)).resolves.toEqual({ admission, row: expired });
+    await expect(
+      admitOperation(db, {
+        ...retry,
+        expectedCanonicalField: { key: 'requestSha256', value: 'b'.repeat(64) },
+      })
+    ).resolves.toEqual({ admission: 'canonical_mismatch', row: expired });
+    await expect(
+      settleOperation(db, {
+        rowId: original.row.id,
+        status: 'completed',
+        expectedClaimToken: 'claim-a',
+      })
+    ).resolves.toMatchObject({ settled: true });
+  });
+
+  it.each([
+    ['admitted', 'duplicate_in_flight'],
+    ['reconcile_pending', 'duplicate_reconcile_in_progress'],
+  ] as const)(
+    'keeps an expired %s receipt when the lease equals admission time',
+    async (status, admission) => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const now = new Date('2026-01-02T00:00:00.000Z');
+      const [expired] = await db
+        .update(operation_ledgers)
+        .set({
+          status,
+          expires_at: '2026-01-01T00:00:00.000Z',
+          lease_expires_at: now.toISOString(),
+        })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+
+      jest.useFakeTimers({
+        now,
+        doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+      });
+      try {
+        await expect(admitOperation(db, { ...input, claimToken: 'claim-b' })).resolves.toEqual({
+          admission,
+          row: expired,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it.each(['admitted', 'reconcile_pending'] as const)(
+    'purges an expired %s receipt only after its lease ends',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const row = eq(operation_ledgers.id, original.row.id);
+      await db.transaction(async tx => {
+        const [expired] = await tx
+          .update(operation_ledgers)
+          .set({
+            status,
+            expires_at: sql`now() - interval '1 second'`,
+            lease_expires_at: sql`now()`,
+          })
+          .where(row)
+          .returning();
+        // PostgreSQL's now() stays fixed throughout this transaction.
+        await purgeExpired(tx);
+        expect(await tx.select().from(operation_ledgers).where(row)).toEqual([expired]);
+
+        await tx
+          .update(operation_ledgers)
+          .set({ lease_expires_at: sql`now() - interval '1 microsecond'` })
+          .where(row);
+        await purgeExpired(tx);
+        expect(await tx.select().from(operation_ledgers).where(row)).toEqual([]);
+      });
+    }
+  );
+
+  it.each([0, -1, Infinity, NaN])('rejects invalid retentionSeconds %s', async retentionSeconds => {
+    await expect(admitOperation(db, { ...sandboxOperation(), retentionSeconds })).rejects.toThrow(
+      RangeError
+    );
+  });
+
+  it('requires a token for the first sandbox admission', async () => {
+    const input = sandboxOperation();
+    await expect(admitOperation(db, { ...input, claimToken: undefined })).rejects.toMatchObject({
+      code: 'claim_token_required',
+    });
+    expect(await getOperation(db, input)).toBeNull();
+  });
+
+  it.each(['admitted', 'reconcile_pending', 'failed'])(
+    'requires a fresh token to claim a sandbox row in %s status',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const [before] = await db
+        .update(operation_ledgers)
+        .set({ status, lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+
+      await expect(
+        admitOperation(db, { ...input, retryFailed: true, claimToken: undefined })
+      ).rejects.toMatchObject({ code: 'claim_token_required' });
+      await expect(admitOperation(db, { ...input, retryFailed: true })).rejects.toMatchObject({
+        code: 'claim_token_reused',
+      });
+      expect(await getOperation(db, input)).toEqual(before);
+    }
+  );
+
+  it('refuses sandbox settlement and reconciliation without the current token', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+
+    expect(await settleOperation(db, { rowId, status: 'failed' })).toEqual({
+      settled: false,
+      row: original.row,
+    });
+    expect(await markReconcilePending(db, { rowId })).toBeNull();
+    expect(await getOperation(db, input)).toEqual(original.row);
+  });
+
+  it.each(['admitted', 'reconcile_pending', 'failed'])(
+    'rejects a mismatched sandbox body without changing a claimable %s row',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const [before] = await db
+        .update(operation_ledgers)
+        .set({ status, lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+      expect(
+        await admitOperation(db, {
+          ...input,
+          expectedCanonicalField: { key: 'requestSha256', value: 'b'.repeat(64) },
+          claimToken: 'claim-b',
+          retryFailed: true,
+        })
+      ).toEqual({ admission: 'canonical_mismatch', row: before });
+      expect(await getOperation(db, input)).toEqual(before);
+    }
+  );
+
+  it.each([
+    ['admitted', 'takeover'],
+    ['reconcile_pending', 'duplicate_reconcile_pending'],
+  ] as const)(
+    'fences a stale sandbox claimant after %s lease takeover',
+    async (status, admission) => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const rowId = original.row.id;
+      if (status === 'reconcile_pending') {
+        expect(
+          await markReconcilePending(db, { rowId, expectedClaimToken: 'claim-a' })
+        ).toMatchObject({ status });
+      }
+      await db
+        .update(operation_ledgers)
+        .set({ lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, rowId));
+
+      const successor = await admitOperation(db, { ...input, claimToken: 'claim-b' });
+      expect(successor).toMatchObject({
+        admission,
+        row: {
+          id: rowId,
+          canonical_result: { requestSha256: 'a'.repeat(64), _claimToken: 'claim-b' },
+        },
+      });
+      expect(await markReconcilePending(db, { rowId, expectedClaimToken: 'claim-a' })).toBeNull();
+      expect(
+        await settleOperation(db, { rowId, status: 'failed', expectedClaimToken: 'claim-a' })
+      ).toMatchObject({ settled: false, row: { status } });
+      expect(
+        await settleOperation(db, {
+          rowId,
+          status: 'completed',
+          canonicalResult: { resourceId: 'resource-1', responseStatus: 201 },
+          expectedClaimToken: 'claim-b',
+        })
+      ).toMatchObject({ settled: true, row: { status: 'completed' } });
+    }
+  );
+
+  it('allows one retry of a failed sandbox claim and preserves its expiration', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+    expect(
+      await settleOperation(db, {
+        rowId,
+        status: 'failed',
+        outcomeCode: 'retryable_error',
+        expectedClaimToken: 'claim-a',
+      })
+    ).toMatchObject({ settled: true });
+    expect(await admitOperation(db, input)).toMatchObject({ admission: 'duplicate_settled' });
+    const results = await Promise.all(
+      ['claim-b', 'claim-c'].map(claimToken =>
+        admitOperation(db, { ...input, retryFailed: true, claimToken })
+      )
+    );
+    expect(results.map(result => result.admission).sort()).toEqual([
+      'duplicate_in_flight',
+      'takeover',
+    ]);
+    expect(results.find(result => result.admission === 'takeover')).toMatchObject({
+      row: {
+        id: rowId,
+        status: 'admitted',
+        expires_at: original.row.expires_at,
+        outcome_code: null,
+        settled_at: null,
+        canonical_result: {
+          requestSha256: 'a'.repeat(64),
+          _claimToken: expect.stringMatching(/^claim-[bc]$/),
+        },
+      },
+    });
+  });
+
+  it('allows only the current sandbox claimant to record progress and acceptance after takeover', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+    await db
+      .update(operation_ledgers)
+      .set({ lease_expires_at: sql`now() - interval '1 second'` })
+      .where(eq(operation_ledgers.id, rowId));
+    const successor = await admitOperation(db, { ...input, claimToken: 'claim-b' });
+    expect(successor.admission).toBe('takeover');
+
+    expect(
+      await recordOperationProgress(db, rowId, { resourceId: 'resource-2' }, 'claim-b')
+    ).toMatchObject({ canonical_result: { resourceId: 'resource-2' } });
+    const current = await recordOperationAcceptance(db, {
+      rowId,
+      expectedClaimToken: 'claim-b',
+      providerRef: 'provider-ref-2',
+      canonicalResult: { responseBody: { state: 'ready' } },
+    });
+    expect(current).toMatchObject({
+      canonical_result: { resourceId: 'resource-2', responseBody: { state: 'ready' } },
+      provider_ref: 'provider-ref-2',
+    });
+
+    const staleResult = { resourceId: 'resource-1', responseBody: { state: 'stale' } };
+    const staleAcceptance = { rowId, providerRef: 'provider-ref-1', canonicalResult: staleResult };
+    const refusal = { settled: false, row: current };
+    expect(await recordOperationProgress(db, rowId, staleResult, 'claim-a')).toEqual(refusal);
+    expect(
+      await recordOperationAcceptance(db, { ...staleAcceptance, expectedClaimToken: 'claim-a' })
+    ).toEqual(refusal);
+    expect(await recordOperationProgress(db, rowId, staleResult)).toBeNull();
+    expect(await recordOperationAcceptance(db, staleAcceptance)).toBeNull();
+    expect(await getOperation(db, input)).toEqual(current);
   });
 
   it('admits a fresh operation and settles it to a terminal status', async () => {

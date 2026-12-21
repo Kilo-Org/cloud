@@ -1,11 +1,18 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_USAGE_WRITE_PATH,
+  EnkryptUsageBatchQueueMessageSchema,
+  EnkryptUsageBatchWriteResponseSchema,
+  EnkryptUsageBatchWriteSchema,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
 } from './index';
 
 function validWrite(): Record<string, unknown> {
@@ -16,7 +23,8 @@ function validWrite(): Record<string, unknown> {
     kiloUserId: 'oauth/github:12345',
     sessionId: 'ses_guardrail',
     microdollarUsageId: '6c1f0a2b-3d4e-4f5a-8b6c-7d8e9f0a1b2c',
-    apiKind: 'messages',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'github.com/kilo-org/cloud',
     decision: 'blocked',
     creditsCost: 7,
     addedLatencyMs: 212,
@@ -54,10 +62,55 @@ describe('EnkryptUsageWriteSchema', () => {
     );
   });
 
-  test('accepts a write without an inference usage id or credits', () => {
+  test('accepts a write without credits, latency or a session', () => {
     const write = writeWith({ creditsCost: null, addedLatencyMs: null, sessionId: null });
-    delete write.microdollarUsageId;
     expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('requires the microdollar usage id, also for a request blocked before inference', () => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWithout('microdollarUsageId')).success).toBe(
+      false
+    );
+    expect(
+      EnkryptUsageWriteSchema.safeParse(
+        writeWith({ decision: 'blocked', microdollarUsageId: null })
+      ).success
+    ).toBe(false);
+  });
+
+  test('accepts the requested model and project', () => {
+    const write = writeWith({ requestedModel: 'kilo-auto/balanced', projectId: 'team/repo' });
+    expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('accepts a null project', () => {
+    const write = writeWith({ projectId: null });
+    expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test('accepts a write from a gateway that predates the requested model and project', () => {
+    const write = writeWithout('requestedModel');
+    delete write.projectId;
+    const parsed = EnkryptUsageWriteSchema.parse(write);
+    expect(parsed).toStrictEqual(write);
+    expect(parsed).not.toHaveProperty('requestedModel');
+    expect(parsed).not.toHaveProperty('projectId');
+  });
+
+  test.each(['requestedModel', 'projectId'])('rejects an empty %s', field => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ [field]: '' })).success).toBe(false);
+  });
+
+  test.each([
+    ['null', null],
+    ['a number', 7],
+    ['a value longer than the model dictionary holds', 'm'.repeat(257)],
+  ])('rejects %s as requestedModel', (_label, requestedModel) => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ requestedModel })).success).toBe(false);
+  });
+
+  test('rejects a number as projectId', () => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ projectId: 7 })).success).toBe(false);
   });
 
   test.each([
@@ -92,7 +145,7 @@ describe('EnkryptUsageWriteSchema', () => {
     'organizationId',
     'kiloUserId',
     'sessionId',
-    'apiKind',
+    'microdollarUsageId',
     'decision',
     'creditsCost',
     'addedLatencyMs',
@@ -146,11 +199,19 @@ describe('EnkryptUsageWriteSchema', () => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ kiloUserId: '' })).success).toBe(false);
   });
 
-  test.each(['chat_completions', 'messages', 'responses'])('accepts the api kind %s', apiKind => {
-    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ apiKind })).success).toBe(true);
+  test('accepts a write without the obsolete api kind', () => {
+    expect(EnkryptUsageWriteSchema.parse(validWrite())).not.toHaveProperty('apiKind');
   });
 
-  test.each(['embeddings', 'fim_completions', ''])('rejects the api kind %j', apiKind => {
+  test.each(['chat_completions', 'messages', 'responses'])(
+    'still accepts the obsolete api kind %s from an older gateway',
+    apiKind => {
+      const write = writeWith({ apiKind });
+      expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+    }
+  );
+
+  test.each(['unknown_kind', ''])('rejects the api kind %j', apiKind => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ apiKind })).success).toBe(false);
   });
 
@@ -180,7 +241,7 @@ describe('EnkryptUsageWriteSchema', () => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ detectorsFired })).success).toBe(false);
   });
 
-  test('accepts the scanned and total characters', () => {
+  test('accepts the scanned characters and the obsolete total characters', () => {
     const write = writeWith({ scannedCharacters: 2_400, totalCharacters: 10_000 });
     expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
   });
@@ -228,6 +289,35 @@ describe('EnkryptUsageWriteSchema', () => {
   ])('rejects a %s addedLatencyMs', (_label, addedLatencyMs) => {
     expect(EnkryptUsageWriteSchema.safeParse(writeWith({ addedLatencyMs })).success).toBe(false);
   });
+
+  test('exports the canonical Enkrypt enums in stable order', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toEqual([
+      'injection_attack',
+      'pii',
+      'keyword_detector',
+      'topic_detector',
+      'policy_violation',
+      'toxicity',
+      'nsfw',
+      'bias',
+      'sponge_attack',
+    ]);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toEqual(['allowed', 'blocked', 'error']);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toEqual(['input', 'output']);
+  });
+
+  test.each(ENKRYPT_DETECTOR_IDS)('accepts the canonical detector %s', detector => {
+    const write = writeWith({ decision: 'allowed', detectorsFired: [detector] });
+    expect(EnkryptUsageWriteSchema.parse(write)).toStrictEqual(write);
+  });
+
+  test.each(ENKRYPT_GUARDRAIL_DECISIONS)('accepts the canonical decision %s', decision => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ decision })).success).toBe(true);
+  });
+
+  test.each(ENKRYPT_GUARDRAIL_DIRECTIONS)('accepts the canonical guardrail %s', guardrail => {
+    expect(EnkryptUsageWriteSchema.safeParse(writeWith({ guardrail })).success).toBe(true);
+  });
 });
 
 describe('EnkryptUsageWriteResponseSchema', () => {
@@ -252,6 +342,82 @@ describe('EnkryptUsageWriteResponseSchema', () => {
     ],
   ])('rejects %s', (_label, body) => {
     expect(EnkryptUsageWriteResponseSchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe('EnkryptUsageBatchWriteSchema', () => {
+  test('bounds a batch to between 1 and 32 records', () => {
+    expect(MAX_ENKRYPT_USAGE_BATCH_SIZE).toBe(32);
+    expect(EnkryptUsageBatchWriteSchema.safeParse({ records: [] }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({
+        records: Array.from({ length: 32 }, validWrite),
+      }).success
+    ).toBe(true);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({
+        records: Array.from({ length: 33 }, validWrite),
+      }).success
+    ).toBe(false);
+  });
+
+  test('accepts a valid batch and rejects an extra key or an invalid record', () => {
+    const batch = { records: [validWrite(), writeWith({ decision: 'allowed' })] };
+    expect(EnkryptUsageBatchWriteSchema.parse(batch)).toStrictEqual(batch);
+    expect(EnkryptUsageBatchWriteSchema.safeParse({ ...batch, extra: true }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteSchema.safeParse({ records: [writeWith({ id: 'x' })] }).success
+    ).toBe(false);
+    expect(EnkryptUsageBatchWriteSchema.safeParse(validWrite()).success).toBe(false);
+  });
+
+  test('applies record defaults inside the batch', () => {
+    const parsed = EnkryptUsageBatchWriteSchema.parse({ records: [writeWithout('guardrail')] });
+    expect(parsed.records[0].guardrail).toBe('input');
+  });
+});
+
+describe('EnkryptUsageBatchWriteResponseSchema', () => {
+  test('accepts one result per record and rejects empty or extra-key responses', () => {
+    const response = {
+      results: [
+        { status: 'recorded', usageId: validWrite().id },
+        { status: 'duplicate', usageId: validWrite().id },
+      ],
+    };
+    expect(EnkryptUsageBatchWriteResponseSchema.parse(response)).toStrictEqual(response);
+    expect(EnkryptUsageBatchWriteResponseSchema.safeParse({ results: [] }).success).toBe(false);
+    expect(
+      EnkryptUsageBatchWriteResponseSchema.safeParse({ ...response, extra: true }).success
+    ).toBe(false);
+  });
+});
+
+describe('EnkryptUsageBatchQueueMessageSchema', () => {
+  test('accepts the version 1 envelope around a valid batch', () => {
+    const message = {
+      kind: 'enkrypt_usage_batch',
+      v: 1,
+      record: { records: [validWrite(), validWrite()] },
+    };
+    expect(EnkryptUsageBatchQueueMessageSchema.parse(message)).toStrictEqual(message);
+  });
+
+  test('rejects a single-record envelope and an unbounded batch', () => {
+    expect(
+      EnkryptUsageBatchQueueMessageSchema.safeParse({
+        kind: 'enkrypt_usage',
+        v: 1,
+        record: validWrite(),
+      }).success
+    ).toBe(false);
+    expect(
+      EnkryptUsageBatchQueueMessageSchema.safeParse({
+        kind: 'enkrypt_usage_batch',
+        v: 1,
+        record: { records: Array.from({ length: 33 }, validWrite) },
+      }).success
+    ).toBe(false);
   });
 });
 

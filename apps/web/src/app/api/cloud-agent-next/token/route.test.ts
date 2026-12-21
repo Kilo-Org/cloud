@@ -9,7 +9,6 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
@@ -20,16 +19,13 @@ import { POST } from './route';
 
 // Exercise the real control issuer, JWT policy and PostgreSQL authorization state.
 // Substitute the outer auth resolver and secret; the issuer revalidates the bearer.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'cloud-agent-exchange-test-secret',
-  isResourceTokenIssuanceEnabled: jest.fn(() => true),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
   getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 
 const secret = 'cloud-agent-exchange-test-secret';
+const originalEnv = process.env;
 const cleanupUsers: string[] = [];
 let user: User;
 
@@ -40,13 +36,14 @@ async function createUser() {
 }
 
 beforeEach(async () => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   jest.clearAllMocks();
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
   user = await createUser();
   jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
 });
 
 afterEach(async () => {
+  process.env = originalEnv;
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, cleanupUsers));
   cleanupUsers.length = 0;
 });
@@ -151,34 +148,47 @@ it('exchanges a legacy CLI credential for a bounded modern Cloud Agent control t
 });
 
 it('returns a token the Worker runtime-admission consumer accepts', async () => {
-  const response = await POST(request());
-  expect(response.status).toBe(200);
-  const body = await response.json();
-  const result = await createRuntimeAuthorization({
-    token: body.token,
-    secret,
-    connectionString: 'unused-test-adapter',
-    resourceKind: 'cloud-agent-next',
-    resourceId: 'workspace_token-exchange-test',
-    adapters: {
-      getPrincipal: async ({ userId }) =>
-        userId === user.id
-          ? {
-              id: user.id,
-              apiTokenPepper: user.api_token_pepper,
-              blockedAt: null,
-              blockedReason: null,
-              isBot: false,
-            }
-          : null,
-    },
-  });
-  expect(result.authorization).toMatchObject({
-    userId: user.id,
-    resourceKind: 'cloud-agent-next',
-    resourceId: 'workspace_token-exchange-test',
-    state: 'active',
-  });
+  // The control issuer stamps its `env` claim from process.env.NODE_ENV, which
+  // is `production` in the deployed web app the Worker admits against.
+  const previousNodeEnv = process.env.NODE_ENV;
+  Object.assign(process.env, { NODE_ENV: 'production' });
+  try {
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const result = await createRuntimeAuthorization({
+      token: body.token,
+      secret,
+      connectionString: 'unused-test-adapter',
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'workspace_token-exchange-test',
+      environment: 'production',
+      adapters: {
+        getPrincipal: async ({ userId }) =>
+          userId === user.id
+            ? {
+                id: user.id,
+                apiTokenPepper: user.api_token_pepper,
+                blockedAt: null,
+                blockedReason: null,
+                isBot: false,
+              }
+            : null,
+      },
+    });
+    expect(result.authorization).toMatchObject({
+      userId: user.id,
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'workspace_token-exchange-test',
+      state: 'active',
+    });
+  } finally {
+    if (previousNodeEnv === undefined) {
+      Reflect.deleteProperty(process.env, 'NODE_ENV');
+    } else {
+      Reflect.set(process.env, 'NODE_ENV', previousNodeEnv);
+    }
+  }
 });
 
 it('does not exchange the returned control token again', async () => {
@@ -374,9 +384,10 @@ it.each([undefined, '', 'Basic synthetic', 'Bearer '])(
         body: '{}',
       })
     );
+    // A cookie without a bearer reaches the browser arm; it has no live browser session here, so
+    // it is refused before any mint.
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   }
 );
@@ -421,17 +432,7 @@ it('rejects malformed JSON', async () => {
   expect(await response.json()).toEqual({ success: false, error: 'Invalid JSON body' });
 });
 
-it.each(['legacy', 'modern'])('never falls back to legacy issuance for a %s source', async kind => {
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
-  const token = kind === 'legacy' ? sourceToken() : modernSourceToken();
-  const response = await POST(request(token));
-  expect(response.status).toBe(503);
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(await response.json()).not.toHaveProperty('token');
-});
-
-it('keeps bounded issuance for an active modern device credential after rollback', async () => {
-  jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
+it('issues bounded control tokens for active modern device credentials', async () => {
   const [device] = await db.insert(device_sessions).values({ kilo_user_id: user.id }).returning();
   const response = await POST(request(deviceSourceToken(device.id)));
   expect(response.status).toBe(200);

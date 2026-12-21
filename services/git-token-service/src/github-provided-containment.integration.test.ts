@@ -1,10 +1,14 @@
+import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
+import type * as GitHubTokenServiceModule from './github-token-service.js';
 
 const mocks = vi.hoisted(() => ({
   installation: vi.fn(),
@@ -23,13 +27,20 @@ vi.mock('./installation-lookup-service.js', () => ({
     findManagedInstallationForRepo = mocks.installation;
   },
 }));
-vi.mock('./github-token-service.js', () => ({
-  GitHubTokenService: class {
-    async getTokenForRepo() {
-      return 'synthetic-installation-token';
-    }
-  },
-}));
+vi.mock('./github-token-service.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubTokenServiceModule>();
+  return {
+    ...actual,
+    GitHubTokenService: class extends actual.GitHubTokenService {
+      override async getTokenForRepo() {
+        return 'synthetic-installation-token';
+      }
+      override async getRepositoryOnlyToken() {
+        return 'synthetic-installation-token';
+      }
+    },
+  };
+});
 vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, ContainerProxy: class {} }));
 vi.mock('../../cloud-agent-next/node_modules/@cloudflare/sandbox/dist/index.js', () => ({
   Sandbox: class {},
@@ -43,11 +54,11 @@ import { GitTokenRPCEntrypoint } from './index.js';
 // This explicit, local-only target keeps the normal unit suite database-free.
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 describe.skipIf(!databaseUrl)(
-  'provided credentials through the actual outbound proxy and redemption path',
+  'typed GitHub credentials through the actual outbound proxy and redemption path',
   () => {
     const userId = `github-identity-integration-${randomUUID()}`;
     const integrationId = '00000000-0000-4000-8000-000000000042';
-    const token = 'ghp_CONTAINEDSENTINEL012345678901234567890';
+    const token = 'ghu_CONTAINEDSENTINEL012345678901234567890';
     const nextToken = 'gho_REPLACEDSENTINEL012345678901234567890';
     const keys = generateKeyPairSync('rsa', {
       modulusLength: 2048,
@@ -65,7 +76,15 @@ describe.skipIf(!databaseUrl)(
     const upstreamRequests: Request[] = [];
     let upstreamStatus = 200;
     const env = () => ({ GIT_TOKEN_SERVICE: service });
-    const metadata = { id: 42, full_name: 'acme/repo', permissions: { push: true } };
+    const metadata = {
+      id: 42,
+      node_id: 'R_repo',
+      name: 'repo',
+      owner: { login: 'acme' },
+      full_name: 'acme/repo',
+      permissions: { push: true },
+    };
+    const scopedToken = 'ghu_SCOPEDSENTINEL012345678901234567890';
     const encrypted = (value: string, githubUserId = '8080') =>
       encryptKeyedEnvelope(
         value,
@@ -89,15 +108,26 @@ describe.skipIf(!databaseUrl)(
         stripe_customer_id: 'synthetic',
       });
       const configuration = {
+        ...RPC_TEST_STS_ENV,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
+        GITHUB_APP_CLIENT_ID: 'synthetic-client',
+        STS: testSts({
+          GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        }),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         GITHUB_APP_BOT_USER_ID: '123',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
         USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
         USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
       } as unknown as CloudflareEnv;
-      service = new GitTokenRPCEntrypoint({} as ExecutionContext, configuration);
+      service = withCloudAgentRpcTokens(
+        new GitTokenRPCEntrypoint(
+          { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+          configuration
+        )
+      );
       authorizationService = new GitHubUserAuthorizationService(configuration);
       // Load the production proxy without adding another service's generated Env
       // declarations to this package's TypeScript compilation.
@@ -128,6 +158,15 @@ describe.skipIf(!databaseUrl)(
           const request = input instanceof Request ? input : new Request(input, init);
           if (request.url === 'https://api.github.com/repos/acme/repo')
             return Response.json(metadata);
+          if (new URL(request.url).pathname.endsWith('/token/scoped'))
+            return Response.json({
+              token: scopedToken,
+              installation: { repository_selection: 'selected' },
+            });
+          if (request.url === 'https://api.github.com/repos/acme/other')
+            return new Response(null, { status: 404 });
+          if (new URL(request.url).pathname.startsWith('/applications/'))
+            return new Response(null, { status: 204 });
           upstreamRequests.push(request);
           return Response.json({ ok: true }, { status: upstreamStatus });
         })
@@ -139,9 +178,11 @@ describe.skipIf(!databaseUrl)(
         kilo_user_id: userId,
         github_user_id: '8080',
         github_login: 'token-user',
-        credential_source: 'provided_token',
+        credential_source: 'github_app',
+        refresh_token_encrypted: encrypted('synthetic-refresh'),
+        refresh_token_expires_at: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
         access_token_encrypted: encrypted(token),
-        access_token_expires_at: null,
+        access_token_expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
       });
     });
 
@@ -160,6 +201,9 @@ describe.skipIf(!databaseUrl)(
         expectedIntegrationId: integrationId,
         outboundContainerId: 'container-1',
         allowUserAuthorization,
+        ...(allowUserAuthorization
+          ? { taskScope: { scopeId: 'worktree_test', taskRef: 'refs/heads/main' } }
+          : {}),
       });
       expect(result.success).toBe(true);
       if (!result.success) throw new Error('issuance_failed');
@@ -178,20 +222,112 @@ describe.skipIf(!databaseUrl)(
         { containerId }
       );
 
+    async function createIssue(body: string) {
+      const capability = await issue();
+      return handleOutbound(
+        new Request('https://api.github.com/repos/acme/repo/issues', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${capability}`,
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+          body,
+        }),
+        env(),
+        { containerId: 'container-1' }
+      );
+    }
+
+    it('rejects provided credentials explicitly when issuing a task capability', async () => {
+      await database.db
+        .update(user_github_app_tokens)
+        .set({
+          credential_source: 'provided_token',
+          refresh_token_encrypted: null,
+          refresh_token_expires_at: null,
+        })
+        .where(eq(user_github_app_tokens.kilo_user_id, userId));
+      await expect(
+        service.issueGitHubSessionCapability({
+          userId,
+          githubRepo: 'acme/repo',
+          expectedIntegrationId: integrationId,
+          outboundContainerId: 'container-1',
+          allowUserAuthorization: true,
+          taskScope: { scopeId: 'worktree_test', taskRef: 'refs/heads/main' },
+        })
+      ).resolves.toEqual({ success: false, reason: 'provided_token_not_supported' });
+      expect(upstreamRequests).toHaveLength(0);
+    });
+
+    it('retains user-authorized legacy issuance and redemption without a task scope', async () => {
+      const issued = await service.issueGitHubSessionCapability({
+        userId,
+        githubRepo: 'acme/repo',
+        outboundContainerId: 'container-1',
+        allowUserAuthorization: true,
+      });
+      if (!issued.success) throw new Error('Expected legacy issuance');
+      expect(issued.capability).toMatch(/^kgh2\./);
+      expect((await proxyRequest(issued.capability)).status).toBe(200);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
+    });
+
     it('injects the decrypted credential only into the admitted upstream request', async () => {
       const capability = await issue();
       const response = await proxyRequest(capability);
       expect(response.status).toBe(200);
       expect(upstreamRequests).toHaveLength(1);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${token}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
       expect(await response.text()).not.toContain(token);
       expect(JSON.stringify(Object.values(mocks.logger).map(log => log.mock.calls))).not.toContain(
         token
       );
     });
 
+    it('forwards a validated JSON issue creation with a scoped user token', async () => {
+      upstreamStatus = 201;
+      const body = '{ "title": "Synthetic issue", "body": "Issue description" }';
+      expect((await createIssue(body)).status).toBe(201);
+      expect(upstreamRequests).toHaveLength(1);
+      const [forwarded] = upstreamRequests;
+      expect(forwarded.method).toBe('POST');
+      expect(forwarded.headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
+      expect(await forwarded.text()).toBe(body);
+    });
+
+    it('does not forward issue creation over the task JSON size limit', async () => {
+      const body = ' '.repeat(MAX_GITHUB_TASK_JSON_BYTES) + '{"title":"Synthetic issue"}';
+      expect((await createIssue(body)).status).toBe(502);
+      expect(upstreamRequests).toHaveLength(0);
+    });
+
+    it('streams a task Git push larger than the task JSON size limit', async () => {
+      const capability = await issue();
+      const body = new Uint8Array(MAX_GITHUB_TASK_JSON_BYTES + 1).fill(42);
+      const response = await handleOutbound(
+        new Request('https://github.com/acme/repo.git/git-receive-pack', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`x-access-token:${capability}`).toString('base64')}`,
+            'Content-Type': 'application/x-git-receive-pack-request',
+          },
+          body,
+        }),
+        env(),
+        { containerId: 'container-1' }
+      );
+      expect(response.status).toBe(200);
+      expect(upstreamRequests).toHaveLength(1);
+      const [forwarded] = upstreamRequests;
+      expect(forwarded.headers.get('authorization')).toBe(
+        `Basic ${Buffer.from(`x-access-token:${scopedToken}`).toString('base64')}`
+      );
+      expect(Buffer.from(await forwarded.arrayBuffer()).equals(body)).toBe(true);
+    });
+
     it.each([404, 500])(
-      'keeps the identity available after upload HTTP %s without changing credentials',
+      'denies attachment uploads outside the task contract without revoking identity (upstream %s)',
       async status => {
         const capability = await issue();
         upstreamStatus = status;
@@ -200,9 +336,8 @@ describe.skipIf(!databaseUrl)(
           'https://uploads.github.com/user-attachments/assets?repository_id=42',
           'POST'
         );
-        expect(response.status).toBe(status);
-        expect(upstreamRequests).toHaveLength(1);
-        expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${token}`);
+        expect(response.ok).toBe(false);
+        expect(upstreamRequests).toHaveLength(0);
         const [authorization] = await database.db
           .select()
           .from(user_github_app_tokens)
@@ -242,21 +377,21 @@ describe.skipIf(!databaseUrl)(
       expect(upstreamRequests).toHaveLength(0);
     });
 
-    it('rechecks installation admission before choosing the provided token', async () => {
+    it('rechecks installation admission before choosing the App user token', async () => {
       const capability = await issue();
       mocks.installation.mockResolvedValue({ success: false, reason: 'integration_mismatch' });
       expect((await proxyRequest(capability)).ok).toBe(false);
       expect(upstreamRequests).toHaveLength(0);
     });
 
-    it('serves an existing capability after a same-account credential replacement', async () => {
+    it('serves an existing capability with a scoped token after a same-account credential replacement', async () => {
       const capability = await issue();
       await database.db
         .update(user_github_app_tokens)
         .set({ access_token_encrypted: encrypted(nextToken), credential_version: 2 })
         .where(eq(user_github_app_tokens.kilo_user_id, userId));
       expect((await proxyRequest(capability)).ok).toBe(true);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${nextToken}`);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
     });
 
     it('denies a changed account for a user-source capability', async () => {
@@ -274,7 +409,7 @@ describe.skipIf(!databaseUrl)(
       expect(upstreamRequests).toHaveLength(0);
     });
 
-    it('retains the current-personal-identity upload exception for installation-source capabilities', async () => {
+    it('denies legacy installation uploads without escalating to the currently authorized user identity', async () => {
       const capability = await issue(false);
       await database.db
         .update(user_github_app_tokens)
@@ -285,6 +420,13 @@ describe.skipIf(!databaseUrl)(
           credential_version: 2,
         })
         .where(eq(user_github_app_tokens.kilo_user_id, userId));
+      const redemption = await service.redeemGitHubSessionCapability({
+        capability,
+        outboundContainerId: 'container-1',
+        requestMethod: 'POST',
+        requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=42',
+      });
+      expect(redemption).toEqual({ success: false, reason: 'invalid_upstream_request' });
       expect(
         (
           await proxyRequest(
@@ -293,8 +435,8 @@ describe.skipIf(!databaseUrl)(
             'POST'
           )
         ).ok
-      ).toBe(true);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${nextToken}`);
+      ).toBe(false);
+      expect(upstreamRequests).toHaveLength(0);
     });
 
     it('does not remove a replacement through a stale disconnect', async () => {

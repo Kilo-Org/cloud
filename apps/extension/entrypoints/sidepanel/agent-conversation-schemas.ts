@@ -1,43 +1,41 @@
 import { z } from 'zod';
-import type { WebMcpGatewayToolName } from '@/src/shared/kilo-gateway-chat-client';
+import {
+  AGENT_MODES,
+  ERROR_RETRY_KINDS,
+  KILO_BROWSER_TOOL_CALL_PREFIX,
+  REMOTE_MCP_TOOL_PREFIX,
+  SAFE_TOOL_NAMES,
+  WORKFLOW_TOOL_NAMES,
+} from '../../src/shared/agent-conversation';
+import type { WebMcpGatewayToolName } from '../../src/shared/kilo-gateway-chat-client';
 
-const remoteMcpAgentToolNameSchema = z.templateLiteral(['mcp_', z.string()]);
+const remoteMcpAgentToolNameSchema = z.templateLiteral([REMOTE_MCP_TOOL_PREFIX, z.string()]);
 /*
  * The generic Playwright MCP tool call: the model-facing `kilo_browser_*` name
  * with the upstream arguments verbatim.
  */
-const kiloBrowserToolNameSchema = z.templateLiteral(['kilo_browser_', z.string()]);
-const memoryToolNameSchema = z.enum(['get_memory', 'search_memories', 'web_search']);
-const workflowToolNameSchema = z.enum([
-  'delete_workflow',
-  'get_workflow',
-  'run_workflow',
-  'save_memory',
-  'save_workflow',
-  'search_workflows',
-]);
+const kiloBrowserToolNameSchema = z.templateLiteral([KILO_BROWSER_TOOL_CALL_PREFIX, z.string()]);
+const memoryToolNameSchema = z.enum(SAFE_TOOL_NAMES);
+const workflowToolNameSchema = z.enum(WORKFLOW_TOOL_NAMES);
 /*
  * The retired page tools stay parseable so a conversation persisted before the
  * Playwright tool switch still loads; the conversation store migrates them to
  * their `kilo_browser_*` counterpart on read.
  */
-const retiredPageToolNameSchema = z.enum([
-  'find_in_page',
-  'get_element_details',
-  'get_page_snapshot',
-  'get_viewport_screenshot',
-]);
+export const LEGACY_PAGE_TOOL_NAMES = {
+  find_in_page: 'kilo_browser_find',
+  get_element_details: 'kilo_browser_snapshot',
+  get_page_snapshot: 'kilo_browser_snapshot',
+  get_viewport_screenshot: 'kilo_browser_take_screenshot',
+} as const;
+export type LegacyPageToolName = keyof typeof LEGACY_PAGE_TOOL_NAMES;
+const retiredPageToolNameSchema = z.enum(
+  // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- Object.keys loses the tuple type of the canonical table keys.
+  Object.keys(LEGACY_PAGE_TOOL_NAMES) as [LegacyPageToolName, ...LegacyPageToolName[]]
+);
 const genericStringSchema = z.string();
 
-export const conversationEventSchema = z.union([
-  z.object({
-    id: z.string(),
-    role: z.enum(['assistant', 'user']),
-    systemEnvironment: z.string().optional(),
-    text: z.string(),
-    type: z.literal('message'),
-  }),
-  z.object({ id: z.string(), text: z.string(), type: z.literal('thinking') }),
+const toolCallEventSchema = z.union([
   z.object({
     arguments: z.record(z.string(), z.unknown()),
     id: z.string(),
@@ -80,16 +78,13 @@ export const conversationEventSchema = z.union([
     webMcpOrigin: z.string(),
   }),
   z.object({
-    elementId: z.string().optional(),
     id: z.string(),
     memoryId: z.string().optional(),
     name: memoryToolNameSchema,
     providerToolCallId: z.string().optional(),
     query: z.string().optional(),
     reasoningDetails: z.array(z.unknown()).optional(),
-    snapshotId: z.string().optional(),
     tabId: z.number(),
-    textStart: z.number().optional(),
     type: z.literal('tool-call'),
   }),
   z.object({
@@ -114,6 +109,18 @@ export const conversationEventSchema = z.union([
     textStart: z.number().optional(),
     type: z.literal('tool-call'),
   }),
+]);
+
+const nonToolCallConversationEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    id: z.string(),
+    role: z.enum(['assistant', 'user']),
+    systemEnvironment: z.string().optional(),
+    text: z.string(),
+    type: z.literal('message'),
+  }),
+  z.object({ id: z.string(), text: z.string(), type: z.literal('compaction-summary') }),
+  z.object({ id: z.string(), text: z.string(), type: z.literal('thinking') }),
   z.object({
     error: z.string().optional(),
     id: z.string(),
@@ -126,27 +133,53 @@ export const conversationEventSchema = z.union([
     action: z.object({ href: z.string(), label: z.string() }).optional(),
     detail: z.string().optional(),
     id: z.string(),
-    retry: z.enum(['compaction', 'turn']).optional(),
+    retry: z.enum(ERROR_RETRY_KINDS).optional(),
     title: z.string(),
     type: z.literal('error'),
   }),
 ]);
 
+export const conversationEventSchema = z.union([
+  nonToolCallConversationEventSchema,
+  toolCallEventSchema,
+]);
+
+export type ParsedConversationEvent = z.infer<typeof conversationEventSchema>;
+
 export const conversationEventsSchema = z.array(conversationEventSchema);
 
-export const storedConversationSchema = z.object({
-  events: conversationEventsSchema,
+const storedConversationMetadataShape = {
   id: z.string(),
-  mode: z.enum(['dangerous', 'safe']).optional(),
+  mode: z.enum(AGENT_MODES).optional(),
   model: z.string().optional(),
   selectedTabId: z.number().optional(),
   thinkingEffort: z.string().optional(),
   title: z.string(),
   updatedAt: z.string().optional(),
+};
+
+export const storedConversationSchema = z.object({
+  events: conversationEventsSchema,
+  ...storedConversationMetadataShape,
 });
 
 export const storedConversationsSchema = z.object({
   activeConversationId: z.string(),
   conversations: z.array(storedConversationSchema),
   openConversationIds: z.array(z.string()).optional(),
+});
+
+export const storedConversationMetadataSchema = z.object(storedConversationMetadataShape);
+
+export const storedConversationIndexSchema = z.object({
+  activeConversationId: z.string(),
+  conversations: z.array(storedConversationMetadataSchema),
+  openConversationIds: z.array(z.string()),
+  version: z.literal(2),
+});
+
+export type StoredConversationIndex = z.infer<typeof storedConversationIndexSchema>;
+
+export const storedConversationEventsSchema = z.object({
+  events: conversationEventsSchema,
 });

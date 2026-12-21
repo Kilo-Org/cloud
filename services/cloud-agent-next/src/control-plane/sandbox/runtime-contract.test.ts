@@ -3,7 +3,6 @@ import {
   acceptRuntimeContract,
   readRuntimeContract,
   resetRuntimeContract,
-  RUNTIME_CONTRACT_KEY,
 } from './runtime-contract.js';
 
 function storage(values = new Map<string, unknown>()) {
@@ -22,7 +21,7 @@ describe('allocation runtime contract', () => {
     'keeps an existing allocation compatible when its record is missing or stale: %j',
     record => {
       const store = storage();
-      if (record !== undefined) store.put(RUNTIME_CONTRACT_KEY, record);
+      if (record !== undefined) store.put('allocation_runtime_contract', record);
       expect(acceptRuntimeContract(store, 'existing', 'worktree')).toBe(true);
       expect(readRuntimeContract(store, 'existing')).toBe('legacy');
     }
@@ -30,7 +29,7 @@ describe('allocation runtime contract', () => {
 
   it('does not change runtime identity when a stored contract is malformed', () => {
     const store = storage();
-    store.put(RUNTIME_CONTRACT_KEY, { allocationId: 'existing', mode: 'invalid' });
+    store.put('allocation_runtime_contract', { allocationId: 'existing', mode: 'invalid' });
     expect(() => acceptRuntimeContract(store, 'existing', 'worktree')).toThrow();
   });
 

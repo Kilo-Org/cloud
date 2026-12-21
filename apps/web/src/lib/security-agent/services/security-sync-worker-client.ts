@@ -1,10 +1,11 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
-  INTERNAL_API_SECRET,
-  SECURITY_SYNC_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { postSecurityWorkerJson } from './security-worker-request';
+  SECURITY_SYNC_WORKER_SENDER,
+  postSecurityWorkerRoute,
+  securityWorkerRejectionError,
+} from './security-worker-request';
 
 export type AcceptedSecurityWorkerCommand = {
   accepted: true;
@@ -22,10 +23,6 @@ type SecurityWorkerResponse = {
   error?: string;
 };
 
-// Mirrored by the mobile security mutation classifier: a stable non-retryable
-// code, not the generic 500 the classifier treats as retryable transport.
-const CONFIG_ERROR_MESSAGE = 'Security service is not configured';
-
 /**
  * Posts a security-sync Worker command and classifies the outcome for the
  * operation ledger: `BAD_GATEWAY` is ambiguous transport (the Worker may still
@@ -37,38 +34,39 @@ const CONFIG_ERROR_MESSAGE = 'Security service is not configured';
  */
 export async function postSecurityWorkerCommand(params: {
   path: string;
+  /** The route's STS scope; the receiver admits only this token. */
+  scope: ServiceTokenRequest;
   /** Service name used in the client-facing messages. */
   service: 'sync' | 'dismissal';
   /** The Worker's known pre-enqueue disabled-routing error body (a 503). */
   disabledRoutingError: string;
   body: Record<string, unknown>;
 }): Promise<AcceptedSecurityWorkerCommand> {
-  if (!SECURITY_SYNC_WORKER_URL || !INTERNAL_API_SECRET) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: CONFIG_ERROR_MESSAGE });
-  }
   // Bounded, and `BAD_GATEWAY` on a stalled or non-JSON response (see
   // `postSecurityWorkerJson`): a gateway HTML body and a Worker that never
   // answers both leave the command's acceptance unknown.
-  const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_SYNC_WORKER_URL}${params.path}`,
+  // The credential (the internal API secret, or an STS token for the route's
+  // scope) is checked there, inside the same budget.
+  const { response, body } = await postSecurityWorkerRoute({
+    worker: SECURITY_SYNC_WORKER_SENDER,
+    path: params.path,
     service: params.service,
+    scope: params.scope,
     body: params.body,
   });
   const workerBody = body as SecurityWorkerResponse | undefined;
 
   if (!response.ok) {
     const failed = `Security ${params.service} service request failed (status ${response.status}).`;
-    // The known disabled-routing 503 is returned before enqueueing, so it is a
-    // definitive rejection. Any other 5xx (including a gateway 503) may have
-    // been accepted and stays ambiguous transport.
-    const definitive =
-      response.status < 500 ||
-      (response.status === 503 &&
-        workerBody?.success === false &&
-        workerBody?.error === params.disabledRoutingError);
-    throw new TRPCError({
-      code: definitive ? 'PRECONDITION_FAILED' : 'BAD_GATEWAY',
-      message: definitive ? failed : `${failed} Try again.`,
+    throw securityWorkerRejectionError({
+      route: params.path,
+      status: response.status,
+      body: workerBody,
+      service: params.service,
+      disabledRoutingError: params.disabledRoutingError,
+      requireSuccessFalse: true,
+      rejectionMessage: failed,
+      ambiguousMessage: `${failed} Try again.`,
     });
   }
 

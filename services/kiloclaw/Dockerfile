@@ -8,7 +8,7 @@ ARG APT_CACHE_BUST=2026-10-25
 FROM debian:trixie-slim AS runtime
 
 # Install Node.js 24 (required by OpenClaw)
-ENV NODE_VERSION=24.22.1
+ENV NODE_VERSION=24.24.0
 ENV OPENCLAW_PLUGIN_STAGE_DIR=/usr/local/share/openclaw-plugin-runtime-deps
 ENV COMPOSIO_INSTALL_DIR=/usr/local/lib/composio
 ENV PATH="${COMPOSIO_INSTALL_DIR}:${PATH}"
@@ -221,7 +221,7 @@ RUN npm install --global pnpm@11.1.2 \
 # Fly Volume mount at /root, so it was unreachable at runtime anyway.
 FROM debian:trixie-slim AS controller-builder
 
-ENV NODE_VERSION=24.22.1
+ENV NODE_VERSION=24.24.0
 ARG APT_CACHE_BUST
 RUN echo "apt cache bust: ${APT_CACHE_BUST}" \
     && apt-get update \

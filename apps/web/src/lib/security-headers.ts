@@ -84,11 +84,11 @@ export function buildContentSecurityPolicy({
     'https://utt.impactcdn.com',
     'https://login.kilo.ai',
     'https://login-test.kilo.ai',
+    'https://e.kilo.ai',
     'https://js.stripe.com',
     'https://*.js.stripe.com',
     'https://checkout.stripe.com',
     'https://challenges.cloudflare.com',
-    'https://cdn.platform.openai.com/deployments/watchwood/watchwood.js',
     'https://widget.usepylon.com',
     'https://assets.churnkey.co',
   ]);
@@ -96,10 +96,10 @@ export function buildContentSecurityPolicy({
   const connectSrc = compactUnique([
     "'self'",
     'https://auth.kilo.ai',
+    'https://e.kilo.ai',
     'https://us.i.posthog.com',
     'https://us-assets.i.posthog.com',
     'https://api.stripe.com',
-    'https://api.openai.com/v1/watchwood/',
     'https://r.stripe.com',
     'https://m.stripe.com',
     'https://checkout.stripe.com',
@@ -167,4 +167,30 @@ export function buildContentSecurityPolicy({
   return Object.entries(directives)
     .map(([directive, sources]) => `${directive} ${sources.join(' ')}`)
     .join('; ');
+}
+
+type CspHeader = Readonly<{ headerName: string; headerValue: string }>;
+let configuredHeader: { key: string; header: CspHeader | null } | undefined;
+
+export function getConfiguredContentSecurityPolicyHeader(): CspHeader | null {
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const mode = getContentSecurityPolicyMode(process.env);
+  const headerName = getContentSecurityPolicyHeaderName(mode);
+  if (!headerName) {
+    configuredHeader = undefined;
+    return null;
+  }
+  const connectSrcUrls = getConfiguredConnectSrcOrigins(process.env);
+  // Key directly on the derived inputs passed to `buildContentSecurityPolicy` so adding a new
+  // env var to either helper can never serve a stale cached policy.
+  const key = `${headerName}\0${isDevelopment ? '1' : '0'}\0${connectSrcUrls.join('\n')}`;
+  if (configuredHeader?.key === key) {
+    return configuredHeader.header;
+  }
+  const header: CspHeader = {
+    headerName,
+    headerValue: buildContentSecurityPolicy({ isDevelopment, connectSrcUrls }),
+  };
+  configuredHeader = { key, header };
+  return header;
 }

@@ -1,4 +1,12 @@
-import { timingSafeEqual } from '@kilocode/encryption';
+import { type Env } from './secrets';
+import {
+  STS_SECURITY_SYNC_DISMISS_FINDING,
+  STS_SECURITY_SYNC_MANUAL_SYNC,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -22,10 +30,14 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { SecurityAgentConfigSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
+import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenServiceWithAuth } from './git-token-rpc-auth';
 import { runSecurityNotificationSweep } from './notifications/sweep';
+import { redactedRepoRef } from './log-redaction.js';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -115,14 +127,8 @@ type ScheduledSyncOwnerRow = {
   config: unknown;
 };
 
-const ScheduledSecurityAgentConfigSchema = z
-  .object({
-    auto_sync_enabled: z.boolean().default(true),
-  })
-  .passthrough();
-
 function isScheduledSyncEnabled(config: unknown): boolean {
-  const parsed = ScheduledSecurityAgentConfigSchema.safeParse(config ?? {});
+  const parsed = SecurityAgentConfigSchema.safeParse(config ?? {});
   if (!parsed.success) {
     console.warn('Invalid scheduled security agent config, skipping owner', {
       error: parsed.error.message,
@@ -168,14 +174,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function isStrictTrueRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('Malformed Security Sync rollout flag; treating as disabled', { name });
-  return false;
-}
-
-function getEnvironment(env: CloudflareEnv): string | undefined {
+function getEnvironment(env: Env): string | undefined {
   if ('ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string') {
     return env.ENVIRONMENT;
   }
@@ -451,6 +450,11 @@ function syncCommandTerminalState(result: Awaited<ReturnType<typeof syncOwner>>)
   if (result.commandResultCode === 'GITHUB_TOKEN_UNAVAILABLE') {
     return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
   }
+  // The token service denied the association without saying why; do not send the owner to a
+  // reauthorization flow that may not help. The web falls back to neutral failure copy.
+  if (result.commandResultCode === 'GITHUB_TOKEN_DENIED') {
+    return { status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' };
+  }
   if (result.commandResultCode === 'REPOSITORY_UNAVAILABLE' || result.staleRepos.length > 0) {
     return { status: 'failed', resultCode: 'REPOSITORY_UNAVAILABLE' };
   }
@@ -534,7 +538,8 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -563,8 +568,10 @@ async function processSecurityDismissMessage(
   }
   const result = await processSecurityFindingDismissal({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     message: parsed.data,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -592,7 +599,8 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: CloudflareEnv
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -615,7 +623,6 @@ async function processSecuritySyncMessage(
     message.ack();
     return;
   }
-
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const startTime = Date.now();
   if (body.commandId) {
@@ -659,18 +666,20 @@ async function processSecuritySyncMessage(
 
   const result = await syncOwner({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     owner,
     runId: body.runId,
     trigger: body.trigger,
     actor: body.actor,
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
-    notificationMaterializationEnabled: isStrictTrueRolloutFlag(
-      env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-      'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-    ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        db,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {
@@ -784,15 +793,50 @@ async function processSecuritySyncMessage(
     ownerKey: body.ownerKey,
     synced: result.synced,
     errors: result.errors,
-    staleRepos: result.staleRepos,
+    staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
   });
 
   message.ack();
 }
 
+/** The web app's two routes here, each with its registered scope, sent only by `web`. */
+const WEB_ROUTES = {
+  manualSync: {
+    label: 'manual_sync',
+    scope: STS_SECURITY_SYNC_MANUAL_SYNC.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+  dismissFinding: {
+    label: 'dismiss_finding',
+    scope: STS_SECURITY_SYNC_DISMISS_FINDING.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+} as const satisfies Record<string, InternalRouteContract>;
+
+type WebRoute = (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES];
+
+const receiver = createInternalServiceReceiver({
+  receiver: 'security-sync',
+  audience: STS_SECURITY_SYNC_MANUAL_SYNC.audience,
+  routes: Object.values(WEB_ROUTES),
+});
+
+function webInternalRefusal(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  route: WebRoute
+): Promise<Response | null> {
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
+}
+
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -803,21 +847,14 @@ export default {
       });
     }
 
-    if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
-      if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Manual sync Worker routing is disabled' },
-          503
-        );
-      }
-      const [internalSecret, authHeader] = await Promise.all([
-        env.INTERNAL_API_SECRET.get(),
-        Promise.resolve(request.headers.get('x-internal-api-key')),
-      ]);
+    if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+      const metadata = receiver.stsProtectedResourceMetadata(env);
+      if (metadata !== null) return metadata;
+    }
 
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
+    if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {
@@ -840,20 +877,8 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
-      if (env.DISMISS_FINDING_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Finding dismissal Worker routing is disabled' },
-          503
-        );
-      }
-      const [internalSecret, authHeader] = await Promise.all([
-        env.INTERNAL_API_SECRET.get(),
-        Promise.resolve(request.headers.get('x-internal-api-key')),
-      ]);
-
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {
@@ -882,7 +907,7 @@ export default {
     return jsonResponse({ success: false, error: 'Not found' }, 404);
   },
 
-  async scheduled(controller: ScheduledController, env: CloudflareEnv) {
+  async scheduled(controller: ScheduledController, env: Env) {
     const environment = getEnvironment(env);
     if (controller.cron === '15 * * * *') {
       const run = createScheduledJobRun({
@@ -987,11 +1012,15 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: CloudflareEnv): Promise<void> {
+  async queue(
+    batch: MessageBatch<SecuritySyncQueueMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {
-        if (await processSecurityDismissMessage(message, env)) {
+        if (await processSecurityDismissMessage(message, env, ctx)) {
           continue;
         }
         if (dismissOnly) {
@@ -999,7 +1028,7 @@ export default {
           message.ack();
           continue;
         }
-        await processSecuritySyncMessage(message, env);
+        await processSecuritySyncMessage(message, env, ctx);
       } catch (error) {
         const correlation = commandCorrelation(message.body);
         const syncBody = SecuritySyncMessageSchema.safeParse(message.body);

@@ -22,6 +22,7 @@ import {
   SessionHistoryFailureError,
 } from '@/components/agents/session-history-failures';
 import { type AgentMode } from '@/components/agents/mode-normalize';
+import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
 import { CLOUD_AGENT_WS_URL, WEB_BASE_URL } from '@/lib/config';
 import {
   fetchCloudAgentStreamTicket,
@@ -29,10 +30,12 @@ import {
 } from '@/lib/cloud-agent-stream-ticket';
 import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
 import { trpcClient } from '@/lib/trpc';
+import { CREATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 import { answerSessionPermission } from '@/lib/glanceable/approve-ask';
+import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 import { cacheToolAttachment } from '@/components/agents/tool-card-image-cache';
 import { cacheFilePart } from '@/components/agents/file-part-cache';
 import {
@@ -47,6 +50,12 @@ import {
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 export { StreamTicketResponseSchema };
+
+function assertInteractionPending(result: { success: boolean } | undefined): void {
+  if (result?.success === false) {
+    throw new PermissionNotPendingError();
+  }
+}
 
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
@@ -93,7 +102,7 @@ const CLOUD_PREPARE_TRANSIENT_CODES = new Set([
 ]);
 
 /** Stable message the ledger returns on a same-key in-flight duplicate (plan P1-A-08b). */
-const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+const CLOUD_PREPARE_IN_PROGRESS_MESSAGE = CREATION_IN_PROGRESS_MESSAGE;
 
 /**
  * True when a `prepareSession` failure may be retried with the SAME
@@ -291,8 +300,11 @@ export function createMobileAgentSessionManager({
   // request closure below reads this binding at call time, so a scope resolved
   // after mount applies without recreating the manager — and without the route
   // re-keying the provider, which would remount the transcript and drop the
-  // composer draft under it.
-  let organizationId = initialOrganizationId;
+  // composer draft under it. The route hands in a param it does not own, so the
+  // scope is validated here too: every org-scoped request below validates it as
+  // a UUID, and an invalid value would fail them all with a permanent
+  // `BAD_REQUEST` that no retry can fix.
+  let organizationId = parseOrganizationScope(initialOrganizationId);
   // Last successful `fetchSession` metadata, memoized so `resolveSession` can
   // read `cloud_agent_session_id` without a duplicate serial
   // `cliSessionsV2.get`. It is only consulted when the id matches; any other
@@ -376,8 +388,8 @@ export function createMobileAgentSessionManager({
         cloudAgentSessionId = memo.cloudAgentSessionId;
       } else {
         const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-        organizationId ??= session.organization_id ?? undefined;
-        cloudAgentSessionId = session.cloud_agent_session_id as CloudAgentSessionId | null;
+        organizationId ??= parseOrganizationScope(session.organization_id);
+        cloudAgentSessionId = parseCloudAgentSessionId(session.cloud_agent_session_id);
       }
       if (cloudAgentSessionId) {
         return {
@@ -461,12 +473,22 @@ export function createMobileAgentSessionManager({
       return page;
     },
     fetchCloudSession: async sessionId => {
+      // `resolveSession` reports `type: 'cloud-agent'` only for an id, so the
+      // SDK never asks for the metadata of a session that has none. A call
+      // without one is a contract violation, and sending it would be an input
+      // the procedure rejects as invalid (`cloudAgentSessionId` is required):
+      // the open would then spend its retries on a failure no retry can fix.
+      // Refusing it here keeps such a request off the network.
+      const cloudAgentSessionId = parseCloudAgentSessionId(sessionId);
+      if (cloudAgentSessionId === null) {
+        throw new Error('Cloud Agent session metadata requires a session id');
+      }
       const metadata = organizationId
         ? await trpcClient.organizations.cloudAgentNext.getSession.query({
-            cloudAgentSessionId: sessionId,
+            cloudAgentSessionId,
             organizationId,
           })
-        : await trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId: sessionId });
+        : await trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId });
       return metadata;
     },
     api: {
@@ -525,14 +547,13 @@ export function createMobileAgentSessionManager({
             questionId: payload.requestId,
             answers: payload.answers,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          const answered = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(answered);
         });
       },
       reject: async payload => {
@@ -541,26 +562,26 @@ export function createMobileAgentSessionManager({
             sessionId: payload.sessionId,
             questionId: payload.requestId,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          const rejected = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(rejected);
         });
       },
       respondToPermission: async payload => {
         await withCloudAgentDiagnostics('permission', organizationId, async () => {
           // The one answer path: the activity action runs the same body
           // (`runGlanceableApprove` -> `answerSessionPermission`).
-          await answerSessionPermission({
+          const answered = await answerSessionPermission({
             cloudAgentSessionId: payload.sessionId,
             organizationId,
             requestId: payload.requestId,
             response: payload.response,
           });
+          assertInteractionPending(answered);
         });
       },
     },
@@ -617,9 +638,8 @@ export function createMobileAgentSessionManager({
       // The route mounted before its metadata read could settle (offline or
       // stalled): adopt the organization this read resolves so org-scoped
       // requests carry it. An explicit route scope always wins.
-      organizationId ??= sessionResult.organization_id ?? undefined;
-      const cloudAgentSessionId =
-        sessionResult.cloud_agent_session_id as CloudAgentSessionId | null;
+      organizationId ??= parseOrganizationScope(sessionResult.organization_id);
+      const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
       // Memoize the metadata `resolveSession` needs so it never re-reads the row.
       fetchedMetadata = { sessionId: kiloSessionId, cloudAgentSessionId };
       const rs = sessionResult.runtimeState;
@@ -627,7 +647,7 @@ export function createMobileAgentSessionManager({
         kiloSessionId,
         cloudAgentSessionId,
         title: sessionResult.title,
-        organizationId: sessionResult.organization_id,
+        organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
         profileId: sessionResult.profile_id,
         gitUrl: sessionResult.git_url,
         gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,

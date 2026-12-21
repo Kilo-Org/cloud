@@ -55,7 +55,7 @@ export function AutoFreeContent() {
           queryKey: trpc.admin.autoFreeConfig.get.queryKey(),
         });
         toast.success(
-          result.config ? 'Auto-free configuration saved' : 'Auto-free configuration cleared'
+          result.config ? 'Auto Free configuration saved' : 'Auto Free configuration cleared'
         );
       },
       onError: error => {
@@ -89,18 +89,23 @@ export function AutoFreeContent() {
         <CardHeader>
           <CardTitle>Auto Free</CardTitle>
           <CardDescription>
-            Weighted candidate models for <code>kilo-auto/free</code>. Each must be free and use the
-            default AI SDK provider, or be a public free custom LLM. Requests skip models missing
-            from the catalog or blocked for the organization, and fall back to{' '}
-            <code>openrouter/free</code> when none remain. Changes apply within about a minute.
+            Choose which free models Auto Free uses and how often it selects each one. Auto Free
+            skips models missing from the catalog or blocked by the organization. If no eligible
+            models remain, it uses <code>openrouter/free</code>. Changes take effect within about a
+            minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. Requests use the fallback shown below.
+              No configuration saved. Auto Free uses <code>openrouter/free</code>.
             </p>
           )}
+          <p className="text-muted-foreground text-sm">
+            List free models or public free custom LLMs. A higher <code>weight</code> makes a model
+            more likely to be selected. Set it to <code>0</code> to pause the model, even for
+            existing sessions.
+          </p>
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
               height="420px"
@@ -120,7 +125,7 @@ export function AutoFreeContent() {
                 automaticLayout: true,
                 tabSize: 2,
                 formatOnPaste: true,
-                ariaLabel: 'Auto-free configuration JSON',
+                ariaLabel: 'Auto Free configuration JSON',
               }}
             />
           </div>

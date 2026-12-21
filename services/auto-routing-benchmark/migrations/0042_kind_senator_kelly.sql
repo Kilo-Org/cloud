@@ -1,0 +1,6 @@
+CREATE INDEX IF NOT EXISTS `IX_benchmark_case_runs_uncovered` ON `benchmark_case_runs` (`engine_identity`,`model`,`variant`) WHERE "benchmark_case_runs"."status" IN ('queued', 'running') AND "benchmark_case_runs"."platform_covered" = 0;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `IX_benchmark_runs_router_started` ON `benchmark_runs` (`router`,`started_at`);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `IX_paid_benchmark_request_cases_pair` ON `paid_benchmark_request_cases` (`request_id`,`model`,`variant`,`status`,`reason`);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `IX_paid_model_requests_assignment` ON `paid_model_requests` (`assignment_id`) WHERE "paid_model_requests"."assignment_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `IX_paid_model_requests_admitted_owner` ON `paid_model_requests` (`owner_type`,`owner_id`,`updated_at`,`id`) WHERE "paid_model_requests"."state" = 'admitted';--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `IX_paid_model_requests_admitted_pool` ON `paid_model_requests` (`pool_request_id`) WHERE "paid_model_requests"."state" = 'admitted' AND "paid_model_requests"."platform_covered" = 0;

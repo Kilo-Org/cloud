@@ -100,7 +100,7 @@ pnpm start            # wrangler dev
    ./scripts/build-local-image.sh --local
    ```
 
-3. Run `pnpm dev:env` to create `.dev.vars`. The default configuration already sets `KILOCLAW_DEFAULT_PROVIDER=docker-local` with the correct Docker settings:
+3. Copy `.dev.vars.example` to `.dev.vars` and fill in the values by hand. The default configuration already sets `KILOCLAW_DEFAULT_PROVIDER=docker-local` with the correct Docker settings:
 
    ```bash
    WORKER_ENV=development
@@ -133,7 +133,7 @@ Rebuild the image after controller or Dockerfile changes, then restart or redepl
 To use Fly.io instead of docker-local (requires access to the `kilo-dev` org on Fly.io):
 
 1. Set `KILOCLAW_DEFAULT_PROVIDER=fly` in `services/kiloclaw/.dev.vars`
-2. Run `pnpm dev:env` — this will auto-create `FLY_API_TOKEN` via `fly tokens create org kilo-dev`
+2. Create `FLY_API_TOKEN` with `fly tokens create org kilo-dev` and set it in `services/kiloclaw/.dev.vars`
 3. Push a dev image with `./scripts/push-dev.sh` (or ask a team member for `FLY_IMAGE_TAG` / `FLY_IMAGE_DIGEST` values)
 
 ## Environment
@@ -150,3 +150,15 @@ See `.dev.vars.example` for required environment variables. Key ones:
 - `GATEWAY_TOKEN_SECRET` — Per-user gateway token HMAC secret
 
 See [AGENTS.md](./AGENTS.md) for the full architecture map, file structure, and development guidelines.
+
+## Worker secrets
+
+KiloClaw reads its provider credentials (`FLY_API_TOKEN`, `NF_API_TOKEN`, `NF_EDGE_HEADER_VALUE`,
+and the Google Workspace OAuth pair) from its own deployed Worker secrets, and Cloudflare Workers
+Secret Sync keeps the values current. Production user-secret decryption uses the `KMS_GCP`
+federated GCP credential binding (`kiloclaw-env` Cloud KMS key); `AGENT_ENV_VARS_PRIVATE_KEY` is
+local-dev only. It also binds the STS
+`SecretsBroker` (`services/sts/policy/kiloclaw.yaml`), but only to mint its web internal scopes
+(`web:kiloclaw.instance-ready.write`, `web:kiloclaw.scheduled-actions.write`): that policy grants
+no secrets (`secrets: []`), so provider credentials and plain secret copies are unchanged. Tenant
+credentials and developer bindings are never part of that set.

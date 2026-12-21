@@ -9,7 +9,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { NativeDownloadProgress } from '@/lib/native-transfer-progress';
 
 import { localTargetId } from './backend-target';
-import { ggufModelClient, loadProjector } from './gguf-client';
+import { ggufModelClient, projectorReadsImages } from './gguf-client';
 import { ggufDownloads } from './gguf-downloads';
 import {
   type GgufDownloadSource,
@@ -96,7 +96,9 @@ const downloads = ggufDownloads({
   storage,
   // The vocabulary and the template are enough for the window and the tool
   // rule. A projector checks its size against the model's weights, so a vision
-  // model loads in full to prove it reads images.
+  // model loads in full to prove it reads images. A projector llama.cpp cannot
+  // load throws, which verification reads as a refused read and runs again: only
+  // a projector that loads and reads no images is the verdict about the bytes.
   inspect: async (path, projector) => {
     const context = await initLlama({
       model: path,
@@ -107,7 +109,7 @@ const downloads = ggufDownloads({
       return {
         contextWindow: contextWindowFor(context.model.metadata),
         tools: templateSupportsTools(context.model.chatTemplates),
-        vision: projector !== undefined && (await loadProjector(context, projector, GPU)),
+        vision: projector !== undefined && (await projectorReadsImages(context, projector, GPU)),
         thinking: templateSupportsThinking(context.model.metadata),
       };
     } finally {
@@ -126,24 +128,52 @@ let loaded = false;
  */
 const BACKGROUND_LISTENER = Symbol.for('kilo.gguf.backgroundListener');
 
-/** The saved list is read on first use rather than at import, so startup does no file work. */
-function ggufStore() {
-  if (!loaded) {
-    loaded = true;
-    downloads.load();
-    const previous = (globalThis as Partial<Record<symbol, { remove: () => void }>>)[
-      BACKGROUND_LISTENER
-    ];
-    previous?.remove();
-    // A background app may be killed for its memory; the context loads again on the next answer.
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'background') {
-        void model.release();
-      }
-    });
-    (globalThis as Partial<Record<symbol, { remove: () => void }>>)[BACKGROUND_LISTENER] =
-      subscription;
+/**
+ * The saved list is read on first use rather than at import, so startup does no file work.
+ *
+ * The latch goes down before `load()` publishes, and comes back up only when the read
+ * failed: a read that failed must be retryable, and a read that succeeded must not be
+ * repeated by the views it wakes. A failed read is not retried from the snapshot
+ * getter — that runs while rendering — so the picker's retry calls `retryLoad`.
+ * The background listener is installed on the same success, or a loaded llama context
+ * would survive into the background.
+ */
+function ensureGgufStore(options: { retry?: boolean } = {}): void {
+  if (loaded) {
+    return;
   }
+  if (downloads.snapshot().loadFailed && options.retry !== true) {
+    return;
+  }
+  // The latch goes down before the read publishes. A successful read notifies the
+  // subscribers, and a view that renders on that notification reads the store again:
+  // without the latch it would re-enter this function, read the list a second time
+  // while the first read is still publishing, and the second answer could fail over
+  // a list that just arrived — leaving the picker's card up beside the models it found.
+  loaded = true;
+  if (!downloads.load()) {
+    loaded = false;
+    return;
+  }
+  // This runs only after a successful read replaced the listener the previous
+  // instance installed, so a fast refresh leaves exactly one subscription behind.
+  const subscription = AppState.addEventListener('change', state => {
+    if (state === 'background') {
+      // The system, not the model, ended an answer here: the label says so instead
+      // of reading as a failure of the model the person came back to.
+      void model.release(undefined, 'background');
+    }
+  });
+  const previous = (globalThis as Partial<Record<symbol, { remove: () => void }>>)[
+    BACKGROUND_LISTENER
+  ];
+  previous?.remove();
+  (globalThis as Partial<Record<symbol, { remove: () => void }>>)[BACKGROUND_LISTENER] =
+    subscription;
+}
+
+function ggufStore() {
+  ensureGgufStore();
   return downloads;
 }
 
@@ -152,9 +182,18 @@ const NO_LIMITS = { modelId: '', contextWindow: 0, maxOutputTokens: 0, systemIns
 /** The provider's own answer about whether anything is downloaded; limits are per model. */
 // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
 function ggufAvailability(): Promise<NativeAvailability> {
-  const records = ggufStore().snapshot().models;
+  const snapshot = ggufStore().snapshot();
+  if (snapshot.loadFailed) {
+    // The saved list could not be read, so an empty `models` is not an empty
+    // library: the copy has to name the failed check, not a model that is gone.
+    return Promise.resolve({
+      ...NO_LIMITS,
+      status: 'unavailable',
+      reason: 'models_unreadable',
+    });
+  }
   return Promise.resolve(
-    records.length > 0
+    snapshot.models.length > 0
       ? { ...NO_LIMITS, status: 'available' }
       : { ...NO_LIMITS, status: 'unavailable', reason: 'model_unavailable' }
   );
@@ -176,7 +215,6 @@ export const ggufModelProvider: LocalModelProvider = {
         };
   },
   supportsTools: fileId => ggufStore().model(fileId)?.tools ?? false,
-  // True only for a model whose projector llama.cpp reported as reading images.
   supportsImages: fileId => ggufStore().model(fileId)?.vision ?? false,
 };
 
@@ -193,6 +231,10 @@ export const ggufDownloadActions = {
   },
   dismissFailure: () => {
     ggufStore().dismissFailure();
+  },
+  /** Read the saved list again after `snapshot.loadFailed`; the picker's retry. */
+  retryLoad: () => {
+    ensureGgufStore({ retry: true });
   },
   remove: async (fileId: string) => {
     await ggufStore().remove(fileId);
@@ -212,11 +254,66 @@ export function useGgufModels(): GgufDownloadsSnapshot {
   return useSyncExternalStore(subscribe, current, current);
 }
 
+function parseUrl(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+const HF_HOST = 'huggingface.co';
+
+/**
+ * The repository a Hugging Face file link points into, or `null` when the link
+ * names no repository file.
+ */
+function hfRepositoryPath(pathname: string): string | null {
+  const [owner, repo, marker] = pathname.split('/').filter(segment => segment !== '');
+  if (owner === undefined || repo === undefined) {
+    return null;
+  }
+  // A downloadable repository file is `<owner>/<repo>/resolve/…`. A dataset or a
+  // space repeats its kind as the first segment, so it names no model repository.
+  if (marker !== 'resolve') {
+    return null;
+  }
+  return `${decodeSegment(owner)}/${decodeSegment(repo)}`;
+}
+
+/**
+ * Where a downloaded model came from, for the picker's subtitle: a Hugging Face
+ * repository file reads as its repository, any other link as its host. A link
+ * that does not parse has no place to name, so the row shows no subtitle.
+ */
+export function ggufModelLocator(url: string): string {
+  const parsed = parseUrl(url);
+  if (parsed === null) {
+    return '';
+  }
+  if (parsed.hostname === HF_HOST) {
+    const repository = hfRepositoryPath(parsed.pathname);
+    if (repository !== null) {
+      return repository;
+    }
+  }
+  return parsed.hostname;
+}
+
 export function ggufModelOptions(models: readonly GgufModelRecord[]): SessionModelOption[] {
   return models.map(record => ({
     id: localTargetId('gguf', record.fileId),
     name: record.name,
-    displayId: record.fileId,
+    // The file id is an opaque content hash, so the subtitle names the source instead.
+    displayId: ggufModelLocator(record.url),
     variants: record.thinking ? [...THINKING_SWITCH_VARIANTS] : [],
     isPreferred: false,
     showGatewayMetadata: false,

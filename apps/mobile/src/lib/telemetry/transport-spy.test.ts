@@ -4,96 +4,95 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SENTRY_NATIVE_OPTIONS } from '@/lib/sentry-dsn';
 import { type SentryInitExtras } from '@/lib/sentry-init';
 
-const hoisted = vi.hoisted(() => {
-  const usHost = 'https://us.i.posthog.com';
+// The helper's vi.hoisted object merges into file scope (usHost, fetch, the
+// custom transport-routing client, and the Sentry doubles stay file-local):
+// this file's PostHog client keeps its own shape, so it shadows-only the
+// client key and lets the mock factory return the local one.
+import { postHogPersistedProperty, posthogTestDouble } from '../analytics/posthog-test-double';
 
-  const fetch = vi.fn();
-  const flush = vi.fn().mockResolvedValue(undefined);
+const usHost = 'https://us.i.posthog.com';
 
-  // The PostHog client double: `capture` routes through the client's own
-  // `fetch` (not the global fetch), mirroring the real SDK, so a fetch wrap
-  // registered by `wrapPostHogFetchForTests` observes the transport.
-  const client = {
-    register: vi.fn(),
-    setPersonPropertiesForFlags: vi.fn(),
-    onFeatureFlags: vi.fn(),
-    setPersistedProperty: vi.fn(),
-    optOut: vi.fn().mockResolvedValue(undefined),
-    fetch,
-    flush,
-    capture: vi.fn(function capture(this: { fetch: typeof fetch }, name: string) {
-      this.fetch(`${usHost}/batch/`, {
-        method: 'POST',
-        body: JSON.stringify({ event: name }),
-      });
-    }),
-  };
+const device = { deviceType: null as number | null };
 
-  const holder: { options?: Record<string, unknown> } = {};
+const fetch = vi.fn();
+const flush = vi.fn().mockResolvedValue(undefined);
 
-  const device = { deviceType: null as number | null };
+// The PostHog client double: `capture` routes through the client's own
+// `fetch` (not the global fetch), mirroring the real SDK, so a fetch wrap
+// registered by `wrapPostHogFetchForTests` observes the transport.
+const client = {
+  register: vi.fn(),
+  setPersonPropertiesForFlags: vi.fn(),
+  onFeatureFlags: vi.fn(),
+  setPersistedProperty: vi.fn(),
+  optOut: vi.fn().mockResolvedValue(undefined),
+  fetch,
+  flush,
+  capture: vi.fn(function capture(this: { fetch: typeof fetch }, name: string) {
+    this.fetch(`${usHost}/batch/`, {
+      method: 'POST',
+      body: JSON.stringify({ event: name }),
+    });
+  }),
+};
 
-  const appsFlyer = {
-    init: vi.fn(),
-    registerSessionReadyListener: vi.fn(),
-    isSessionReady: vi.fn(),
-    start: vi.fn(),
-    logEvent: vi.fn(),
-    stop: vi.fn(),
-    setConsentData: vi.fn(),
-    create: vi.fn().mockResolvedValue(undefined),
-    startObservingTransactions: vi.fn(),
-    stopObservingTransactions: vi.fn(),
-  };
+const appsFlyer = {
+  init: vi.fn(),
+  registerSessionReadyListener: vi.fn(),
+  isSessionReady: vi.fn(),
+  start: vi.fn(),
+  logEvent: vi.fn(),
+  stop: vi.fn(),
+  setConsentData: vi.fn(),
+  create: vi.fn().mockResolvedValue(undefined),
+  startObservingTransactions: vi.fn(),
+  stopObservingTransactions: vi.fn(),
+};
 
-  const platform: { OS: string; Version: number | string } = { OS: 'ios', Version: 0 };
+const platform: { OS: string; Version: number | string } = { OS: 'ios', Version: 0 };
 
-  const sentryHolder: { initOptions?: Record<string, unknown> } = { initOptions: undefined };
-  const mobileReplayIntegration = vi.fn();
-  const deeplinkIntegration = vi.fn();
-  // Mirrors the real factory's return shape: `{ name: 'HermesProfiling' }` —
-  // so tests can prove sentry-init renames the instance per consented init.
-  const hermesProfilingIntegration = vi.fn(() => ({ name: 'HermesProfiling' }));
-  const expoRouterIntegration = vi.fn(() => ({ name: 'expo-router-integration' }));
-  const extraErrorDataIntegration = vi.fn(() => ({ name: 'ExtraErrorData' }));
+const sentryHolder: { initOptions?: Record<string, unknown> } = { initOptions: undefined };
+const mobileReplayIntegration = vi.fn();
+const deeplinkIntegration = vi.fn();
+// Mirrors the real factory's return shape: `{ name: 'HermesProfiling' }` —
+// so tests can prove sentry-init renames the instance per consented init.
+const hermesProfilingIntegration = vi.fn(() => ({ name: 'HermesProfiling' }));
+const expoRouterIntegration = vi.fn(() => ({ name: 'expo-router-integration' }));
+const extraErrorDataIntegration = vi.fn(() => ({ name: 'ExtraErrorData' }));
+const reactNativeTracingIntegration = vi.fn((options: Record<string, unknown>) => ({
+  name: 'ReactNativeTracing',
+  options,
+}));
+const dedupeIntegration = vi.fn(() => ({
+  name: 'Dedupe',
+  processEvent: (event: unknown) => event,
+}));
 
-  const storage = {
-    sealPostHogStorage: vi.fn(),
-    unsealPostHogStorage: vi.fn(),
-    purgePostHogPersistence: vi.fn(),
-    // oxlint-disable-next-line consistent-type-assertions -- mock must match PostHogCustomStorage interface
-    posthogCustomStorage: {} as Record<string, unknown>,
-  };
-
-  return {
-    client,
-    fetch,
-    flush,
-    usHost,
-    holder,
-    device,
-    appsFlyer,
-    platform,
-    sentryHolder,
-    mobileReplayIntegration,
-    deeplinkIntegration,
-    hermesProfilingIntegration,
-    expoRouterIntegration,
-    extraErrorDataIntegration,
-    storage,
-  };
-});
+// This file's own transport-routing client shadows the shared one; the other
+// file-local doubles join it in one merge, so every `hoisted.<name>.*`
+// reference keeps working and the shared double stays unmodified.
+const hoisted = {
+  ...posthogTestDouble,
+  client,
+  device,
+  appsFlyer,
+  platform,
+  sentryHolder,
+  mobileReplayIntegration,
+  deeplinkIntegration,
+  hermesProfilingIntegration,
+  expoRouterIntegration,
+  extraErrorDataIntegration,
+  reactNativeTracingIntegration,
+  dedupeIntegration,
+};
 
 vi.mock('posthog-react-native', () => ({
   default: vi.fn(function PostHogMock(_key: string, options: Record<string, unknown>) {
     hoisted.holder.options = options;
     return hoisted.client;
   }),
-  PostHogPersistedProperty: {
-    Queue: 'queue',
-    LogsQueue: 'logs_queue',
-    AiQueue: 'ai_queue',
-  },
+  PostHogPersistedProperty: postHogPersistedProperty,
 }));
 
 vi.mock('expo-application', () => ({
@@ -117,6 +116,8 @@ vi.mock('@/lib/config', () => ({
   APPSFLYER_APP_ID: 'app-id',
   POSTHOG_API_KEY: 'test-key',
   SENTRY_ENVIRONMENT: 'test',
+  API_BASE_URL: 'https://api.kilo.test',
+  WEB_BASE_URL: 'https://app.kilo.test',
 }));
 
 vi.mock('@/lib/telemetry/posthog-storage', () => ({
@@ -160,6 +161,8 @@ vi.mock('@sentry/react-native', () => ({
   hermesProfilingIntegration: hoisted.hermesProfilingIntegration,
   expoRouterIntegration: hoisted.expoRouterIntegration,
   extraErrorDataIntegration: hoisted.extraErrorDataIntegration,
+  reactNativeTracingIntegration: hoisted.reactNativeTracingIntegration,
+  dedupeIntegration: hoisted.dedupeIntegration,
   setUser: vi.fn(),
   setTag: vi.fn(),
   captureException: vi.fn(),
@@ -376,6 +379,7 @@ function resolveIntegrations(initOptions: Record<string, unknown> | undefined): 
     | ((defaults: IntegrationLike[]) => (IntegrationLike | undefined)[])
     | undefined;
   const merged = integrations?.([
+    { name: 'Dedupe' },
     { name: 'HermesProfiling' },
     { name: 'TurboModuleContext' },
     { name: 'DeviceContext' },
@@ -395,24 +399,19 @@ describe('Sentry transport spy', () => {
     hoisted.sentryHolder.initOptions = undefined;
   });
 
-  it('passes the transport factory into init and registers masked replay when consented', async () => {
+  it('passes the transport factory into init while keeping replay, screenshots, and profiling disabled when consented', async () => {
     const { initSentry } = await loadSentryInit();
     const transportFactory = vi.fn(() => undefined) as unknown as SentryInitExtras['transport'];
 
     initSentry(true, { transport: transportFactory });
 
     expect(hoisted.sentryHolder.initOptions?.transport).toBe(transportFactory);
-    expect(hoisted.mobileReplayIntegration).toHaveBeenCalledWith({
-      maskAllText: true,
-      maskAllImages: true,
-      maskAllVectors: true,
-    });
-    expect(hoisted.sentryHolder.initOptions?.profilesSampleRate).toBe(0.1);
-    expect(hoisted.hermesProfilingIntegration).toHaveBeenCalledTimes(1);
-    // The default HermesProfiling instance is filtered out of the merge and
-    // replaced by the uniquely named consented instance (lifecycle note in
-    // lib/sentry-init.ts).
-    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual(['HermesProfiling#1']);
+    expect(hoisted.mobileReplayIntegration).not.toHaveBeenCalled();
+    expect(hoisted.sentryHolder.initOptions?.attachScreenshot).toBe(false);
+    expect(hoisted.sentryHolder.initOptions?.profilesSampleRate).toBe(0);
+    expect(hoisted.sentryHolder.initOptions?.tracesSampleRate).toBe(0.02);
+    expect(hoisted.hermesProfilingIntegration).not.toHaveBeenCalled();
+    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual([]);
     // Errors' own properties attach even for the consented client.
     expect(resolveIntegrations(hoisted.sentryHolder.initOptions).map(i => i.name)).toContain(
       'ExtraErrorData'
@@ -464,6 +463,53 @@ describe('Sentry transport spy', () => {
     expect(SENTRY_NATIVE_OPTIONS.enableTombstone).toBe(true);
   });
 
+  it('keeps request URLs, screenshots and view trees out of native crash events', () => {
+    expect(SENTRY_NATIVE_OPTIONS).toMatchObject({
+      sendDefaultPii: false,
+      enableNetworkBreadcrumbs: false,
+      attachScreenshot: false,
+      attachViewHierarchy: false,
+    });
+  });
+
+  it.each([false, true])(
+    'keeps native request breadcrumbs and view trees off after JS init (consent %s)',
+    async optionalConsented => {
+      const { initSentry } = await loadSentryInit();
+
+      initSentry(optionalConsented);
+
+      expect(hoisted.sentryHolder.initOptions).toMatchObject({
+        enableNetworkBreadcrumbs: false,
+        attachViewHierarchy: false,
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'creates HTTP spans only for Kilo origins (consent %s)',
+    async optionalConsented => {
+      const { initSentry } = await loadSentryInit();
+
+      initSentry(optionalConsented);
+      const integrations = hoisted.sentryHolder.initOptions?.integrations as (
+        defaults: { name: string }[]
+      ) => (
+        | { name: string; options?: { shouldCreateSpanForRequest?: (url: string) => boolean } }
+        | undefined
+      )[];
+      const tracing = integrations([{ name: 'ReactNativeTracing' }]).find(
+        integration => integration?.name === 'ReactNativeTracing'
+      );
+      const shouldCreateSpan = tracing?.options?.shouldCreateSpanForRequest;
+
+      expect(shouldCreateSpan?.('https://api.kilo.test/api/trpc/session.list?batch=1')).toBe(true);
+      expect(shouldCreateSpan?.('https://app.kilo.test/s/share')).toBe(true);
+      expect(shouldCreateSpan?.('https://models.example.com/v1/fake-key-in-path/chat')).toBe(false);
+      expect(shouldCreateSpan?.('not a url')).toBe(false);
+    }
+  );
+
   it('registers no replay and disables screenshots when optional consent is false', async () => {
     const { initSentry } = await loadSentryInit();
 
@@ -487,20 +533,18 @@ describe('Sentry transport spy', () => {
     );
   });
 
-  it('accept → revoke → re-accept re-registers the profiler under a fresh name per consented client', async () => {
+  it('keeps HermesProfiling filtered out across accept → revoke → re-accept consent transitions', async () => {
     const { initSentry } = await loadSentryInit();
 
-    // The consent lifecycle of a session: module-scope declined init
-    // (_layout.tsx), accept, revoke, re-accept.
     initSentry(false);
     initSentry(true);
     const accepted = profilerNames(hoisted.sentryHolder.initOptions);
     initSentry(false);
     initSentry(true);
 
-    expect(accepted).toEqual(['HermesProfiling#1']);
-    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual(['HermesProfiling#2']);
-    expect(hoisted.hermesProfilingIntegration).toHaveBeenCalledTimes(2);
+    expect(accepted).toEqual([]);
+    expect(profilerNames(hoisted.sentryHolder.initOptions)).toEqual([]);
+    expect(hoisted.hermesProfilingIntegration).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(

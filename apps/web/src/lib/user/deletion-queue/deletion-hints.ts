@@ -1,3 +1,6 @@
+import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { humanizeToken } from '@/lib/admin/queue-format';
+
 export type DeletionAttentionHint = {
   title: string;
   action: string;
@@ -279,11 +282,6 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Completion email provider is not configured',
     action: 'Repair the Mailgun configuration, then use Retry to send the completion email.',
   },
-  completion_email_rejected: {
-    title: 'Completion email recipient was rejected',
-    action:
-      'Investigate the recipient address and NeverBounce result, then Mark done with evidence when appropriate.',
-  },
   completion_email_ambiguous: {
     title: 'Completion email delivery is ambiguous',
     action:
@@ -407,13 +405,9 @@ export function deletionAttentionHint(
     };
   }
   return {
-    title: humanizeCode(code),
+    title: humanizeToken(code),
     action: UNKNOWN_ACTION,
   };
-}
-
-function humanizeCode(code: string): string {
-  return code.replaceAll(/[_-]+/g, ' ').replace(/^./, char => char.toUpperCase());
 }
 
 export function deletionManualSearchHref(params: {
@@ -422,7 +416,7 @@ export function deletionManualSearchHref(params: {
   userId?: string | null;
 }): { href: string; label: string } | null {
   const email = params.email?.trim().toLowerCase();
-  if (params.stepKey === 'posthog') {
+  if (params.stepKey === UserDeletionStepKey.Posthog) {
     const target = params.userId ?? email;
     const search = target ? `?search=${encodeURIComponent(target)}` : '';
     return {
@@ -430,7 +424,7 @@ export function deletionManualSearchHref(params: {
       label: 'Open PostHog persons',
     };
   }
-  if (params.stepKey === 'substack') {
+  if (params.stepKey === UserDeletionStepKey.Substack) {
     const search = email ? `?s=${encodeURIComponent(email)}` : '';
     return {
       href: `https://kilocode.substack.com/publish/subscribers${search}`,

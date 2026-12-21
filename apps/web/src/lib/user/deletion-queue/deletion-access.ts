@@ -9,7 +9,32 @@ import {
 } from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  reserveBlockedOpenAiIdentities,
+  type PreparedOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
+import {
+  captureDeletedUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  userAuthorityActor,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+
+export function accountDeletedAuthorityEvent(actorId: string | null) {
+  return {
+    kind: 'revoke',
+    body: { actor: userAuthorityActor(actorId, 'account-deletion'), reason: 'account_deleted' },
+  } as const;
+}
+
+/**
+ * Runs after the caller commits the transaction. Invalidation inside the
+ * transaction would let a concurrent connector lookup read the pre-commit
+ * account row and repopulate the cache after the generation was already bumped.
+ */
+export type PostCommitInvalidation = () => void;
 
 export async function disableUserAccessForDeletion(
   tx: DrizzleTransaction,
@@ -17,8 +42,21 @@ export async function disableUserAccessForDeletion(
     userId: string;
     requestedByKiloUserId: string | null;
     nowIso: string;
+    prepared?: boolean;
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   }
-): Promise<void> {
+): Promise<PostCommitInvalidation> {
+  const [user] = await tx
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, params.userId))
+    .for('update');
+  if (user) await reserveBlockedOpenAiIdentities(tx, user, params.hashOpenAiIdentity ?? null);
+
   await tx
     .update(kilocode_users)
     .set({
@@ -30,6 +68,9 @@ export async function disableUserAccessForDeletion(
     })
     .where(eq(kilocode_users.id, params.userId));
 
+  if (!webAuthorityEnabled()) {
+    await revokeInternalReadProxyForSubjects(tx, [params.userId], 'account_deleted');
+  }
   await revokeStepUpProofs(params.userId, 'deletion', tx);
 
   await tx
@@ -65,4 +106,12 @@ export async function disableUserAccessForDeletion(
     );
 
   await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, params.userId));
+  if (!params.prepared) {
+    await captureDeletedUserAuthority(
+      tx,
+      params.userId,
+      accountDeletedAuthorityEvent(params.requestedByKiloUserId).body.actor
+    );
+  }
+  return () => invalidateOpenAiChatGptConnectorCache(params.userId);
 }

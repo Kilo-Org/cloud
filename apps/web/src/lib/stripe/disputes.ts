@@ -3,6 +3,7 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { addDays } from 'date-fns';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   auto_top_up_configs,
   coding_plan_subscriptions,
@@ -25,9 +26,7 @@ import {
   type StripeDisputeActionStatus as DisputeActionStatus,
   type StripeDisputeActionType as DisputeActionType,
   type StripeDisputeCaseStatus as DisputeCaseStatus,
-  type StripeDisputeOwnerClassification as OwnerClassification,
 } from '@kilocode/db/schema-types';
-import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { and, desc, eq, inArray, isNotNull, isNull, lt, not, or, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
@@ -37,11 +36,17 @@ import { cancelAndRefundKiloPassForUser } from '@/lib/kilo-pass/cancel-and-refun
 import { createKiloClawAdminAuditLog } from '@/lib/kiloclaw/admin-audit-log';
 import { workerInstanceId } from '@/lib/kiloclaw/instance-registry';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { blockUser } from '@/lib/user/block';
 import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import {
+  resolveStripeCustomerOwner,
+  type StripeCustomerOwnerResolution as OwnerResolution,
+} from './customer-owner';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -63,13 +68,6 @@ type ObserveStripeDisputeCreatedParams = {
   eventCreated: number;
   dispute: DisputeReference;
   preFetchedCharge?: Stripe.Charge | null;
-};
-
-type OwnerResolution = {
-  classification: OwnerClassification;
-  kiloUserId: string | null;
-  organizationId: string | null;
-  reason: string;
 };
 
 type DisputeCaseValues = {
@@ -181,74 +179,13 @@ function statusForObservedDispute(params: {
   };
 }
 
-async function resolveOwner(
-  database: DrizzleTransaction,
-  customerId: string | null
-): Promise<OwnerResolution> {
-  if (!customerId) {
-    return {
-      classification: StripeDisputeOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'Disputed charge has no Stripe customer; manual review required',
-    };
-  }
-
-  const personalOwners = await database
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(
-      and(
-        eq(kilocode_users.stripe_customer_id, customerId),
-        or(
-          isNull(kilocode_users.blocked_reason),
-          not(goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason))
-        )
-      )
-    )
-    .limit(2)
-    .for('update');
-  const organizationOwners = await database
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(and(eq(organizations.stripe_customer_id, customerId), isNull(organizations.deleted_at)))
-    .limit(2)
-    .for('update');
-
-  if (personalOwners.length === 1 && organizationOwners.length === 0) {
-    return {
-      classification: StripeDisputeOwnerClassification.Personal,
-      kiloUserId: personalOwners[0].id,
-      organizationId: null,
-      reason: 'Canonical personal owner matched; admin action required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 1) {
-    return {
-      classification: StripeDisputeOwnerClassification.Organization,
-      kiloUserId: null,
-      organizationId: organizationOwners[0].id,
-      reason: 'Canonical organization owner matched; admin action required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 0) {
-    return {
-      classification: StripeDisputeOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'No canonical customer owner matched; manual review required',
-    };
-  }
-
-  return {
-    classification: StripeDisputeOwnerClassification.Ambiguous,
-    kiloUserId: null,
-    organizationId: null,
-    reason: 'Canonical customer ownership is ambiguous; manual review required',
-  };
-}
+const disputeOwnerReasons = {
+  noCustomer: 'Disputed charge has no Stripe customer; manual review required',
+  personal: 'Canonical personal owner matched; admin action required',
+  organization: 'Canonical organization owner matched; admin action required',
+  unmatched: 'No canonical customer owner matched; manual review required',
+  ambiguous: 'Canonical customer ownership is ambiguous; manual review required',
+};
 
 async function upsertDisputeCase(
   database: DrizzleTransaction,
@@ -323,7 +260,12 @@ export async function observeStripeDisputeCreated({
   const evidenceDueBy = stripeTimestampToIso(dispute.evidence_details?.due_by);
 
   await db.transaction(async tx => {
-    const owner = await resolveOwner(tx, customerId);
+    const owner = await resolveStripeCustomerOwner({
+      database: tx,
+      customerId,
+      reasons: disputeOwnerReasons,
+      lockOrganization: true,
+    });
     const observedStatus = statusForObservedDispute({
       stripeStatus: dispute.status ?? null,
       owner,
@@ -501,7 +443,7 @@ async function blockUserForAcceptedDispute(params: {
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
-  await db.transaction(async tx => {
+  await withWebAuthorityWriter(async tx => {
     const [user] = await tx
       .select({ blocked_reason: kilocode_users.blocked_reason })
       .from(kilocode_users)
@@ -531,6 +473,9 @@ async function blockUserForAcceptedDispute(params: {
     });
   });
 
+  if (didBlock) {
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
+  }
   await revokeWebSessions(userId);
 
   return {
@@ -637,7 +582,7 @@ async function cancelKiloPassForAcceptedDispute(params: {
 
   const result = await cancelAndRefundKiloPassForUser({
     db,
-    stripe: client,
+    stripe: await getStripeClient(),
     userId,
     adminKiloUserId: params.actor.id,
     reason: `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`,
@@ -667,6 +612,7 @@ async function releaseKiloClawScheduleIfPresent(scheduleId: string | null): Prom
     return false;
   }
 
+  const client = await getStripeClient();
   try {
     await client.subscriptionSchedules.release(scheduleId);
     return true;
@@ -689,6 +635,7 @@ async function cancelStripeSubscriptionIfPresent(subscriptionId: string | null):
     return false;
   }
 
+  const client = await getStripeClient();
   try {
     await client.subscriptions.cancel(subscriptionId, {
       invoice_now: false,
@@ -711,6 +658,7 @@ async function cancelStripeSubscriptionIfPresent(subscriptionId: string | null):
 async function releaseAttachedSubscriptionScheduleIfPresent(
   subscriptionId: string
 ): Promise<boolean> {
+  const client = await getStripeClient();
   const subscription = await client.subscriptions.retrieve(subscriptionId, {
     expand: ['schedule'],
   });
@@ -1039,6 +987,8 @@ async function cancelOrganizationSeatsForAcceptedDispute(params: {
     return purchase;
   });
 
+  invalidateOrganizationEntitlementCache(organizationId);
+
   return {
     status: StripeDisputeActionStatus.Completed,
     resultCode: insertedPurchase ? 'ended' : 'already_ended',
@@ -1130,6 +1080,7 @@ async function closeStripeDispute(caseRow: StripeDisputeCase): Promise<void> {
     actionType: StripeDisputeActionType.StripeAcceptance,
     targetKey: `stripe_dispute:${caseRow.stripe_dispute_id}`,
     run: async () => {
+      const client = await getStripeClient();
       let dispute: Stripe.Dispute | null = null;
       try {
         dispute = await client.disputes.close(caseRow.stripe_dispute_id);

@@ -1,14 +1,14 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_agents,
-  agent_environment_profiles,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
 import { AgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
+import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_AGENTS,
   MAX_AGENT_NAME_LENGTH,
@@ -63,13 +63,13 @@ async function assertAgentLimit(tx: AgentWriteTransaction, profileId: string): P
   }
 }
 
-async function fetchAgent(
-  db: WorkerDb,
-  agentId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileAgent> {
+function agentNotFound(): TRPCError {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+}
+
+async function assertAgentExists(db: WorkerDb, agentId: string, profileId: string): Promise<void> {
   const [row] = await db
-    .select()
+    .select({ id: agent_environment_profile_agents.id })
     .from(agent_environment_profile_agents)
     .where(
       and(
@@ -79,9 +79,8 @@ async function fetchAgent(
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+    throw agentNotFound();
   }
-  return row;
 }
 
 /**
@@ -122,16 +121,10 @@ export async function createAgent(
   input: AgentCreateInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertAgentLimit(tx, profileId);
 
@@ -157,19 +150,30 @@ export async function updateAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
 
   const updates: Partial<AgentEnvironmentProfileAgent> = {};
   if (input.slug !== undefined) updates.slug = input.slug;
   if (input.name !== undefined) updates.name = input.name;
   if (input.config !== undefined) updates.config = input.config;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    await assertAgentExists(db, agentId, profileId);
+    return;
+  }
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_agents)
     .set(updates)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (updated.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 export async function deleteAgent(
@@ -179,10 +183,18 @@ export async function deleteAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (deleted.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 /**
@@ -195,10 +207,22 @@ export type AgentForSession = {
   config: AgentConfig;
 };
 
-export async function getAgentsForSession(
-  db: WorkerDb,
-  profileId: string
-): Promise<AgentForSession[]> {
+export type SessionAgents = {
+  /** The agents a session materializes. */
+  agents: AgentForSession[];
+  /**
+   * Stored agents left out because their id belongs to the CLI. A caller logs
+   * them so a stored row that stops applying is measurable.
+   */
+  skippedSlugs: string[];
+};
+
+/**
+ * A stored agent whose id belongs to the CLI stays visible in the profile
+ * editor, and a session materializes only the agents that have an id of their
+ * own.
+ */
+export async function getAgentsForSession(db: WorkerDb, profileId: string): Promise<SessionAgents> {
   const rows = await db
     .select({
       slug: agent_environment_profile_agents.slug,
@@ -208,9 +232,14 @@ export async function getAgentsForSession(
     .from(agent_environment_profile_agents)
     .where(eq(agent_environment_profile_agents.profile_id, profileId))
     .orderBy(agent_environment_profile_agents.slug);
-  return rows.map(row => ({
-    slug: row.slug,
-    name: row.name,
-    config: AgentConfigSchema.parse(row.config ?? {}),
-  }));
+  return {
+    agents: rows
+      .filter(row => !isReservedAgentSlug(row.slug))
+      .map(row => ({
+        slug: row.slug,
+        name: row.name,
+        config: AgentConfigSchema.parse(row.config ?? {}),
+      })),
+    skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
+  };
 }

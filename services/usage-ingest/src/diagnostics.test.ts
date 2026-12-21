@@ -1,11 +1,27 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import worker from './index';
 import type { Env } from './publish-usage';
-import { usage } from './usage.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
+import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
+  delete testGlobals[OBSERVATION_SEAM];
+});
+
+// This suite asserts exact enqueue log lines and mocked `Date.now` sequences; the item-9 counter
+// has its own suite (src/publish-auth.test.ts), so it stays off here. The seam is what a Workers
+// test pool honours: `process.env` there is the deployment's own environment.
+// A named handle, not an inline cast: the pool shares `globalThis` with the Worker under test.
+const OBSERVATION_SEAM = '__KILO_INTERNAL_AUTH_OBSERVATION__';
+const testGlobals = globalThis as unknown as Record<string, unknown>;
+
+// Per test, not once at module load: `afterEach` clears it and suites share one process.
+beforeEach(() => {
+  process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
+  testGlobals[OBSERVATION_SEAM] = false;
 });
 
 function setup() {
@@ -14,11 +30,15 @@ function setup() {
   const send = vi.fn().mockResolvedValue(undefined);
   const metrics = vi.fn();
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
-    USAGE_WRITER_URL: 'https://writer.invalid/api/internal/usage/record',
-    USAGE_WRITER_SECRET: 'synthetic-writer',
+    USAGE_INGEST_ENKRYPT_QUEUE: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    USAGE_INGEST_ENKRYPT_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    STS: writerTokenBinding(),
+    USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
     USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
   } satisfies Env;
   const logs = () =>
@@ -102,7 +122,7 @@ it('captures explicit enqueue boundaries and returned metrics without another qu
     queue_backlog_bytes: 120,
     queue_oldest_message_at_ms: 500,
   });
-  expect(send).toHaveBeenCalledExactlyOnceWith(usage, { contentType: 'json' });
+  expect(send).toHaveBeenCalledExactlyOnceWith(wireUsage, { contentType: 'json' });
   expect(metrics).not.toHaveBeenCalled();
 });
 
@@ -156,11 +176,14 @@ it('keeps an enqueue failure a safe 503 even when its diagnostic sink throws', a
 
 it('emits the full unavailable enqueue fields without a flag', async () => {
   const { env, send, logs } = setup();
+  // The counter is off for this suite (see the flag at the top of the file). The send starts at
+  // 10 and later timing reads (hedge settlement and completion) see 47, so the logged duration is
+  // 37; Date.now provides the publisher entry, the pre-send stamp and the completion.
   vi.spyOn(Date, 'now')
     .mockReturnValueOnce(1000)
     .mockReturnValueOnce(1000)
     .mockReturnValueOnce(1250);
-  vi.spyOn(performance, 'now').mockReturnValueOnce(10).mockReturnValueOnce(47);
+  vi.spyOn(performance, 'now').mockReturnValueOnce(10).mockReturnValue(47);
   send.mockRejectedValue(new Error('sensitive-queue-error'));
   expect((await publish(env)).status).toBe(503);
   expect(logs()).toEqual([
@@ -196,10 +219,18 @@ function message() {
 it('logs entry before writer completion, retains batch/message identity and only safe fields', async () => {
   const { env, logs } = setup();
   vi.spyOn(Date, 'now').mockReturnValue(1000);
-  const response = Promise.withResolvers<Response>();
-  const fetch = vi.fn().mockReturnValue(response.promise);
+  const firstResponse = Promise.withResolvers<Response>();
+  const secondResponse = Promise.withResolvers<Response>();
+  const fetchEntered = Promise.withResolvers<ReturnType<typeof logs>>();
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(() => firstResponse.promise)
+    .mockImplementationOnce(() => {
+      fetchEntered.resolve(logs());
+      return secondResponse.promise;
+    });
   vi.stubGlobal('fetch', fetch);
-  const messages = [message(), message()];
+  const messages = [message(), { ...message(), id: 'synthetic-message-2' }];
   const work = worker.queue(
     {
       queue: 'usage-eu',
@@ -210,42 +241,57 @@ it('logs entry before writer completion, retains batch/message identity and only
     },
     env
   );
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(messages[0].ack).not.toHaveBeenCalled();
-  expect(logs()).toEqual([
-    expect.objectContaining({
-      event: 'usage_ingest_handler_entry',
-      queue: 'usage-eu',
-      batch_id: expect.any(String),
-      batch_size: 2,
-      handler_entry_at_ms: 1000,
-      message_start_at_ms: 1000,
-      message_timestamp_ms: 100,
-      queue_message_id: messages[0].id,
-      delivery_attempts: 2,
-      event_created_at_ms: Date.parse(usage.core.created_at),
-      usage_id: usage.core.id,
-      queue_backlog_count: 9,
-      queue_backlog_bytes: 300,
-    }),
-  ]);
-  // Return a fresh body for the next serial writer call.
-  fetch.mockImplementation(() => Promise.resolve(acknowledgement()));
-  response.resolve(acknowledgement());
-  await work;
+  const logsAtFetchEntry = await fetchEntered.promise;
   expect(fetch).toHaveBeenCalledTimes(2);
-  for (const msg of messages) expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+  for (const msg of messages) {
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.retry).not.toHaveBeenCalled();
+  }
+  expect(logsAtFetchEntry).toEqual(
+    messages.map(msg =>
+      expect.objectContaining({
+        event: 'usage_ingest_handler_entry',
+        queue: 'usage-eu',
+        batch_id: expect.any(String),
+        batch_size: 2,
+        handler_entry_at_ms: 1000,
+        message_start_at_ms: 1000,
+        message_timestamp_ms: 100,
+        queue_message_id: msg.id,
+        delivery_attempts: 2,
+        event_created_at_ms: Date.parse(usage.core.created_at),
+        usage_id: usage.core.id,
+        queue_backlog_count: 9,
+        queue_backlog_bytes: 300,
+      })
+    )
+  );
+  firstResponse.resolve(acknowledgement());
+  await vi.waitFor(() => expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith());
+  expect(messages[1].ack).not.toHaveBeenCalled();
+  secondResponse.resolve(acknowledgement());
+  await work;
+  for (const msg of messages) {
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(msg.retry).not.toHaveBeenCalled();
+  }
+  const [firstFetch, secondFetch] = fetch.mock.invocationCallOrder;
+  const [firstAck] = messages[0].ack.mock.invocationCallOrder;
+  const [secondAck] = messages[1].ack.mock.invocationCallOrder;
+  expect(firstFetch).toBeLessThan(secondFetch);
+  expect(secondFetch).toBeLessThan(firstAck);
+  expect(firstAck).toBeLessThan(secondAck);
   expect(new Set(logs().map(log => log.batch_id)).size).toBe(1);
   expect(logs().filter(log => log.event === 'usage_ingest_processing')).toHaveLength(2);
   for (const log of logs()) expect(log.queue).toBe('usage-eu');
   const serialized = JSON.stringify(logs());
   for (const value of [
     'synthetic-publisher',
-    'synthetic-writer',
+    WRITER_TEST_TOKEN,
     'synthetic-bypass',
     usage.core.kilo_user_id,
-    usage.metadata.user_prompt_prefix,
-    'writer.invalid',
+    usage.metadata.http_user_agent,
+    '127.0.0.1:8799',
   ]) {
     expect(serialized).not.toContain(value);
   }

@@ -7,6 +7,7 @@ import {
   type DirectByokUpstream,
 } from './types';
 import type * as DirectByokTypes from './types';
+import type * as OpenCodeGoModule from './opencode-go';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
@@ -16,8 +17,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   getEnabledByokProviders: jest.fn(),
-  getBYOKforUser: jest.fn(),
-  getBYOKforOrganization: jest.fn(),
 }));
 
 function enabledKeys(...providerIds: UserByokProviderId[]) {
@@ -32,9 +31,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options', () 
   getFallbackReasoningOptions: jest.fn(),
 }));
 
-jest.mock('./direct-byok-definitions', () => ({
-  __esModule: true,
-  default: [
+jest.mock('./direct-byok-definitions', () => {
+  const providers = [
     {
       id: 'chutes-byok',
       ...jest.requireActual<typeof DirectByokTypes>('./types').apiKeyUpstream({
@@ -78,8 +76,9 @@ jest.mock('./direct-byok-definitions', () => ({
       ]),
       transformRequest: jest.fn(),
     },
-  ],
-}));
+  ];
+  return { __esModule: true, default: providers, directByokProviderList: providers };
+});
 
 describe('createAiSdkProvider session headers', () => {
   afterEach(() => {
@@ -103,16 +102,15 @@ describe('createAiSdkProvider session headers', () => {
 
   test('keeps an OpenCode Go probe session stable across SDK retries and isolates new probes', async () => {
     const { createAiSdkProvider } = await import('.');
-    const { directByokProviders } = await loadDirectByokModule();
-    const provider = { ...directByokProviders[0], id: 'opencode-go' as const };
+    const openCodeGo = jest.requireActual<typeof OpenCodeGoModule>('./opencode-go').default;
     const fetchMock = mockCompletions().mockResolvedValueOnce(
       new Response('Temporary failure', { status: 500 })
     );
-    const firstProbe = await createAiSdkProvider(provider, 'test-key', 'test-model');
+    const firstProbe = await createAiSdkProvider(openCodeGo, 'test-key', 'test-model');
 
     await generateText({ model: firstProbe('test-model'), prompt: 'Say hi', maxRetries: 1 });
     await generateText({
-      model: (await createAiSdkProvider(provider, 'test-key', 'test-model'))('test-model'),
+      model: (await createAiSdkProvider(openCodeGo, 'test-key', 'test-model'))('test-model'),
       prompt: 'Say hi',
       maxRetries: 0,
     });
@@ -169,6 +167,8 @@ describe('createAiSdkProvider resolved upstream', () => {
       openrouter_inference_provider_id: 'chutes',
       supportedChatApis: upstream.supportedChatApis,
       resolveUpstream: async () => upstream,
+      chatCompletionsHeaders: (resolved): Record<string, string> =>
+        resolved.apiKeyHeader ? { [resolved.apiKeyHeader]: resolved.apiKey } : {},
       transformRequest() {},
       models: async () => [],
     };
@@ -267,12 +267,18 @@ describe('getDirectByokModel', () => {
   test('skips loading model lists when the provider prefix is not direct BYOK', async () => {
     const { directByokProviders, getDirectByokModel } = await loadDirectByokModule();
 
-    await expect(getDirectByokModel('openrouter/supported-model')).resolves.toEqual({
-      provider: null,
-      model: null,
-    });
+    await expect(getDirectByokModel('openrouter/supported-model')).resolves.toBeNull();
 
     expect(directByokProviders[0].models).not.toHaveBeenCalled();
+    expect(directByokProviders[1].models).not.toHaveBeenCalled();
+  });
+
+  test('returns null for a model the matching provider does not serve', async () => {
+    const { directByokProviders, getDirectByokModel } = await loadDirectByokModule();
+
+    await expect(getDirectByokModel('chutes-byok/absent-model')).resolves.toBeNull();
+
+    expect(directByokProviders[0].models).toHaveBeenCalledTimes(1);
     expect(directByokProviders[1].models).not.toHaveBeenCalled();
   });
 
@@ -281,10 +287,23 @@ describe('getDirectByokModel', () => {
 
     const result = await getDirectByokModel('chutes-byok/supported-model');
 
-    expect(result.model?.id).toBe('supported-model');
-    expect(result.provider?.id).toBe('chutes-byok');
+    expect(result?.model?.id).toBe('supported-model');
+    expect(result?.provider?.id).toBe('chutes-byok');
     expect(directByokProviders[0].models).toHaveBeenCalledTimes(1);
     expect(directByokProviders[1].models).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['the provider prefix', 'CHUTES-BYOK/supported-model'],
+    ['the model id', 'chutes-byok/SUPPORTED-Model'],
+    ['both', 'Chutes-Byok/Supported-Model'],
+  ])('resolves an id that differs in %s', async (_, requestedModel) => {
+    const { getDirectByokModel } = await loadDirectByokModule();
+
+    const result = await getDirectByokModel(requestedModel);
+
+    expect(result?.model?.id).toBe('supported-model');
+    expect(result?.provider?.id).toBe('chutes-byok');
   });
 
   test('advertises only the reasoning parameter for reasoning models', async () => {
@@ -322,23 +341,48 @@ describe('getDirectByokModel', () => {
     expect(models.map(model => model.opencode.ai_sdk_provider)).toEqual(['anthropic', undefined]);
   });
 
+  test("uses a provider's own AI SDK choice over the model-name classification", async () => {
+    const { directByokProviders, getDirectByokModelsForUser } = await loadDirectByokModule();
+    const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
+    const { getAiSdkProvider } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/model-settings');
+    const provider: DirectByokProvider = directByokProviders[0];
+    const previousGetAiSdkProvider = provider.getAiSdkProvider;
+    jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(enabledKeys('chutes-byok'));
+    jest.mocked(getAiSdkProvider).mockReturnValue('anthropic');
+
+    try {
+      // The module under test reads its own default export, so the stub has to live on that
+      // shared definition; the finally block restores the value the definition had before.
+      provider.getAiSdkProvider = () => ({ aiSdkProvider: undefined });
+      const models = await getDirectByokModelsForUser('user-id');
+
+      expect(models.map(model => model.opencode.ai_sdk_provider)).toEqual([undefined, undefined]);
+      expect(getAiSdkProvider).not.toHaveBeenCalled();
+    } finally {
+      provider.getAiSdkProvider = previousGetAiSdkProvider;
+      jest.mocked(getAiSdkProvider).mockReset();
+    }
+  });
+
   test('derives the AI SDK provider from the chat API a provider assigns each model', async () => {
     const { directByokProviders, getDirectByokModelsForUser } = await loadDirectByokModule();
     const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
     const { getAiSdkProvider } =
       await import('@kilocode/web-shared/lib/ai-gateway/providers/model-settings');
     const provider: DirectByokProvider = directByokProviders[0];
-    provider.getModelChatApi = model =>
-      model.id === 'supported-model' ? 'responses' : 'chat_completions';
+    const previousGetModelChatApi = provider.getModelChatApi;
     jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(enabledKeys('chutes-byok'));
 
     try {
+      provider.getModelChatApi = model =>
+        model.id === 'supported-model' ? 'responses' : 'chat_completions';
       const models = await getDirectByokModelsForUser('user-id');
 
       expect(models.map(model => model.opencode.ai_sdk_provider)).toEqual(['openai', undefined]);
       expect(getAiSdkProvider).not.toHaveBeenCalled();
     } finally {
-      delete provider.getModelChatApi;
+      provider.getModelChatApi = previousGetModelChatApi;
     }
   });
 
@@ -363,8 +407,7 @@ describe('getDirectByokModel', () => {
   test('lists models from enabled provider ids without reading stored key material', async () => {
     const { getDirectByokModelsForUser, getDirectByokModelsForOrganization } =
       await loadDirectByokModule();
-    const { getEnabledByokProviders, getBYOKforUser, getBYOKforOrganization } =
-      await import('@kilocode/web-shared/lib/ai-gateway/byok');
+    const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
 
     jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(enabledKeys('chutes-byok'));
     const userModels = await getDirectByokModelsForUser('user-id');
@@ -389,8 +432,6 @@ describe('getDirectByokModel', () => {
       expect(model.hasUserByokAvailable).toBe(true);
       expect(model.isFree).toBe(false);
     }
-    expect(getBYOKforUser).not.toHaveBeenCalled();
-    expect(getBYOKforOrganization).not.toHaveBeenCalled();
   });
 
   test('carries a provider description into the catalog entry and leaves others empty', async () => {
@@ -451,4 +492,88 @@ describe('direct BYOK preferred indexes', () => {
       }
     }
   );
+});
+
+describe('cached direct BYOK model snapshots', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('reuses converted listings for the same model snapshot and refreshes on a new snapshot', async () => {
+    const { directByokProviders, getDirectByokModelsForUser } = await loadDirectByokModule();
+    const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
+    const { getAiSdkProvider } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/model-settings');
+    const provider = directByokProviders[0];
+    const model = (id: string): DirectByokModel => ({
+      id,
+      name: id,
+      context_length: 4096,
+      max_completion_tokens: 1024,
+    });
+    const snapshot = [model('alpha'), model('beta')];
+    jest.mocked(provider.models).mockReset();
+    jest
+      .mocked(provider.models)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce([model('alpha')]);
+    jest.mocked(getEnabledByokProviders).mockResolvedValue(enabledKeys('chutes-byok'));
+    jest.mocked(getAiSdkProvider).mockReset();
+
+    const first = await getDirectByokModelsForUser('user-id');
+    expect(jest.mocked(getAiSdkProvider)).toHaveBeenCalledTimes(2);
+
+    const second = await getDirectByokModelsForUser('user-id');
+    expect(jest.mocked(getAiSdkProvider)).toHaveBeenCalledTimes(2);
+    expect(second).not.toBe(first);
+    expect(second.map(listing => listing.id)).toEqual(first.map(listing => listing.id));
+
+    const refreshed = await getDirectByokModelsForUser('user-id');
+    expect(jest.mocked(getAiSdkProvider)).toHaveBeenCalledTimes(3);
+    expect(refreshed.map(listing => listing.id)).toEqual(['chutes-byok/alpha']);
+  });
+
+  test('indexes a model snapshot by canonical id with first-match-wins and refresh invalidation', async () => {
+    const { directByokProviders, getDirectByokModel } = await loadDirectByokModule();
+    const provider = directByokProviders[0];
+    let idReads = 0;
+    const model = (id: string, name: string): DirectByokModel => {
+      const entry = { name, context_length: 4096, max_completion_tokens: 1024 };
+      Object.defineProperty(entry, 'id', {
+        enumerable: true,
+        get() {
+          idReads++;
+          return id;
+        },
+      });
+      return entry as unknown as DirectByokModel;
+    };
+    const firstDuplicate = model('duplicate', 'first');
+    const secondDuplicate = model('duplicate', 'second');
+    const other = model('other', 'other');
+    const snapshot = [firstDuplicate, secondDuplicate, other];
+    jest.mocked(provider.models).mockReset();
+    jest
+      .mocked(provider.models)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce([model('duplicate', 'refreshed')]);
+
+    const first = await getDirectByokModel('chutes-byok/DUPLICATE');
+    expect(first?.provider).toBe(provider);
+    expect(first?.model).toBe(firstDuplicate);
+    const readsAfterBuildingIndex = idReads;
+
+    const second = await getDirectByokModel('CHUTES-BYOK/duplicate');
+    expect(second?.model).toBe(firstDuplicate);
+    await expect(getDirectByokModel('chutes-byok/absent')).resolves.toBeNull();
+    expect(idReads).toBe(readsAfterBuildingIndex);
+
+    const refreshed = await getDirectByokModel('chutes-byok/duplicate');
+    expect(refreshed?.model).not.toBe(firstDuplicate);
+    expect(refreshed?.model?.name).toBe('refreshed');
+    expect(idReads).toBeGreaterThan(readsAfterBuildingIndex);
+  });
 });

@@ -1,3 +1,4 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
@@ -19,6 +20,7 @@ vi.mock('../db/queries.js', () => ({
   ensureBotUserForOrg,
   isDirectOrgMember,
 }));
+vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 const secret = 'test-secret-at-least-thirty-two-characters';
 
@@ -28,12 +30,28 @@ function decodeJwt(token: string): Record<string, unknown> {
   return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
 }
 
-function service(sharedResourceTokensEnabled?: string | boolean) {
+/** Production signs with the STS bundle value; its Secrets Store binding stays bound but unread. */
+function service() {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+    status: 'ok',
+    workload: 'cloudflare-webhook-agent-ingest',
+    environment: 'production',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: { NEXTAUTH_SECRET: { value: secret, version: 1 } },
+    missing: [],
+  }));
   return new TokenMintingService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
-    NEXTAUTH_SECRET: { get: async () => secret },
+    NEXTAUTH_SECRET: {
+      get: async () => {
+        throw new Error('production never reads the Secrets Store');
+      },
+    },
     ENVIRONMENT: 'production',
-    SHARED_RESOURCE_TOKENS_ENABLED: sharedResourceTokensEnabled,
+    STS: { getBundle },
   });
 }
 
@@ -59,22 +77,8 @@ describe('webhook token minting', () => {
     });
   });
 
-  it('uses the legacy format by default', async () => {
+  it('uses a current-user modern cloud-agent control assertion', async () => {
     const result = await service().mintToken({ userId: 'user-1', triggerId: 'trigger-1' });
-    const claims = decodeJwt(result.token);
-
-    expect(claims).toMatchObject({
-      kiloUserId: 'user-1',
-      apiTokenPepper: 'current-pepper',
-      env: 'production',
-      internalApiUse: true,
-      createdOnPlatform: 'webhook',
-    });
-    expect(claims).not.toHaveProperty('aud');
-  });
-
-  it('uses a current-user modern cloud-agent control assertion when enabled', async () => {
-    const result = await service(true).mintToken({ userId: 'user-1', triggerId: 'trigger-1' });
     const claims = decodeJwt(result.token);
 
     expect(claims).toMatchObject({
@@ -93,7 +97,7 @@ describe('webhook token minting', () => {
 
   it('includes the triggering organization in modern bot control assertions', async () => {
     const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const result = await service(true).mintToken({ orgId: organizationId, triggerId: 'trigger-1' });
+    const result = await service().mintToken({ orgId: organizationId, triggerId: 'trigger-1' });
     const claims = decodeJwt(result.token);
 
     expect(claims).toMatchObject({
@@ -105,54 +109,43 @@ describe('webhook token minting', () => {
     });
   });
 
-  it('preserves the legacy bot token shape when modern assertions are disabled', async () => {
-    const result = await service(false).mintToken({ orgId: 'org-1', triggerId: 'trigger-1' });
-    const claims = decodeJwt(result.token);
+  it('mints creator assertions with org billing and no bot', async () => {
+    const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    findUserForToken.mockResolvedValue({
+      id: 'oauth/creator',
+      api_token_pepper: 'creator-pepper',
+      blocked_at: null,
+      blocked_reason: null,
+    });
+    const result = await service().mintToken({
+      orgId: organizationId,
+      executionUserId: 'oauth/creator',
+      triggerId: 'trigger-1',
+    });
 
-    expect(claims).not.toHaveProperty('aud');
-    expect(claims).not.toHaveProperty('organizationId');
+    expect(result).toMatchObject({ userId: 'oauth/creator', isBot: false });
+    expect(decodeJwt(result.token)).toMatchObject({
+      kiloUserId: 'oauth/creator',
+      organizationId,
+      apiTokenPepper: 'creator-pepper',
+      aud: 'cloud-agent-next',
+      runtimeAdmission: {
+        source: 'automation',
+        authorizationUserId: 'oauth/creator',
+        authorizationPepper: 'creator-pepper',
+      },
+    });
+    expect(decodeJwt(result.token)).not.toHaveProperty('botId');
+    expect(isDirectOrgMember).toHaveBeenCalledWith(
+      expect.anything(),
+      organizationId,
+      'oauth/creator'
+    );
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, false, true])(
-    'always mints modern creator assertions with org billing and no bot for flag %s',
-    async enabled => {
-      const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-      findUserForToken.mockResolvedValue({
-        id: 'oauth/creator',
-        api_token_pepper: 'creator-pepper',
-        blocked_at: null,
-        blocked_reason: null,
-      });
-      const result = await service(enabled).mintToken({
-        orgId: organizationId,
-        executionUserId: 'oauth/creator',
-        triggerId: 'trigger-1',
-      });
-
-      expect(result).toMatchObject({ userId: 'oauth/creator', isBot: false });
-      expect(decodeJwt(result.token)).toMatchObject({
-        kiloUserId: 'oauth/creator',
-        organizationId,
-        apiTokenPepper: 'creator-pepper',
-        aud: 'cloud-agent-next',
-        runtimeAdmission: {
-          source: 'automation',
-          authorizationUserId: 'oauth/creator',
-          authorizationPepper: 'creator-pepper',
-        },
-      });
-      expect(decodeJwt(result.token)).not.toHaveProperty('botId');
-      expect(isDirectOrgMember).toHaveBeenCalledWith(
-        expect.anything(),
-        organizationId,
-        'oauth/creator'
-      );
-      expect(ensureBotUserForOrg).not.toHaveBeenCalled();
-    }
-  );
-
   it('revalidates direct membership before every creator token mint without bot fallback', async () => {
-    const mintingService = service(true);
+    const mintingService = service();
     const input = {
       orgId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       executionUserId: 'user-1',
@@ -176,7 +169,7 @@ describe('webhook token minting', () => {
   ])('rejects blocked or soft-deleted creators', async disabled => {
     findUserForToken.mockResolvedValue({ id: 'user-1', api_token_pepper: 'pepper', ...disabled });
     await expect(
-      service(true).mintToken({ orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
+      service().mintToken({ orgId: 'org-1', executionUserId: 'user-1', triggerId: 'trigger-1' })
     ).rejects.toThrow('blocked or deleted');
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
@@ -208,9 +201,9 @@ describe('webhook token minting', () => {
       ...disabled,
     });
 
-    await expect(
-      service(true).mintToken({ userId: 'user-1', triggerId: 'trigger-1' })
-    ).rejects.toThrow('User is blocked');
+    await expect(service().mintToken({ userId: 'user-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'User is blocked'
+    );
   });
 
   it.each([
@@ -223,21 +216,21 @@ describe('webhook token minting', () => {
       ...disabled,
     });
 
-    await expect(
-      service(true).mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })
-    ).rejects.toThrow('Webhook bot user is blocked');
+    await expect(service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'Webhook bot user is blocked'
+    );
   });
 });
 
 describe('null-pepper personal webhook compatibility', () => {
-  it.each([false, true])('preserves null pepper with shared resource tokens %s', async enabled => {
+  it('preserves null pepper in webhook and runtime tokens', async () => {
     findUserForToken.mockResolvedValue({
       id: 'oauth/personal',
       api_token_pepper: null,
       blocked_at: null,
       blocked_reason: null,
     });
-    const { token } = await service(enabled).mintToken({
+    const { token } = await service().mintToken({
       userId: 'oauth/personal',
       triggerId: 'trigger-1',
     });
@@ -251,26 +244,28 @@ describe('null-pepper personal webhook compatibility', () => {
       })
     ).resolves.toEqual({ userId: 'oauth/personal' });
     expect(decodeJwt(token).apiTokenPepper).toBeNull();
-    if (enabled) {
-      const runtime = await createRuntimeAuthorization({
-        token,
-        secret,
-        connectionString: 'unused',
-        resourceKind: 'cloud-agent-next',
-        resourceId: 'session-1',
-        adapters: {
-          getPrincipal: async () => ({
-            id: 'oauth/personal',
-            apiTokenPepper: null,
-            blockedAt: null,
-            blockedReason: null,
-            isBot: false,
-          }),
-        },
-      });
-      expect(decodeJwt(runtime.token)).toMatchObject({
+    const runtime = await createRuntimeAuthorization({
+      token,
+      secret,
+      connectionString: 'unused',
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'session-1',
+      environment: 'production',
+      audienceMode: 'per-destination',
+      adapters: {
+        getPrincipal: async () => ({
+          id: 'oauth/personal',
+          apiTokenPepper: null,
+          blockedAt: null,
+          blockedReason: null,
+          isBot: false,
+        }),
+      },
+    });
+    for (const audience of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
+      expect(decodeJwt(runtime.tokens[audience])).toMatchObject({
         apiTokenPepper: null,
-        aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+        aud: audience,
         tokenPurpose: 'delegated-workload',
       });
     }

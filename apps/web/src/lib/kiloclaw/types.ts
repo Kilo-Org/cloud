@@ -1,6 +1,7 @@
-import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
-import type { InstanceTierKey, InstanceType } from '@kilocode/kiloclaw-instance-tiers';
+import type { AnyEncryptedEnvelope } from '@kilocode/encryption';
+import type { InstanceTierKey, InstanceType, MachineSize } from '@kilocode/kiloclaw-instance-tiers';
 import type { SecretFieldKey } from '@kilocode/kiloclaw-secret-catalog';
+import type { KiloClawProvider } from '@kilocode/db/schema-types';
 
 /** Mirrors the worker's ImageVersionEntry schema (KV stored version metadata) */
 export type ImageVersionEntry = {
@@ -22,12 +23,12 @@ export type ImageVersionEntry = {
 /** Input to POST /api/platform/provision */
 export type ProvisionInput = {
   envVars?: Record<string, string>;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  encryptedSecrets?: Record<string, AnyEncryptedEnvelope>;
   channels?: {
-    telegramBotToken?: EncryptedEnvelope;
-    discordBotToken?: EncryptedEnvelope;
-    slackBotToken?: EncryptedEnvelope;
-    slackAppToken?: EncryptedEnvelope;
+    telegramBotToken?: AnyEncryptedEnvelope;
+    discordBotToken?: AnyEncryptedEnvelope;
+    slackBotToken?: AnyEncryptedEnvelope;
+    slackAppToken?: AnyEncryptedEnvelope;
   };
   kilocodeApiKey?: string;
   kilocodeApiKeyExpiresAt?: string;
@@ -81,10 +82,10 @@ export type BotIdentityPatchResponse = {
 /** Input to PATCH /api/platform/channels */
 export type ChannelsPatchInput = {
   channels: {
-    telegramBotToken?: EncryptedEnvelope | null;
-    discordBotToken?: EncryptedEnvelope | null;
-    slackBotToken?: EncryptedEnvelope | null;
-    slackAppToken?: EncryptedEnvelope | null;
+    telegramBotToken?: AnyEncryptedEnvelope | null;
+    discordBotToken?: AnyEncryptedEnvelope | null;
+    slackBotToken?: AnyEncryptedEnvelope | null;
+    slackAppToken?: AnyEncryptedEnvelope | null;
   };
 };
 
@@ -98,7 +99,7 @@ export type ChannelsPatchResponse = {
 
 /** Input to PATCH /api/platform/secrets */
 export type SecretsPatchInput = {
-  secrets: Record<string, EncryptedEnvelope | null>;
+  secrets: Record<string, AnyEncryptedEnvelope | null>;
   meta?: Record<string, { configPath?: string }>;
 };
 
@@ -149,15 +150,7 @@ export type DevicePairingApproveResponse = {
   message: string;
 };
 
-/** Fly Machine guest spec (CPU/memory configuration) */
-export type MachineSize = {
-  cpus: number;
-  memory_mb: number;
-  cpu_kind?: 'shared' | 'performance';
-};
-
-// Keep in sync with services/kiloclaw/src/schemas/instance-config.ts ProviderIdSchema.
-export type KiloClawProviderId = 'fly' | 'docker-local' | 'northflank';
+export type { MachineSize };
 
 export type ProviderRolloutConfig = {
   northflank: {
@@ -181,7 +174,7 @@ export type RestoreVolumeSnapshotResponse = {
 export type PlatformStatusResponse = {
   userId: string | null;
   sandboxId: string | null;
-  provider: KiloClawProviderId | null;
+  provider: KiloClawProvider | null;
   runtimeId: string | null;
   storageId: string | null;
   region: string | null;
@@ -748,9 +741,11 @@ export type MorningBriefingReadResponse = {
 
 /** Input to POST /api/platform/google-credentials */
 export type GoogleCredentialsInput = {
+  expectedSandboxId: string;
   googleCredentials: {
-    gogConfigTarball: EncryptedEnvelope;
+    gogConfigTarball: AnyEncryptedEnvelope;
     email?: string;
+    gmailPushOidcEmail?: string;
   };
 };
 
@@ -921,10 +916,12 @@ export type KiloClawDashboardStatus = PlatformStatusResponse & {
    *
    * When `KILOCLAW_INSTANCE_URL_TEMPLATE` is configured and the instance
    * is on `controllerCapabilitiesVersion >= 2`, this is the per-instance
-   * virtual host (e.g. `https://i-<hex>.kiloclaw.ai`). Otherwise it falls
-   * back to `KILOCLAW_API_URL` (production: `https://claw.kilo.ai`).
+   * virtual host (e.g. `https://i-<hex>.kiloclaw.ai`). Otherwise it is the
+   * resolved legacy host, `KILOCLAW_LEGACY_WORKER_URL` (production default:
+   * `https://claw.kilo.ai`). Null when no legacy host is configured for this
+   * deployment; the dashboard then shows no Open link.
    */
-  workerUrl: string;
+  workerUrl: string | null;
   name: string | null;
   /** Postgres row ID. Used to construct /i/{instanceId} proxy paths for instance-keyed instances. */
   instanceId: string | null;

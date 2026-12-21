@@ -2,13 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   authTerminalFingerprint,
-  claimAuthTerminalFailureReport,
   classifyAuthResponse,
   parseRetryAfterMs,
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
 } from '@/lib/auth/auth-response-class';
-import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 describe('parseRetryAfterMs', () => {
   afterEach(() => {
@@ -102,6 +106,59 @@ describe('classifyAuthResponse', () => {
     });
   });
 
+  it('keeps an intermediary 403 on the refresh route retryable so the session survives', () => {
+    // The refresh route has no 403 branch, so a 403 is an edge firewall or WAF
+    // answering in front of it. Its body is not one the route writes, so it
+    // proves nothing about the stored pair: the rotation retries later instead
+    // of ending a session whose credentials may be perfectly healthy.
+    expect(
+      classifyAuthResponse({
+        path: '/api/auth/native/refresh',
+        status: 403,
+        body: { error: { code: '403' } },
+      })
+    ).toEqual({ kind: 'retry', status: 403, retryAfterMs: undefined });
+    expect(classifyAuthResponse({ path: '/api/auth/native/refresh', status: 403 })).toEqual({
+      kind: 'retry',
+      status: 403,
+      retryAfterMs: undefined,
+    });
+    expect(
+      classifyAuthResponse({
+        path: '/api/auth/native/refresh',
+        status: 403,
+        retryAfterHeader: '15',
+        body: '<html>blocked</html>',
+      })
+    ).toEqual({ kind: 'retry', status: 403, retryAfterMs: 15_000 });
+  });
+
+  it('keeps a refresh 403 carrying the route refusal body terminal', () => {
+    // A body the route itself writes is the route refusing, whatever the status
+    // an intermediary may have rewritten it to.
+    expect(
+      classifyAuthResponse({
+        path: '/api/auth/native/refresh',
+        status: 403,
+        body: { error: 'SESSION_REVOKED' },
+      })
+    ).toEqual({ kind: 'terminal', status: 403, clearCredential: false });
+  });
+
+  it('treats a 403 carrying the 400-only INVALID_REQUEST body as an intermediary refusal', () => {
+    // The refresh route writes `INVALID_REQUEST` only alongside a 400 (its
+    // frozen contract has no other use for the code), so a 403 carrying it is
+    // an edge or gateway answering with the same generic word. Matching it
+    // would end a session the route never refused.
+    expect(
+      classifyAuthResponse({
+        path: '/api/auth/native/refresh',
+        status: 403,
+        body: { error: 'INVALID_REQUEST' },
+      })
+    ).toEqual({ kind: 'retry', status: 403, retryAfterMs: undefined });
+  });
+
   it.each([400, 403, 404, 409, 425])(
     'classifies a 4xx with no retry guidance (%i) as terminal and never retries it',
     status => {
@@ -117,6 +174,7 @@ describe('classifyAuthResponse', () => {
 describe('terminal failure reporting', () => {
   afterEach(() => {
     setTelemetrySink(null);
+    setBreadcrumbSink(null);
     resetAuthTerminalReports();
   });
 
@@ -129,20 +187,6 @@ describe('terminal failure reporting', () => {
     expect(authTerminalFingerprint('/api/auth/native/token', 401)).not.toEqual(
       authTerminalFingerprint('/api/auth/native/refresh', 401)
     );
-  });
-
-  it('reports each terminal failure once, not once per retry', () => {
-    const events: TelemetryEvent[] = [];
-    setTelemetrySink(event => {
-      events.push(event);
-    });
-
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
   });
 
   it('reports a distinct terminal failure separately', () => {
@@ -174,6 +218,7 @@ describe('terminal failure reporting', () => {
       'auth.outcome': 'terminal',
       'auth.route': '/api/auth/native/token',
       'http.status': 401,
+      'auth.refusal': 'attempt_refused',
     });
     expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
   });
@@ -222,29 +267,91 @@ describe('terminal failure reporting', () => {
     ]);
   });
 
+  it('leaves only a breadcrumb for a 403 with an inspected body and no Kilo code', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: undefined });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, {});
+    reportAuthTerminalFailure('/api/auth/native/otp', 403, { code: undefined });
+
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/otp',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+    ]);
+  });
+
+  it('files every genuine Kilo 403 at error level', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'BLOCKED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'ADMISSION_REQUIRED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'SOME_NEW_CODE' });
+    // A caller that omitted the answer never inspected the body, so its 403
+    // is still the server's refusal as far as this process can tell.
+    reportAuthTerminalFailure('/api/auth/native/token', 403);
+
+    expect(breadcrumbs).toEqual([]);
+    expect(events.map(event => event.level)).toEqual(['error', 'error', 'error', 'error']);
+    expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([
+      'attempt_blocked',
+      'admission_required',
+      undefined,
+      undefined,
+    ]);
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+    ]);
+  });
+
   it('reports nothing when no sink is installed', () => {
     expect(() => {
       reportAuthTerminalFailure('/api/auth/native/token', 401);
     }).not.toThrow();
-  });
-
-  it('claims the first report of a route and status and refuses every repeat', () => {
-    resetAuthTerminalReports();
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(false);
-    expect(claimAuthTerminalFailureReport('/api/auth/native/token', 401)).toBe(true);
-  });
-
-  it('lets a claim spend the report, so a later report of it files nothing', () => {
-    const events: TelemetryEvent[] = [];
-    setTelemetrySink(event => {
-      events.push(event);
-    });
-    resetAuthTerminalReports();
-
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    reportAuthTerminalFailure('/api/auth/native/refresh', 401);
-
-    expect(events).toHaveLength(0);
   });
 });

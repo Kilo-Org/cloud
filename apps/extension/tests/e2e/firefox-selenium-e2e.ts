@@ -10,11 +10,16 @@ import { fileURLToPath } from 'node:url';
 import { Builder, By, Key } from 'selenium-webdriver';
 import type { WebDriver, WebElement } from 'selenium-webdriver';
 import firefox, { ServiceBuilder } from 'selenium-webdriver/firefox';
-import {
-  BROWSER_TOOL_CONTRACT,
-  KILO_BROWSER_TOOL_PREFIX,
-} from '../../src/shared/browser-tool-contract';
 import { z } from 'zod';
+import {
+  chatCompletionStreamResponse,
+  chatRequestSchema,
+  dangerousToolNames,
+  getRequestToolNames,
+  getToolResultHtmlLength,
+  safeToolNames,
+  userMessageSchema,
+} from './gateway-e2e-helpers';
 
 const extensionRoot = resolvePath(dirname(fileURLToPath(import.meta.url)), '../..');
 const packageManifest = z
@@ -22,7 +27,7 @@ const packageManifest = z
   .parse(JSON.parse(readFileSync(resolvePath(extensionRoot, 'package.json'), 'utf8')));
 const firefoxZipPath = resolvePath(
   extensionRoot,
-  `.output/kilo-extension-${packageManifest.version}-firefox.zip`
+  `.output-e2e/kilo-extension-${packageManifest.version}-firefox.zip`
 );
 const waitMs = 15_000;
 
@@ -63,37 +68,13 @@ const chromeWorkflowNames = [
   'model picker search filters and selects by model id',
   'workflow create, approve, and run returns result',
   'workflow auto-approve save stores approved hash',
+  'retry waits for the model catalog to offer the conversation model',
 ] as const;
 
 const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
-const CONFIRMATION_MESSAGE = 'Saved to memory';
-const workflowToolNames = [
-  'search_workflows',
-  'get_workflow',
-  'save_workflow',
-  'save_memory',
-] as const;
-
-// The model-facing browser tool set the extension exposes: the vendored Playwright MCP
-// Contract under the kilo_ prefix. Safe mode sends only the read-only entries.
-const toKiloToolName = (name: string): string => `${KILO_BROWSER_TOOL_PREFIX}${name}`;
-const allKiloBrowserToolNames: readonly string[] = BROWSER_TOOL_CONTRACT.map(entry =>
-  toKiloToolName(entry.name)
-);
-const safeKiloBrowserToolNames: readonly string[] = BROWSER_TOOL_CONTRACT.filter(
-  entry => entry.readOnly
-).map(entry => toKiloToolName(entry.name));
-
-const safeToolNames: readonly string[] = [
-  ...safeKiloBrowserToolNames,
-  'web_search',
-  'search_memories',
-  'get_memory',
-  ...workflowToolNames,
-];
 
 interface ServerHandle {
   readonly close: () => Promise<void>;
@@ -147,22 +128,6 @@ interface FirefoxScenario {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-const toolMessageSchema = z.object({
-  content: z.string(),
-  role: z.literal('tool'),
-});
-const toolDefinitionSchema = z.object({
-  function: z.object({
-    name: z.unknown().optional(),
-  }),
-});
-const chatRequestSchema = z.object({
-  messages: z.array(z.unknown()).optional(),
-  tools: z.array(z.unknown()).optional(),
-});
-const toolResultSchema = z.object({
-  value: z.number(),
-});
 const scrollStateSchema = z.object({
   documentClientHeight: z.number(),
   documentScrollHeight: z.number(),
@@ -178,24 +143,7 @@ const isFirefoxWebDriver = (driver: WebDriver): driver is FirefoxWebDriver => {
   return isRecord(candidate) && typeof candidate['installAddon'] === 'function';
 };
 
-// The real gateway always reports a finish_reason; append the terminal chunk unless the fixture pins its own, or the turn runner retries the "truncated" stream.
-const chatCompletionStreamResponse = (events: unknown[]): string => {
-  const terminal = events.some(event => JSON.stringify(event).includes('"finish_reason"'))
-    ? []
-    : [{ choices: [{ delta: {}, finish_reason: 'stop' }] }];
-  return `${[...events, ...terminal].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`;
-};
-
 const defaultEvaluateFunction = '() => document.documentElement.outerHTML.length';
-const dangerousToolNames: readonly string[] = [
-  ...allKiloBrowserToolNames,
-  'web_search',
-  'search_memories',
-  'get_memory',
-  ...workflowToolNames,
-  'run_workflow',
-  'delete_workflow',
-];
 
 const defaultFirstCompletionEvents = (): unknown[] => [
   { choices: [{ delta: { content: 'I will inspect Firefox.' } }] },
@@ -238,38 +186,6 @@ const readRequestBody = async (
   const raw: unknown = JSON.parse(body);
 
   return { parsed: chatRequestSchema.parse(raw), raw };
-};
-
-const getToolResultHtmlLength = (body: unknown): string => {
-  const request = chatRequestSchema.safeParse(body);
-
-  if (!request.success || request.data.messages === undefined) {
-    return 'unknown';
-  }
-
-  const toolMessage = request.data.messages
-    .map(message => toolMessageSchema.safeParse(message))
-    .find(message => message.success);
-
-  if (toolMessage === undefined || !toolMessage.success) {
-    return 'unknown';
-  }
-
-  const toolResult = toolResultSchema.safeParse(JSON.parse(toolMessage.data.content));
-
-  return toolResult.success ? String(toolResult.data.value) : 'unknown';
-};
-
-const getRequestToolNames = (body: unknown): unknown[] => {
-  const request = chatRequestSchema.safeParse(body);
-
-  return request.success
-    ? (request.data.tools ?? []).map(tool => {
-        const parsedTool = toolDefinitionSchema.safeParse(tool);
-
-        return parsedTool.success ? parsedTool.data.function.name : undefined;
-      })
-    : [];
 };
 
 const closeServer = (server: Server): Promise<void> =>
@@ -323,6 +239,41 @@ const sendSse = (response: ServerResponse, events: unknown[]): void => {
   response.end(chatCompletionStreamResponse(events));
 };
 
+const readFormBody = async (request: IncomingMessage): Promise<string> => {
+  const chunks: string[] = [];
+
+  for await (const chunk of request) {
+    chunks.push(String(chunk));
+  }
+
+  return chunks.join('');
+};
+
+/**
+ * One claim-valid UTS access token for the fixture origin. The extension checks the claims and
+ * reads the profile; nothing verifies the signature locally.
+ */
+const fixtureAccessToken = (origin: string, scope: string): string => {
+  const now = Math.floor(Date.now() / 1000);
+  const grantId = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+  const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'at+jwt' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      aud: scope.slice(0, scope.indexOf(':')),
+      client_id: 'kilo-extension',
+      env: 'development',
+      exp: now + 3600,
+      iat: now,
+      iss: origin,
+      jti: grantId,
+      scope,
+      sid: grantId,
+      sub: 'user-1',
+    })
+  ).toString('base64url');
+  return `${header}.${payload}.signature`;
+};
+
 const startKiloApiServer = async (): Promise<KiloApiHandle> => {
   let options: KiloApiOptions = {};
   let chatCompletionCalls = 0;
@@ -344,6 +295,49 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.method === 'OPTIONS') {
           response.writeHead(204);
           response.end();
+          return;
+        }
+
+        const origin = `http://${request.headers.host ?? '127.0.0.1'}`;
+
+        if (request.method === 'POST' && request.url === '/token') {
+          const fields = new URLSearchParams(await readFormBody(request));
+          const scopes = (fields.get('scope') ?? '').split(' ').filter(Boolean);
+          const issued = scopes.map(scope => ({
+            access_token: fixtureAccessToken(origin, scope),
+            audience: scope.slice(0, scope.indexOf(':')),
+            expires_in: 3600,
+            scope,
+            token_type: 'Bearer',
+          }));
+          const [first] = issued;
+
+          if (first !== undefined) {
+            sendJson(response, {
+              access_token: first.access_token,
+              expires_in: 3600,
+              issued_tokens: issued,
+              ...(fields.get('grant_type') === 'authorization_code'
+                ? {
+                    refresh_token: `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`,
+                    refresh_token_expires_in: 3600,
+                  }
+                : {}),
+              scope: first.scope,
+              token_type: 'Bearer',
+            });
+            return;
+          }
+        }
+
+        if (request.method === 'POST' && request.url === '/revoke') {
+          response.writeHead(200);
+          response.end();
+          return;
+        }
+
+        if (request.url === '/api/profile') {
+          sendJson(response, { user: { email: 'user@kilo.ai', id: 'user-1' } });
           return;
         }
 
@@ -581,29 +575,72 @@ const findManifestUrl = async (driver: WebDriver): Promise<string> => {
   return manifestMatch[1];
 };
 
+/* The same active grant the Chrome harness seeds: an account, a device key pair, a refresh token. */
 const seedFirefoxAuth = async (driver: WebDriver): Promise<void> => {
   const result = await driver.executeAsyncScript((done: (value: unknown) => void) => {
-    const browserApi = (
-      globalThis as typeof globalThis & {
-        browser?: {
-          storage?: {
-            local?: {
-              set: (items: Record<string, unknown>) => Promise<void>;
-            };
-          };
-        };
-      }
-    ).browser;
+    const grantId = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+    const refreshToken = `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`;
 
-    browserApi?.storage?.local
-      ?.set({ kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' } })
-      .then(() => {
-        done('ok');
-        return null;
-      })
-      .catch((error: unknown) => {
-        done(error instanceof Error ? error.message : String(error));
-      });
+    void (async () => {
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+        'sign',
+        'verify',
+      ]);
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open('kilo-uts-account-development', 1);
+      request.addEventListener(
+        'upgradeneeded',
+        () => {
+          request.result.createObjectStore('session');
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'error',
+        () => {
+          opened.reject(request.error);
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'success',
+        () => {
+          opened.resolve(request.result);
+        },
+        { once: true }
+      );
+      const database = await opened.promise;
+      const written = Promise.withResolvers<void>();
+      const transaction = database.transaction('session', 'readwrite');
+      transaction.addEventListener(
+        'complete',
+        () => {
+          written.resolve();
+        },
+        { once: true }
+      );
+      transaction.addEventListener(
+        'error',
+        () => {
+          written.reject(transaction.error);
+        },
+        { once: true }
+      );
+      transaction.objectStore('session').put(
+        {
+          account: { grantId, subject: 'user-1' },
+          keys,
+          kind: 'active',
+          refreshToken,
+        },
+        'account'
+      );
+      await written.promise;
+      database.close();
+      done('ok');
+    })().catch((error: unknown) => {
+      done(error instanceof Error ? error.message : String(error));
+    });
   });
 
   assert.equal(result, 'ok');
@@ -721,9 +758,17 @@ const readFirefoxStorage = async (
   return result;
 };
 
-const seedFirefoxConversation = async (driver: WebDriver, events: unknown[]): Promise<void> => {
+const seedFirefoxConversation = async (
+  driver: WebDriver,
+  events: unknown[],
+  model?: string
+): Promise<void> => {
   const result = await driver.executeAsyncScript(
-    (conversationEvents: unknown[], done: (value: unknown) => void) => {
+    (
+      conversationEvents: unknown[],
+      conversationModel: string | null,
+      done: (value: unknown) => void
+    ) => {
       const browserApi = (
         globalThis as typeof globalThis & {
           browser?: {
@@ -744,6 +789,7 @@ const seedFirefoxConversation = async (driver: WebDriver, events: unknown[]): Pr
               {
                 events: conversationEvents,
                 id: 'conversation-1',
+                ...(conversationModel === null ? {} : { model: conversationModel }),
                 title: 'Conversation 1',
               },
             ],
@@ -757,7 +803,8 @@ const seedFirefoxConversation = async (driver: WebDriver, events: unknown[]): Pr
           done(error instanceof Error ? error.message : String(error));
         });
     },
-    events
+    events,
+    model ?? null
   );
 
   assert.equal(result, 'ok');
@@ -777,7 +824,7 @@ const waitForStoredFirefoxConversationText = async (
               browser?: {
                 storage?: {
                   local?: {
-                    get: (keys: string[]) => Promise<Record<string, unknown>>;
+                    get: (keys: string[] | null) => Promise<Record<string, unknown>>;
                   };
                 };
               };
@@ -785,13 +832,14 @@ const waitForStoredFirefoxConversationText = async (
           ).browser;
 
           browserApi?.storage?.local
-            ?.get(['kiloAgentConversation', 'kiloAgentConversations'])
+            ?.get(null)
             .then(items => {
               done(
-                JSON.stringify({
-                  conversations: items['kiloAgentConversations'] ?? null,
-                  legacyConversation: items['kiloAgentConversation'] ?? null,
-                }).includes(expectedText)
+                JSON.stringify(
+                  Object.fromEntries(
+                    Object.entries(items).filter(([key]) => key.startsWith('kiloAgentConversation'))
+                  )
+                ).includes(expectedText)
               );
               return null;
             })
@@ -1206,11 +1254,6 @@ const openFirefoxSettings = async (driver: WebDriver): Promise<void> => {
 const closeFirefoxSettings = async (driver: WebDriver): Promise<void> => {
   await clickButtonByLabel(driver, 'Close settings');
 };
-
-const userMessageSchema = z.object({
-  content: z.string(),
-  role: z.literal('user'),
-});
 
 const chatBodySchema = z.object({
   messages: z.array(z.unknown()).optional(),
@@ -2611,9 +2654,7 @@ const scenarios: FirefoxScenario[] = [
         await noteInput.clear();
         await noteInput.sendKeys('Ops note');
         await clickButtonByText(session.driver, 'Save memory');
-        await waitForText(session.driver, CONFIRMATION_MESSAGE);
-        await clickButtonByText(session.driver, 'Done');
-        await waitForTextGone(session.driver, CONFIRMATION_MESSAGE);
+        await waitForTextGone(session.driver, 'Save memory');
 
         const stored = await readFirefoxStorage(session.driver, [
           AGENT_MEMORIES_KEY,
@@ -3157,6 +3198,98 @@ const scenarios: FirefoxScenario[] = [
       }
     },
   },
+  {
+    name: 'retry waits for the model catalog to offer the conversation model',
+    run: context => {
+      const seenChatBodies: unknown[] = [];
+
+      /*
+       * The models route keeps failing, so no catalog loads and the conversation keeps the
+       * model id it was stored with.
+       */
+      return withSession(
+        context.api,
+        { modelFailuresBeforeSuccess: 1000, seenChatBodies },
+        async session => {
+          const targetPage = await session.openTargetPage();
+
+          await openAuthenticatedPanel(session);
+
+          /*
+           * The panel adopts the target tab and persists its own conversation as soon as the
+           * tab list loads. Seeding before that write lands lets it overwrite the seed, so the
+           * seed only goes in once the panel's own store shows the adopted target.
+           */
+          await waitUntil(
+            session.driver,
+            async () => {
+              const stored = await readFirefoxStorage(session.driver, [
+                'kiloAgentConversations',
+                'kiloAgentConversations:user-1',
+              ]);
+
+              return JSON.stringify(
+                stored['kiloAgentConversations'] ?? stored['kiloAgentConversations:user-1'] ?? null
+              ).includes('"selectedTabId"');
+            },
+            'Timed out waiting for the panel to persist its conversation target'
+          );
+
+          await seedFirefoxConversation(
+            session.driver,
+            [
+              {
+                id: 'retry-model-user',
+                role: 'user',
+                systemEnvironment: `<system_environment>\nSelected tab title: Kilo extension fixture\nSelected tab URL: ${targetPage.url}\nCurrent time: ${new Date().toISOString()}\nTimezone: UTC\n</system_environment>`,
+                text: 'Inspect this tab',
+                type: 'message',
+              },
+              {
+                id: 'retry-model-error',
+                retry: 'turn',
+                title: 'The server is busy. Try again in a moment.',
+                type: 'error',
+              },
+            ],
+            'retired/model-x'
+          );
+          await session.driver.navigate().refresh();
+
+          /*
+           * The alert is retryable and a target tab is selected, so the catalog is what
+           * decides whether this click starts a turn. The stored conversation carries its
+           * own system environment and model id.
+           */
+          await waitForText(session.driver, 'The server is busy. Try again in a moment.');
+          await waitForText(session.driver, 'Could not load models.');
+          await waitForTargetTab(session.driver, 'Kilo extension fixture');
+          const retryButton = await getButtonByText(session.driver, 'Retry');
+
+          await retryButton.click();
+
+          /*
+           * A retry starts only once the loaded catalog offers the conversation's model, so
+           * this click leaves the alert in place and sends nothing to the gateway.
+           */
+          const settleDeadline = Date.now() + 1750;
+
+          while (Date.now() < settleDeadline) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+
+            setTimeout(resolve, 250);
+            await promise;
+          }
+
+          assert.equal(seenChatBodies.length, 0);
+          assert.match(
+            await getBodyText(session.driver),
+            /The server is busy\. Try again in a moment\./u
+          );
+        }
+      );
+    },
+  },
 ];
 
 assert.deepStrictEqual(
@@ -3168,11 +3301,21 @@ const main = async (): Promise<void> => {
   const api = await startKiloApiServer();
 
   try {
-    await runCommand('pnpm', ['run', 'zip:firefox'], {
-      VITE_KILO_API_BASE_URL: api.url,
-    });
+    await runCommand(
+      './node_modules/.bin/wxt',
+      ['zip', '-b', 'firefox', '--mv3', '--mode', 'e2e'],
+      {
+        NODE_ENV: 'production',
+        VITE_EXTENSION_LOCAL_E2E: '1',
+        VITE_KILO_API_BASE_URL: api.url,
+        VITE_UTS_ISSUER: api.url,
+      }
+    );
 
-    const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3/manifest.json');
+    const firefoxManifestPath = resolvePath(
+      extensionRoot,
+      '.output-e2e/firefox-mv3-e2e/manifest.json'
+    );
     const firefoxManifest = z
       .object({ permissions: z.array(z.string()).optional() })
       .parse(JSON.parse(readFileSync(firefoxManifestPath, 'utf8')));

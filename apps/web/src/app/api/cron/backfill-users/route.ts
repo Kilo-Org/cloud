@@ -6,8 +6,7 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { runScheduledBackfills } from '@/lib/backfills/scheduled';
 
 export const maxDuration = 300;
@@ -16,9 +15,8 @@ export const maxDuration = 300;
 const WORK_BUDGET_MS = 180_000;
 
 export async function GET(request: Request) {
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), CRON_SECRET)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
   const run = createScheduledJobRun({
     jobName: 'web.backfill_users',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

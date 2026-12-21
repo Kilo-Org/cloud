@@ -94,6 +94,8 @@ export function FilterGeneratorPopover({
       organizationIds: scopeOrganizationIds,
       personalScope,
       viewAs,
+      // The dashboard flags missing history itself (UsageHistoryNotice).
+      allowPartialHistory: true,
       dimension,
       metric,
       limit: 100,
@@ -164,12 +166,16 @@ export function FilterGeneratorPopover({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="w-full justify-start">
+        <Button
+          variant="outline"
+          size="sm"
+          className="pointer-coarse:min-h-11 w-full justify-start"
+        >
           <Plus className="mr-2 h-3.5 w-3.5" />
           Add filter
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="start">
+      <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
             <span className="text-muted-foreground text-xs">Field</span>
@@ -190,7 +196,7 @@ export function FilterGeneratorPopover({
             <Button
               size="sm"
               variant={direction === 'include' ? 'default' : 'outline'}
-              className="h-7 flex-1 text-xs"
+              className="pointer-coarse:min-h-11 h-7 flex-1 text-xs"
               onClick={() => setDirection('include')}
             >
               Include
@@ -198,7 +204,7 @@ export function FilterGeneratorPopover({
             <Button
               size="sm"
               variant={direction === 'exclude' ? 'default' : 'outline'}
-              className="h-7 flex-1 text-xs"
+              className="pointer-coarse:min-h-11 h-7 flex-1 text-xs"
               onClick={() => setDirection('exclude')}
             >
               Exclude

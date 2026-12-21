@@ -2,15 +2,54 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/drizzle'),
   isUSRegion: jest.fn(() => false),
 }));
+jest.mock('next/server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('next/server'),
+  after: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
+  USAGE_INGEST_URL: undefined,
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
 }));
 
+// The mocked captureException is created here rather than captured from module
+// scope (jest.mock is hoisted above const declarations), for the same reason as
+// the other suites in this repository.
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
+
+const withOverriddenAppUrl = async (
+  run: (record: () => Promise<boolean>, captured: jest.Mock) => Promise<void>
+): Promise<void> => {
+  jest.resetModules();
+  jest.doMock('@kilocode/web-shared/lib/constants', () => ({
+    ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
+    APP_URL: 'http://app.example.com',
+  }));
+  try {
+    const [{ recordEnkryptUsageInPrimaryRegion }, { captureException }] = await Promise.all([
+      import('./usage-primary-region'),
+      import('@sentry/nextjs'),
+    ]);
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const usageWrite: EnkryptUsageWriteInput = {
+      ...usageRecord,
+      id: randomUUID(),
+      occurredAt: new Date().toISOString(),
+    };
+    await run(() => recordEnkryptUsageInPrimaryRegion(usageWrite), captureException as jest.Mock);
+  } finally {
+    jest.dontMock('@kilocode/web-shared/lib/constants');
+    jest.resetModules();
+  }
+};
+
+import { version } from 'uuid';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { isUSRegion } from '@kilocode/web-shared/lib/drizzle';
@@ -19,8 +58,16 @@ import {
   enkryptUsageRecordForNewOrganization,
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
-import { MICRODOLLARS_PER_ENKRYPT_CREDIT, recordEnkryptUsage } from './usage';
-import { EnkryptUsageWriteSchema } from '@kilocode/usage-contracts';
+import {
+  MICRODOLLARS_PER_ENKRYPT_CREDIT,
+  recordEnkryptUsage,
+  recordEnkryptUsageBatch,
+} from './usage';
+import {
+  EnkryptUsageBatchWriteSchema,
+  EnkryptUsageWriteSchema,
+  type EnkryptUsageWriteInput,
+} from '@kilocode/usage-contracts';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
 const mockedIsUSRegion = jest.mocked(isUSRegion);
@@ -28,6 +75,10 @@ const nativeFetch = globalThis.fetch;
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   mockFetch.mockReset();
   globalThis.fetch = mockFetch;
 });
@@ -76,6 +127,7 @@ describe('recordEnkryptUsage region routing', () => {
       id: expect.any(String),
       occurredAt: expect.any(String),
     });
+    expect(version(body.id)).toBe(7);
     expect(await enkryptLedgerRows(usageRecord.organizationId)).toEqual([]);
     expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(0);
   });
@@ -220,7 +272,14 @@ describe('recordEnkryptUsage region routing', () => {
       const handedOff = EnkryptUsageWriteSchema.parse(
         readJsonBody(mockFetch.mock.calls[0][1]?.body)
       );
-      expect(consoleWarn).toHaveBeenCalledTimes(1);
+      expect(consoleWarn).toHaveBeenCalledTimes(2);
+      expect(consoleWarn).toHaveBeenCalledWith('usage enqueue unavailable', {
+        usageId: handedOff.id,
+        usage_kind: 'enkrypt_usage',
+        execution_region: expect.any(String),
+        kind: 'unavailable',
+        reason: 'publisher_not_configured',
+      });
       expect(consoleWarn).toHaveBeenCalledWith(warning, {
         usage_id: handedOff.id,
         error_name: errorName,
@@ -238,4 +297,70 @@ describe('recordEnkryptUsage region routing', () => {
       );
     }
   );
+
+  it('hands a multi-record batch off from a US region in one request', async () => {
+    mockedIsUSRegion.mockReturnValue(true);
+    mockFetch.mockImplementation(async (_url, init) => {
+      const batch = EnkryptUsageBatchWriteSchema.parse(readJsonBody(init?.body));
+      return Response.json({
+        results: batch.records.map(record => ({ status: 'recorded', usageId: record.id })),
+      });
+    });
+    const first = await enkryptUsageRecordForNewOrganization({ microdollarUsageId: randomUUID() });
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+
+    await recordEnkryptUsageBatch([first, second]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url] = mockFetch.mock.calls[0];
+    expect(requestUrlOf(url)).toBe('https://app.example.com/api/internal/enkrypt-usage/record');
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+    expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(0);
+  });
+
+  it('falls back to single handoffs when an older writer rejects the batch with 400', async () => {
+    mockedIsUSRegion.mockReturnValue(true);
+    mockFetch.mockImplementation(async (_url, init) => {
+      const body = readJsonBody(init?.body);
+      if (typeof body === 'object' && body !== null && 'records' in body) {
+        return new Response(null, { status: 400 });
+      }
+      return Response.json({
+        status: 'recorded',
+        usageId: EnkryptUsageWriteSchema.parse(body).id,
+      });
+    });
+    const first = await enkryptUsageRecordForNewOrganization({ microdollarUsageId: randomUUID() });
+    const second = { ...first, microdollarUsageId: randomUUID() };
+
+    await recordEnkryptUsageBatch([first, second]);
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    const batch = EnkryptUsageBatchWriteSchema.parse(
+      readJsonBody(mockFetch.mock.calls[0][1]?.body)
+    );
+    const singles = mockFetch.mock.calls
+      .slice(1)
+      .map(([, init]) => EnkryptUsageWriteSchema.parse(readJsonBody(init?.body)));
+    expect(singles.map(({ id, occurredAt }) => ({ id, occurredAt }))).toEqual(
+      batch.records.map(({ id, occurredAt }) => ({ id, occurredAt }))
+    );
+    expect(await enkryptLedgerRows(first.organizationId)).toEqual([]);
+  });
+
+  it('requires an https or loopback app endpoint', async () => {
+    mockedIsUSRegion.mockReturnValue(true);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await withOverriddenAppUrl(async (record, captured) => {
+      await expect(record()).resolves.toBe(false);
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        '[enkrypt-guardrail] failed to record usage in the primary region; writing locally',
+        { usage_id: expect.any(String), reason: 'unsupported_app_url' }
+      );
+      const calls = captured.mock.calls as Array<[unknown, { tags: Record<string, string> }]>;
+      const last = calls[calls.length - 1];
+      expect(last?.[1]?.tags).toMatchObject({ reason: 'unsupported_app_url' });
+    });
+  });
 });

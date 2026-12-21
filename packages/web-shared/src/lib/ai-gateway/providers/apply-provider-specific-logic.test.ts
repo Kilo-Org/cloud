@@ -3,18 +3,24 @@ import {
   createUserVercelAiGatewayProvider,
   VERCEL_AI_GATEWAY,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import {
+  createUserOpenRouterProvider,
+  OPENROUTER,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
   applyReasoningDetailsTransform,
-  getIgnoredProviders,
+  remainingOnlyProviders,
   removeModelsFallback,
   removeUnsupportedRequestServiceTier,
   withIgnoredProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayRequest,
+  OpenRouterChatCompletionRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   ReasoningDetailsTransform,
   type BYOKResult,
@@ -23,21 +29,45 @@ import {
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
+import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-
-function customPricingFor(model: string) {
-  return getCustomPricing(TEST_CUSTOM_PRICING_CONFIG, model);
-}
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   applyVercelSettings: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  ...jest.requireActual<object>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+  ),
+  resolveOpenRouterModelAlias: jest.fn(async (model: string) =>
+    model === '~vendor/model-latest'
+      ? 'vendor/model-2'
+      : model === '~vendor/free-latest'
+        ? 'vendor/model:free'
+        : model === '~meta/ember-latest'
+          ? 'meta/muse-ember-1.1:free'
+          : model
+  ),
+}));
+
 const USER_GATEWAY_TEST_MODEL = 'vendor/user-gateway-test-model';
 const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: jest.fn(
+    async () =>
+      jest.requireActual<typeof ByokOnlyProvidersHelper>(
+        '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+      ).TEST_BYOK_ONLY_PROVIDERS_CONFIG
+  ),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
     rules: [
@@ -86,21 +116,13 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 }
 
 describe('removeUnsupportedRequestServiceTier', () => {
-  it.each([
-    {
-      model: 'google/gemini-3.8-flash',
-      reason: 'non-fallback custom pricing',
-    },
-    {
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      reason: 'auto small free model',
-    },
-  ])('removes and logs the request-level tier for $reason', ({ model, reason }) => {
+  it('removes and logs the request-level tier for the auto small free model', () => {
+    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+    removeUnsupportedRequestServiceTier(model, request);
 
     expect(request.body.service_tier).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
@@ -109,7 +131,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
         model,
         requestKind: 'chat_completions',
         serviceTier: 'priority',
-        reason,
+        reason: 'auto small free model',
       }
     );
     warn.mockRestore();
@@ -118,12 +140,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -137,12 +159,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -151,20 +173,20 @@ describe('removeUnsupportedRequestServiceTier', () => {
           model,
           requestKind: 'chat_completions',
           serviceTier: 'unrecognized',
-          reason: 'non-fallback custom pricing',
+          reason: 'auto small free model',
         }
       );
       warn.mockRestore();
     }
   );
 
-  it.each(['moonshotai/kimi-k3', 'vendor/standard-model'])(
+  it.each(['google/gemini-3.8-flash', 'vendor/standard-model'])(
     'preserves the request-level tier for %s',
     model => {
       const request = makeRequest(model);
       request.body.service_tier = 'priority';
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBe('priority');
     }
@@ -189,20 +211,20 @@ describe('applyProviderSpecificLogic JSON ref field sanitization', () => {
       { role: 'tool', tool_call_id: 'call-1', content },
     ];
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     return request.body.messages.find(message => message.role === 'tool')?.content;
   }
@@ -220,6 +242,112 @@ describe('applyProviderSpecificLogic JSON ref field sanitization', () => {
     const content = await applyToToolResult('vendor/model:free', '{"$ref":"#/$defs/result"}');
 
     expect(content).toBe('{"$ref":"#/$defs/result"}');
+  });
+});
+
+async function applyRequest(provider: Provider, model: string, request: GatewayRequest) {
+  await applyProviderSpecificLogic({
+    provider,
+    requestedModel: model,
+    requestToMutate: request,
+    extraHeaders: {},
+    userByok: null,
+    originalHeaders: EmptyFraudDetectionHeaders,
+    userId: 'user-1',
+    organizationId: null,
+    sessionId: null,
+    taskId: null,
+    isNonTrialEnterprise: false,
+    dataRegion: null,
+  });
+}
+
+describe('applyProviderSpecificLogic OpenAI function tools', () => {
+  it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
+    'defaults omitted Responses strict flags on $type, including namespaced functions',
+    async provider => {
+      const model = 'openai/gpt-6.3-astra';
+      const fn = { type: 'function' as const, name: 'search', parameters: { type: 'object' } };
+      const namespace = {
+        type: 'namespace' as const,
+        name: 'files',
+        description: 'File tools',
+        tools: [{ ...fn }, { ...fn, name: 'read', strict: true }],
+      };
+      const request = {
+        kind: 'responses',
+        body: { model, input: 'hello', tools: [{ ...fn }, namespace], parallel_tool_calls: true },
+      } as GatewayRequest;
+
+      await applyRequest(provider, model, request);
+
+      expect(request.body).toMatchObject({
+        parallel_tool_calls: true,
+        tools: [
+          { ...fn, strict: false },
+          {
+            tools: [
+              { ...fn, strict: false },
+              { ...fn, name: 'read', strict: true },
+            ],
+          },
+        ],
+      });
+    }
+  );
+
+  it('defaults omitted strict flags on nested Chat Completions functions', async () => {
+    const model = 'private-a1b2c3d4e5/gpt-5.5';
+    const request = makeRequest(model);
+    request.body.tools = [
+      { type: 'function', function: { name: 'search' } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ];
+
+    await applyRequest({ ...makeProvider(null), type: 'direct-byok' }, model, request);
+
+    expect(request.body.tools).toEqual([
+      { type: 'function', function: { name: 'search', strict: false } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ]);
+  });
+
+  it.each(['openai/gpt-oss-120b', 'gpt-oss-20b', 'vendor/model'])(
+    'leaves omitted strict flags absent for %s',
+    async model => {
+      const request = makeRequest(model);
+      request.body.tools = [{ type: 'function', function: { name: 'search' } }];
+      await applyRequest(OPENROUTER, model, request);
+      expect(request.body.tools).toEqual([{ type: 'function', function: { name: 'search' } }]);
+    }
+  );
+});
+
+describe('applyProviderSpecificLogic latest aliases', () => {
+  async function upstreamModel(provider: Provider, model: string) {
+    const request = makeRequest(model);
+    await applyRequest(provider, model, request);
+    return request.body.model;
+  }
+
+  it('sends OpenRouter the target a latest alias resolves to', async () => {
+    await expect(upstreamModel(makeProvider(null), '~vendor/model-latest')).resolves.toBe(
+      'vendor/model-2'
+    );
+  });
+
+  it('leaves other OpenRouter models unchanged', async () => {
+    await expect(upstreamModel(makeProvider(null), 'vendor/model-1')).resolves.toBe(
+      'vendor/model-1'
+    );
+  });
+
+  it('leaves the alias to the Vercel settings on the Vercel route', async () => {
+    await expect(upstreamModel(VERCEL_AI_GATEWAY, '~vendor/model-latest')).resolves.toBe(
+      '~vendor/model-latest'
+    );
   });
 });
 
@@ -247,20 +375,20 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
       },
     };
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     const tool = request.body.tools?.[0];
     return tool?.type === 'function' ? tool.parameters : undefined;
@@ -296,20 +424,7 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
       },
     ];
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyRequest(makeProvider(null), model, request);
 
     return request.body.tools[0];
   }
@@ -366,20 +481,20 @@ describe('applyProviderSpecificLogic untyped tool schema enums', () => {
       },
     };
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     const tool = request.body.tools?.[0];
     return tool?.type === 'function' ? tool.function.parameters?.properties : undefined;
@@ -395,6 +510,137 @@ describe('applyProviderSpecificLogic untyped tool schema enums', () => {
     const properties = await applyToToolParameters('vendor/model');
 
     expect(properties).toEqual({ op: { enum: ['set_title', 'delete_block'] } });
+  });
+});
+
+describe('applyProviderSpecificLogic Gemini tool schemas', () => {
+  async function applyToToolParameters(model: string) {
+    const request: Extract<GatewayRequest, { kind: 'chat_completions' }> = {
+      kind: 'chat_completions',
+      body: {
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'edit_page',
+              parameters: {
+                type: 'object',
+                properties: {
+                  align: { anyOf: [{ type: 'string' }], nullable: true, enum: ['left', 'null'] },
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    const tool = request.body.tools?.[0];
+    return tool?.type === 'function' ? tool.function.parameters?.properties : undefined;
+  }
+
+  it('moves keys beside anyOf into its branches for Gemini models', async () => {
+    const properties = await applyToToolParameters('google/gemini-3.7-flash');
+
+    expect(properties).toEqual({
+      align: { anyOf: [{ type: 'string', enum: ['left'] }, { type: 'null' }] },
+    });
+  });
+
+  it('preserves keys beside anyOf for other models', async () => {
+    const properties = await applyToToolParameters('vendor/model');
+
+    expect(properties).toEqual({
+      align: { anyOf: [{ type: 'string' }], nullable: true, enum: ['left', 'null'] },
+    });
+  });
+});
+
+describe('applyProviderSpecificLogic OpenRouter Gemini signature suffixes', () => {
+  const model = 'google/gemini-4-neon';
+  const googleSignature = 'AY89a1+FAKE/SIGNATURE==';
+  const openRouterSignature = `${googleSignature}.eyJlbmRwb2ludF9zbHVnIjoiZmFrZSJ9`;
+
+  async function apply(provider: Provider) {
+    const request = makeRequest(model);
+    request.body.messages.push(
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } },
+        ],
+        reasoning_details: [
+          {
+            type: 'reasoning.encrypted',
+            format: 'google-gemini-v1',
+            id: 'call_1',
+            data: openRouterSignature,
+          },
+          { type: 'reasoning.encrypted', format: 'unknown', data: 'other.data' },
+        ],
+      } as never,
+      { role: 'tool', tool_call_id: 'call_1', content: 'done' }
+    );
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body.messages[1];
+  }
+
+  it('keeps the suffix for OpenRouter, which reads it', async () => {
+    const message = await apply(OPENROUTER);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: openRouterSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('strips the suffix for Vercel', async () => {
+    const message = await apply(VERCEL_AI_GATEWAY);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: googleSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('sends direct Gemini routes the signature Google issued', async () => {
+    const message = await apply({
+      ...makeProvider(ReasoningDetailsTransform.GeminiThought),
+      type: 'custom',
+    });
+
+    expect(message).toMatchObject({
+      tool_calls: [{ extra_content: { google: { thought_signature: googleSignature } } }],
+    });
   });
 });
 
@@ -819,6 +1065,92 @@ describe('applyReasoningDetailsTransform', () => {
     });
   });
 
+  it('maps a Gemini detail whose id appears twice to the first matching tool call', () => {
+    const request: Extract<GatewayRequest, { kind: 'chat_completions' }> = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call-1',
+                type: 'function',
+                function: { name: 'first', arguments: '{}' },
+              },
+              {
+                id: 'call-1',
+                type: 'function',
+                function: { name: 'second', arguments: '{}' },
+              },
+            ],
+            reasoning_details: [
+              {
+                type: 'reasoning.encrypted',
+                data: 'duplicate-id-signature',
+                id: 'call-1',
+                format: 'google-gemini-v1',
+              },
+            ],
+          } as never,
+        ],
+      },
+    };
+
+    applyReasoningDetailsTransform(makeProvider(ReasoningDetailsTransform.GeminiThought), request);
+
+    const assistant = request.body.messages[0] as unknown as Record<string, unknown>;
+    const toolCalls = assistant.tool_calls as Array<Record<string, unknown>>;
+    expect(toolCalls[0]).toMatchObject({
+      function: { name: 'first' },
+      extra_content: { google: { thought_signature: 'duplicate-id-signature' } },
+    });
+    expect(toolCalls[1]).toMatchObject({ function: { name: 'second' } });
+    expect(toolCalls[1]).not.toHaveProperty('extra_content');
+  });
+
+  it('keeps a Gemini detail with no matching tool-call id on the message', () => {
+    const request: Extract<GatewayRequest, { kind: 'chat_completions' }> = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call-1',
+                type: 'function',
+                function: { name: 'lookup', arguments: '{}' },
+              },
+            ],
+            reasoning_details: [
+              {
+                type: 'reasoning.encrypted',
+                data: 'unmatched-signature',
+                id: 'call-other',
+                format: 'google-gemini-v1',
+              },
+            ],
+          } as never,
+        ],
+      },
+    };
+
+    applyReasoningDetailsTransform(makeProvider(ReasoningDetailsTransform.GeminiThought), request);
+
+    const assistant = request.body.messages[0] as unknown as Record<string, unknown>;
+    expect(assistant).toMatchObject({
+      extra_content: { google: { thought_signature: 'unmatched-signature' } },
+    });
+    expect((assistant.tool_calls as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
+      'extra_content'
+    );
+  });
+
   it('does not touch Messages requests', () => {
     const request = makeMessagesRequest('vendor/model');
 
@@ -907,20 +1239,20 @@ describe('removeModelsFallback', () => {
     request.body.fallbacks = [{ model: 'anthropic/claude-opus-4.6' }];
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     expect(request.body).not.toHaveProperty('fallbacks');
     expect(warn).toHaveBeenCalledWith(
@@ -941,20 +1273,20 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
 
   async function apply(userByok: BYOKResult[] | null, provider = makeProvider(null)) {
     const request = makeRequest(requestedModel, ['caller/fallback']);
-    await applyProviderSpecificLogic(
+    await applyProviderSpecificLogic({
       provider,
       requestedModel,
-      request,
-      {},
+      requestToMutate: request,
+      extraHeaders: {},
       userByok,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      true,
-      null
-    );
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: true,
+      dataRegion: null,
+    });
     return request;
   }
 
@@ -990,6 +1322,59 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
     expect(request.body.provider).toEqual({ order: USER_GATEWAY_TEST_ORDER });
   });
 
+  it('treats an empty key list as a user BYOK request, not a Kilo request', async () => {
+    const request = makeRequest(requestedModel);
+    const serverFeatures = { plugins: [{ id: 'web' }] };
+    Object.assign(request.body, structuredClone(serverFeatures));
+
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: [],
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: true,
+      dataRegion: null,
+    });
+
+    expect(request.body).not.toMatchObject(serverFeatures);
+    expect(request.body.provider).toBeUndefined();
+  });
+
+  it('classifies a list that holds a gateway key and an inference key as a gateway key', async () => {
+    const userByok: BYOKResult[] = [
+      { providerId: 'anthropic', decryptedAPIKey: 'inference-key' },
+      { providerId: 'vercel-ai-gateway', decryptedAPIKey: 'gateway-key' },
+    ];
+    const request = makeRequest(requestedModel);
+    const serverFeatures = { plugins: [{ id: 'web' }] };
+    Object.assign(request.body, structuredClone(serverFeatures));
+
+    await applyProviderSpecificLogic({
+      provider: VERCEL_AI_GATEWAY,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: true,
+      dataRegion: 'eu',
+    });
+
+    expect(request.body).toMatchObject(serverFeatures);
+    expect(request.body.provider).toBeUndefined();
+    expect(applyVercelSettings).toHaveBeenCalledWith(requestedModel, request, null, null);
+  });
+
   it.each([
     { providerId: 'openrouter', provider: makeProvider(null), tool: 'openrouter:web_search' },
     {
@@ -1004,20 +1389,20 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
       const serverFeatures = { plugins: [{ id: 'web' }], tools: [{ type: tool }] };
       Object.assign(request.body, structuredClone(serverFeatures));
 
-      await applyProviderSpecificLogic(
+      await applyProviderSpecificLogic({
         provider,
         requestedModel,
-        request,
-        {},
-        [{ providerId, decryptedAPIKey: 'user-key' }],
-        EmptyFraudDetectionHeaders,
-        'user-1',
-        null,
-        null,
-        null,
-        true,
-        null
-      );
+        requestToMutate: request,
+        extraHeaders: {},
+        userByok: [{ providerId, decryptedAPIKey: 'user-key' }],
+        originalHeaders: EmptyFraudDetectionHeaders,
+        userId: 'user-1',
+        organizationId: null,
+        sessionId: null,
+        taskId: null,
+        isNonTrialEnterprise: true,
+        dataRegion: null,
+      });
 
       expect(request.body).toMatchObject(serverFeatures);
     }
@@ -1046,20 +1431,20 @@ describe('applyProviderSpecificLogic thinking block binding', () => {
       { role: 'user', content: 'Continue.' }
     );
     const extraHeaders: Record<string, string> = {};
-    await applyProviderSpecificLogic(
+    await applyProviderSpecificLogic({
       provider,
       requestedModel,
-      request,
+      requestToMutate: request,
       extraHeaders,
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
     return { thinking: request.body.thinking, messages: request.body.messages, extraHeaders };
   }
 
@@ -1145,20 +1530,20 @@ describe('applyProviderSpecificLogic whitespace-only messages', () => {
       },
     ];
 
-    await applyProviderSpecificLogic(
+    await applyProviderSpecificLogic({
       provider,
-      model,
-      request,
-      {},
-      null,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     expect(request.body.messages).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'Read the file.' }] },
@@ -1194,20 +1579,20 @@ describe('applyProviderSpecificLogic paid server features', () => {
   async function applyTo(model: string, byok: BYOKResult[] | null = null) {
     const request = makeRequest(model);
     Object.assign(request.body, structuredClone(fields));
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
-      byok,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: byok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
     return request.body;
   }
 
@@ -1219,6 +1604,11 @@ describe('applyProviderSpecificLogic paid server features', () => {
     expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
     expect(body.tools).toEqual([fields.tools[1]]);
     warn.mockRestore();
+  });
+
+  it('keeps paid server features for an ordinary alias targeting a free model', async () => {
+    const body = await applyTo('~vendor/free-latest');
+    expect(body).toMatchObject({ ...fields, model: 'vendor/model:free' });
   });
 
   it('keeps them for paid model requests without BYOK', async () => {
@@ -1250,27 +1640,27 @@ describe('applyProviderSpecificLogic paid server features', () => {
       tool_choice: { type: 'vercel:perplexity_search' },
     });
 
-    await applyProviderSpecificLogic(
-      VERCEL_AI_GATEWAY,
-      model,
-      request,
-      {},
+    await applyProviderSpecificLogic({
+      provider: VERCEL_AI_GATEWAY,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
       userByok,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      null,
-      null,
-      null,
-      false,
-      null
-    );
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     expect(request.body.tools).toEqual([fields.tools[1]]);
     expect(request.body).not.toHaveProperty('tool_choice');
     expect(request.body).not.toHaveProperty('plugins');
     expect(warn).toHaveBeenCalledWith(
       '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      expect.objectContaining({ model, removedToolTypes: ['vercel:perplexity_search'] })
+      expect.objectContaining({ model, removedToolCount: 1 })
     );
     warn.mockRestore();
   });
@@ -1290,9 +1680,9 @@ describe('applyPreferredProvider', () => {
     model => {
       const request = makeRequest(model);
 
-      applyPreferredProvider(config, model, request.body, true);
+      applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
 
-      expect(request.body.provider).toEqual({ order: ['openai'] });
+      expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
   );
 
@@ -1300,16 +1690,22 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-oss-120b';
     const request = makeRequest(model);
 
-    applyPreferredProvider(config, model, request.body, false);
+    applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
 
     expect(request.body.provider).toBeUndefined();
   });
 
   it('does not set a provider order without a stored config', () => {
-    const model = 'openai/gpt-5.5';
+    const model = 'moonshotai/kimi-k3';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, true);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1318,7 +1714,13 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-5.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['amazon-bedrock'] });
   });
@@ -1327,7 +1729,13 @@ describe('applyPreferredProvider', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['anthropic'] });
   });
@@ -1335,7 +1743,13 @@ describe('applyPreferredProvider', () => {
   it('prefers Vertex then Bedrock and ignores Anthropic for Fable', () => {
     const request = makeRequest('anthropic/claude-fable-5');
 
-    applyPreferredProvider(config, 'anthropic/claude-fable-5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-fable-5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1346,7 +1760,13 @@ describe('applyPreferredProvider', () => {
   it('does not ignore Anthropic for Claude when Anthropic is allowed', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toEqual({ order: ['google-vertex', 'amazon-bedrock'] });
   });
@@ -1355,7 +1775,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { order: ['anthropic'], ignore: ['azure', 'anthropic'] };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['anthropic'],
@@ -1366,23 +1792,41 @@ describe('applyPreferredProvider', () => {
   it('ignores Amazon Bedrock instead of Anthropic for OpenAI models', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
-  it('does not ignore Amazon Bedrock for OpenAI models when the organization is a non-trial enterprise', () => {
+  it('ignores Amazon Bedrock for OpenAI models even when the organization is a non-trial enterprise', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      true
+    );
 
-    expect(request.body.provider).toEqual({ order: ['openai'] });
+    expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
   it('does not ignore Amazon Bedrock for gpt-oss', () => {
     const request = makeRequest('openai/gpt-oss-120b');
 
-    applyPreferredProvider(config, 'openai/gpt-oss-120b', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-oss-120b',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1391,7 +1835,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { zdr: true };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       zdr: true,
@@ -1404,7 +1854,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('moonshotai/kimi-k3');
     request.body.provider = { only: ['alibaba'], order: ['alibaba'] };
 
-    applyPreferredProvider(config, 'moonshotai/kimi-k3', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'moonshotai/kimi-k3',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ only: ['alibaba'], order: ['alibaba'] });
   });
@@ -1413,7 +1869,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     Object.assign(request.body, { provider: 'lmstudio' });
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1427,20 +1889,20 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      model,
-      request,
-      {},
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
       userByok,
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      'org-1',
-      null,
-      null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: 'org-1',
+      sessionId: null,
+      taskId: null,
       isNonTrialEnterprise,
-      null
-    );
+      dataRegion: null,
+    });
 
     return request.body.provider;
   }
@@ -1461,22 +1923,524 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
   it("adds no Kilo provider order to a request served by the user's own provider key", async () => {
     const request = makeRequest(USER_GATEWAY_TEST_MODEL);
 
-    await applyProviderSpecificLogic(
-      makeProvider(null),
-      USER_GATEWAY_TEST_MODEL,
-      request,
-      {},
-      [{ providerId: 'bedrock', decryptedAPIKey: 'key' }],
-      EmptyFraudDetectionHeaders,
-      'user-1',
-      'org-1',
-      null,
-      null,
-      false,
-      null
-    );
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: USER_GATEWAY_TEST_MODEL,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: [{ providerId: 'bedrock', decryptedAPIKey: 'key' }],
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: 'org-1',
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
 
     expect(request.body.provider).toBeUndefined();
+  });
+});
+
+describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
+  const model = 'meta/muse-ember-1.1:free';
+  const routes = [
+    { name: 'a Kilo OpenRouter key', provider: OPENROUTER, userByok: null },
+    {
+      name: 'a user OpenRouter key',
+      provider: createUserOpenRouterProvider('user-key'),
+      userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'user-key' }] satisfies BYOKResult[],
+    },
+    { name: 'Vercel', provider: VERCEL_AI_GATEWAY, userByok: null },
+    {
+      name: 'a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+      userByok: null,
+    },
+  ];
+
+  async function apply<Request extends GatewayRequest>(
+    request: Request,
+    provider: Provider = OPENROUTER,
+    userByok: BYOKResult[] | null = null
+  ): Promise<Request['body']> {
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: request.body.model ?? model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body;
+  }
+
+  function makeDisabledChatRequest(requestModel = model) {
+    const request = makeRequest(requestModel);
+    request.body.reasoning_effort = 'none';
+    request.body.reasoning = { effort: 'none', enabled: false };
+    return request;
+  }
+
+  function expectNoChatReasoningDisable(body: OpenRouterChatCompletionRequest) {
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'hello' }] });
+  }
+
+  it.each(routes)(
+    'drops disabled Chat Completions reasoning on $name',
+    async ({ provider, userByok }) => {
+      expectNoChatReasoningDisable(await apply(makeDisabledChatRequest(), provider, userByok));
+    }
+  );
+
+  it.each([
+    'meta/muse-ember-1.1',
+    'meta/muse-ember',
+    'meta/muse-spark-1.3',
+    'meta/muse-spark-1.3-contributor',
+    'meta/muse-wonder',
+    'meta/muse-glimmer-30b:batch',
+  ])('drops disabled Chat Completions reasoning for %s', async museModel => {
+    const body = await apply(makeDisabledChatRequest(museModel));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe(museModel);
+  });
+
+  it('matches the served model id case-insensitively', async () => {
+    const body = await apply(makeDisabledChatRequest('Meta/Muse-Ember-1.1:FREE'));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe('Meta/Muse-Ember-1.1:FREE');
+  });
+
+  it('matches the model a latest alias is pinned to', async () => {
+    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/ember-latest')));
+  });
+
+  it('keeps valid efforts, visibility settings, history, and other fields', async () => {
+    const request = makeRequest(model);
+    const assistantWithReasoning = {
+      role: 'assistant' as const,
+      content: 'Hi.',
+      reasoning: 'Greet back.',
+    };
+    request.body.messages = [
+      { role: 'user', content: 'hello' },
+      assistantWithReasoning,
+      { role: 'user', content: 'Continue.' },
+    ];
+    request.body.reasoning_effort = 'low';
+    request.body.reasoning = { effort: 'high', exclude: true, enabled: false };
+    request.body.include_reasoning = false;
+    request.body.temperature = 0.2;
+
+    const body = await apply(request);
+
+    expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
+    expect(body).toMatchObject({
+      model,
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
+        { role: 'user', content: 'Continue.' },
+      ],
+      reasoning_effort: 'low',
+      reasoning: { effort: 'high', exclude: true },
+      include_reasoning: false,
+      temperature: 0.2,
+    });
+  });
+
+  it('keeps a reasoning object that still hides reasoning', async () => {
+    const request = makeRequest(model);
+    request.body.reasoning = { enabled: false, exclude: true };
+
+    expect((await apply(request)).reasoning).toEqual({ exclude: true });
+  });
+
+  it.each(routes)(
+    'drops a disabled Responses effort and keeps the summary on $name',
+    async ({ provider, userByok }) => {
+      const input = [
+        { role: 'user' as const, content: 'hello' },
+        {
+          type: 'reasoning' as const,
+          id: 'rs_1',
+          summary: [{ type: 'summary_text' as const, text: 'Greeted.' }],
+          encrypted_content: 'FAKE_ENCRYPTED_CONTENT',
+        },
+        { role: 'user' as const, content: 'Continue.' },
+      ];
+      const reasoning = { effort: 'none' as const, summary: 'detailed' as const, enabled: false };
+      const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+        kind: 'responses',
+        body: { model, input: structuredClone(input), reasoning, max_output_tokens: 1_000 },
+      };
+
+      const body = await apply(request, provider, userByok);
+
+      expect(body.reasoning).toEqual({ summary: 'detailed' });
+      expect(body).toMatchObject({ model, input, max_output_tokens: 1_000 });
+    }
+  );
+
+  it('keeps a valid Responses effort', async () => {
+    const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+      kind: 'responses',
+      body: { model, input: 'hello', reasoning: { effort: 'minimal' } },
+    };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({ reasoning: { effort: 'minimal', summary: 'auto' } });
+  });
+
+  it.each(routes)('drops disabled Messages thinking on $name', async ({ provider, userByok }) => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'disabled' };
+    request.body.temperature = 0.2;
+
+    const body = await apply(request, provider, userByok);
+
+    expect(body).not.toHaveProperty('thinking');
+    expect(body).toMatchObject({
+      model,
+      max_tokens: 2_048,
+      messages: [{ role: 'user', content: 'hello' }],
+      temperature: 0.2,
+    });
+  });
+
+  it('keeps enabled Messages thinking and its effort', async () => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'adaptive' };
+    request.body.output_config = { effort: 'high' };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized' },
+      output_config: { effort: 'high' },
+    });
+  });
+
+  it('removes disabled reasoning before and after a direct provider rewrites the request', async () => {
+    const extraReasoning = { enabled: false, exclude: true };
+    const provider: Provider = {
+      ...makeProvider(null),
+      type: 'custom',
+      async transformRequest({ request }) {
+        if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+        expectNoChatReasoningDisable(request.body);
+        request.body.model = 'deployment-1';
+        request.body.reasoning = extraReasoning;
+      },
+    };
+
+    const body = await apply(makeDisabledChatRequest(), provider);
+
+    expect(body.model).toBe('deployment-1');
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(extraReasoning).toEqual({ enabled: false, exclude: true });
+  });
+
+  it.each(routes)(
+    'leaves disabled reasoning unchanged for another model on $name',
+    async ({ provider, userByok }) => {
+      const body = await apply(makeDisabledChatRequest('openai/gpt-5.6-sol'), provider, userByok);
+
+      expect(body).toMatchObject({
+        reasoning_effort: 'none',
+        reasoning: { effort: 'none', enabled: false },
+      });
+    }
+  );
+});
+
+describe('applyProviderSpecificLogic Muse tool_choice', () => {
+  const model = 'meta/muse-ember-1.1:free';
+
+  const tools = [
+    {
+      type: 'function' as const,
+      function: {
+        name: 'read',
+        description: 'Read a file.',
+        parameters: {
+          type: 'object' as const,
+          properties: { path: { type: 'string' } },
+          required: ['path'],
+        },
+      },
+    },
+  ];
+
+  const toolHistory = [
+    { role: 'user' as const, content: 'hello' },
+    {
+      role: 'assistant' as const,
+      content: 'Reading.',
+      tool_calls: [
+        {
+          id: 'call-1',
+          type: 'function' as const,
+          function: { name: 'read', arguments: '{"path":"a.txt"}' },
+        },
+      ],
+    },
+    { role: 'tool' as const, tool_call_id: 'call-1', content: 'file contents' },
+  ];
+
+  async function apply<Request extends GatewayRequest>(
+    request: Request,
+    provider: Provider = OPENROUTER,
+    requestedModel: string = request.body.model ?? model
+  ): Promise<Request['body']> {
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body;
+  }
+
+  function makeMuseRequest(requestModel = model) {
+    const request = makeRequest(requestModel);
+    request.body.tools = tools;
+    request.body.messages = structuredClone(toolHistory);
+    request.body.temperature = 0.2;
+    return request;
+  }
+
+  async function normalizeLogLines(run: () => Promise<unknown>) {
+    const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    try {
+      await run();
+      return debugSpy.mock.calls.filter(
+        ([message]) => message === '[normalizeMuseToolChoice] found an unsupported Muse tool choice'
+      );
+    } finally {
+      debugSpy.mockRestore();
+    }
+  }
+
+  it('drops a none choice together with the tool definitions and keeps tool history', async () => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+    request.body.reasoning_effort = 'low';
+
+    const body = await apply(request);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body).toMatchObject({
+      model,
+      messages: toolHistory,
+      temperature: 0.2,
+      reasoning_effort: 'low',
+    });
+  });
+
+  it('drops a none choice when the tools list is empty', async () => {
+    const request = makeMuseRequest();
+    request.body.tools = [];
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('drops a none choice when the request has no tools', async () => {
+    const request = makeMuseRequest();
+    delete request.body.tools;
+    request.body.tool_choice = 'none';
+
+    const lines = await normalizeLogLines(async () => {
+      const body = await apply(request);
+
+      expect(body).not.toHaveProperty('tool_choice');
+      expect(body).not.toHaveProperty('tools');
+      expect(body.messages).toEqual(toolHistory);
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({
+      toolChoice: 'none',
+      normalized: true,
+      removedToolCount: 0,
+    });
+  });
+
+  it('removes tools a provider transform adds after a none choice', async () => {
+    const provider: Provider = {
+      ...makeProvider(null),
+      type: 'custom',
+      async transformRequest({ request }) {
+        if (request.kind !== 'chat_completions') return;
+        request.body.tools = tools;
+      },
+    };
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, provider);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('drops a none choice for the model a latest alias is pinned to', async () => {
+    const request = makeMuseRequest('~meta/ember-latest');
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request);
+
+    expect(body.tool_choice).toBeUndefined();
+    expect(body.tools).toBeUndefined();
+    expect(body.model).toBe(model);
+  });
+
+  it('keeps tools and logs nothing when the request sends no choice or auto', async () => {
+    const lines = await normalizeLogLines(async () => {
+      for (const toolChoice of [undefined, 'auto' as const]) {
+        const request = makeMuseRequest();
+        if (toolChoice === undefined) {
+          delete request.body.tool_choice;
+        } else {
+          request.body.tool_choice = toolChoice;
+        }
+
+        const body = await apply(request);
+
+        expect(body.tool_choice).toBe(toolChoice);
+        expect(body.tools).toEqual(tools);
+        expect(body.messages).toEqual(toolHistory);
+      }
+    });
+
+    expect(lines).toHaveLength(0);
+  });
+
+  it.each([
+    ['required', 'required' as const],
+    ['a named function', { type: 'function' as const, function: { name: 'read' } }],
+  ])('leaves %s unchanged', async (_name, toolChoice) => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = toolChoice;
+
+    const body = await apply(request);
+
+    expect(body.tool_choice).toEqual(toolChoice);
+    expect(body.tools).toEqual(tools);
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('logs a bounded choice label without the client function name', async () => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = { type: 'function', function: { name: 'internal_secret_tool' } };
+
+    const lines = await normalizeLogLines(() => apply(request));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'named', normalized: false });
+    expect(JSON.stringify(lines[0])).not.toContain('internal_secret_tool');
+  });
+
+  it('logs no model or provider id for a private provider route', async () => {
+    const privateModel = 'private-a1b2c3d4e5/muse-ember-private';
+    const request = makeMuseRequest(privateModel);
+    request.body.tool_choice = 'none';
+
+    const lines = await normalizeLogLines(() => apply(request, OPENROUTER, privateModel));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'none', normalized: true });
+    expect(JSON.stringify(lines[0])).not.toContain('private-a1b2c3d4e5');
+    expect(JSON.stringify(lines[0])).not.toContain('muse-ember-private');
+  });
+
+  it('leaves a none choice unchanged for a model that is not Muse', async () => {
+    const request = makeMuseRequest('openai/gpt-5.6-sol');
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, OPENROUTER, 'openai/gpt-5.6-sol');
+
+    expect(body).toMatchObject({ model: 'openai/gpt-5.6-sol', tool_choice: 'none', tools });
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it.each([
+    { name: 'Vercel', provider: VERCEL_AI_GATEWAY },
+    { name: 'a direct provider', provider: { ...makeProvider(null), type: 'custom' as const } },
+  ])('drops a none choice for Muse on $name', async ({ provider }) => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, provider);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('leaves Muse Responses and Messages requests unchanged', async () => {
+    const responsesRequest: Extract<GatewayRequest, { kind: 'responses' }> = {
+      kind: 'responses',
+      body: {
+        model,
+        input: 'hello',
+        tools: [
+          {
+            type: 'function',
+            name: 'read',
+            description: 'Read a file.',
+            parameters: { type: 'object', properties: { path: { type: 'string' } } },
+            strict: false,
+          },
+        ],
+        tool_choice: 'none',
+      },
+    };
+    const messagesRequest = makeMessagesRequest(model);
+    messagesRequest.body.tool_choice = { type: 'none' };
+    messagesRequest.body.tools = [
+      {
+        name: 'read',
+        description: 'Read a file.',
+        input_schema: { type: 'object', properties: {} },
+      },
+    ];
+
+    const responsesBody = await apply(responsesRequest);
+    const messagesBody = await apply(messagesRequest);
+
+    expect(responsesBody).toMatchObject({ tool_choice: 'none' });
+    expect(messagesBody).toMatchObject({ tool_choice: { type: 'none' } });
+    expect(messagesBody).toHaveProperty('tools');
   });
 });
 
@@ -1497,18 +2461,125 @@ describe('withIgnoredProviders', () => {
   });
 });
 
-describe('getIgnoredProviders', () => {
+describe('remainingOnlyProviders', () => {
   it.each([
-    ['anthropic/claude-opus-5', false, ['anthropic']],
-    ['anthropic/claude-opus-5', true, []],
-    ['openai/gpt-5.5', false, ['amazon-bedrock']],
-    ['openai/gpt-5.5', true, []],
-    ['openai/gpt-oss-120b', false, []],
-    ['moonshotai/kimi-k3', false, []],
-  ] as const)(
-    'for %s with non-trial enterprise=%s returns %j',
-    (model, isNonTrialEnterprise, expected) => {
-      expect(getIgnoredProviders(model, isNonTrialEnterprise)).toEqual(expected);
-    }
-  );
+    ['no only list', undefined, ['amazon-bedrock'], null],
+    ['an empty only list', [], ['amazon-bedrock'], null],
+    ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
+    ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
+    ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
+  ] as const)('with %s', (_name, only, ignored, expected) => {
+    expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
+});
+
+describe('applyProviderSpecificLogic cold-default fail-closed', () => {
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when preferredProviderOrderConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldPreferredOrder = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      { name: 'preferredProviderOrderConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({ getPreferredProviderOrderConfig: coldPreferredOrder })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: jest.fn(async () => ({ rules: [] })),
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
+
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when byokOnlyProvidersConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldByokOnly = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      { rules: [] },
+      { name: 'byokOnlyProvidersConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({
+        getPreferredProviderOrderConfig: jest.fn(async () => EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG),
+      })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: coldByokOnly,
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
 });

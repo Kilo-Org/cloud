@@ -385,6 +385,19 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('preserves trailing punctuation after sanitized URLs', () => {
+    expect(sanitizeAnalyticsText('See https://app.kilo.ai/docs?token=abc.')).toBe(
+      'See https://app.kilo.ai/docs.'
+    );
+    expect(sanitizeAnalyticsText('See https://app.kilo.ai/docs?token=abc, then continue')).toBe(
+      'See https://app.kilo.ai/docs, then continue'
+    );
+    const closers = ')'.repeat(2000);
+    expect(sanitizeAnalyticsText(`See https://app.kilo.ai/docs?token=abc${closers}`)).toBe(
+      `See https://app.kilo.ai/docs${closers}`
+    );
+  });
+
   it('preserves encoded plus signs when rewriting fragments', () => {
     expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#note=a%2Bb&token=secret')).toBe(
       'https://app.kilo.ai/x#note=a%2Bb'

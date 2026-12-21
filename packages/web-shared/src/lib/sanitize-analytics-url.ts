@@ -112,20 +112,26 @@ function isAnotherUrlToken(token: string): boolean {
 function trimTrailingUrlDelimiters(url: string): string {
   let bodyEnd = url.length;
   while (bodyEnd > 0 && /[.,;:!]/.test(url[bodyEnd - 1])) bodyEnd -= 1;
+  const balances: Record<string, number> = { '(': 0, '[': 0, '{': 0 };
+  for (let i = 0; i < bodyEnd; i += 1) {
+    const char = url[i];
+    if (char === '(') balances['('] += 1;
+    else if (char === ')') balances['('] -= 1;
+    else if (char === '[') balances['['] += 1;
+    else if (char === ']') balances['['] -= 1;
+    else if (char === '{') balances['{'] += 1;
+    else if (char === '}') balances['{'] -= 1;
+  }
   let end = bodyEnd;
   while (end > 0) {
     const close = url[end - 1];
     const open = URL_DELIMITER_PAIRS[close];
     if (!open) break;
-    let balance = 0;
-    for (let i = 0; i < end; i += 1) {
-      if (url[i] === open) balance += 1;
-      else if (url[i] === close) balance -= 1;
-    }
-    if (balance >= 0) break;
+    if (balances[open] >= 0) break;
+    balances[open] += 1;
     end -= 1;
   }
-  return end === bodyEnd ? url : url.slice(0, end);
+  return end === url.length ? url : url.slice(0, end);
 }
 
 function isQueryContinuationToken(token: string): boolean {

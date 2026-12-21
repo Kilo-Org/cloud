@@ -23,6 +23,7 @@
  */
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
+import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 import {
   type CliConnectionData,
   cliConnectionDataSchema,
@@ -85,7 +86,7 @@ const ENRICHMENT_FIELDS = ['createdOnPlatform', 'createdAt', 'updatedAt'] as con
 
 /** Structured question/permission — the Active Now "NEEDS INPUT" badge. */
 export function isAttentionStatus(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
+  return isNeedsInputAttentionKind(status);
 }
 
 /**

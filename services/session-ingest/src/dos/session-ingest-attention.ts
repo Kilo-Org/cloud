@@ -1,3 +1,8 @@
+import {
+  isNeedsInputAttentionKind,
+  needsInputAttentionKindForStatus,
+  type NeedsInputAttentionKind,
+} from '@kilocode/notifications';
 import { z } from 'zod';
 
 export type AttentionSignalKind = 'completed' | 'needs_input' | 'agent_notification';
@@ -14,7 +19,7 @@ export type AttentionSignal =
        * on `needs_input` signals whose status did not name the kind; the app then falls back to
        * its `unknown` action set.
        */
-      attentionKind?: 'question' | 'permission';
+      attentionKind?: NeedsInputAttentionKind;
     }
   | {
       kind: 'agent_notification';
@@ -24,11 +29,9 @@ export type AttentionSignal =
       message: string;
     };
 
-const NEEDS_INPUT_STATUSES = new Set(['question', 'permission']);
-
 /** Statuses that mean the session is waiting for the user to answer a question or approve a permission. */
 export function isNeedsInputStatus(status: string | null | undefined): boolean {
-  return status !== null && status !== undefined && NEEDS_INPUT_STATUSES.has(status);
+  return isNeedsInputAttentionKind(status);
 }
 
 /**
@@ -38,8 +41,8 @@ export function isNeedsInputStatus(status: string | null | undefined): boolean {
  */
 export function attentionKindForNeedsInputStatus(
   status: string | null | undefined
-): 'question' | 'permission' {
-  return status === 'question' ? 'question' : 'permission';
+): NeedsInputAttentionKind {
+  return needsInputAttentionKindForStatus(status, 'permission');
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UtsAcrSchema,
   UtsProcedureTargetSchema,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
@@ -77,7 +78,7 @@ export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
       (claims.bot_user === undefined ||
         (claims.workflow_source === undefined &&
           claims.org !== undefined &&
-          claims.sub === `bot-webhook-${claims.org}`))
+          claims.sub === webhookBotUserId(claims.org)))
     );
   }, 'an automation lease requires one bound workspace and requesting worker')
 

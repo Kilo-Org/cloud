@@ -6,6 +6,7 @@ import {
   ensurableInternalBotAccount,
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_ACCOUNT_IDS,
+  INTERNAL_BOT_USER_ID_PREFIX,
   UTS_MEMBERSHIP_NOTIFY_MAX,
 } from '@kilocode/uts-contracts';
 import {
@@ -55,7 +56,7 @@ const provisionedInternalBotIds = sql.join(
 );
 const provisionedInternalBotSubject = sql`u.is_bot AND u.id IN (${provisionedInternalBotIds})`;
 const directLifecycleRevokeBotSubject = sql`(
-  u.is_bot AND starts_with(u.id, 'bot-internal-')
+  u.is_bot AND starts_with(u.id, ${INTERNAL_BOT_USER_ID_PREFIX})
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
 

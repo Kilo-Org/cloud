@@ -21,6 +21,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   THIRD_PARTY_CLIENTS,
   utsScopeEntry,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
 import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -304,7 +305,7 @@ export async function decideGatewayUtsAccess(
       claims.bot_provider !== undefined ||
       claims.exp - claims.iat > 300 ||
       (claims.bot_user !== undefined &&
-        (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
+        (claims.bot_user !== true || org === null || subject !== webhookBotUserId(org)))
     )
       return insufficientScope('automation_grant_shape');
     const requested = automation.requestedOrganizationId;

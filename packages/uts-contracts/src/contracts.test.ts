@@ -164,21 +164,31 @@ import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
 import {
   BOT_EMAIL_DOMAIN,
+  CI_BOT_USER_ID_PREFIX,
+  CODE_REVIEWER_SUBJECT_PREFIX,
   INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   INTERNAL_BOT_SLUG_PATTERN,
   INTERNAL_BOT_USER_ID_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
   InternalBotUserIdSchema,
+  PRODUCT_BOT_TYPES,
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
   SERVICE_ACCOUNT_USER_ID_PATTERN,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   ServiceAccountUserIdSchema,
   UTS_BOT_ACCOUNT_PATTERN,
+  WEBHOOK_BOT_DISPLAY_NAME,
+  WEBHOOK_BOT_USER_ID_PATTERN,
   internalBotUserEmail,
   internalBotUserId,
   isServiceAccountUserId,
+  productBotDisplayName,
+  productBotUserEmail,
+  productBotUserId,
   serviceAccountEmail,
   serviceAccountUserId,
+  webhookBotUserEmail,
+  webhookBotUserId,
 } from './index';
 import {
   HomeWidgetGrantResponseSchema,
@@ -2576,6 +2586,50 @@ describe('the canonical bot identity contract', () => {
     expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
     expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
     expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('derives every product bot id, email and display name from one identity table', () => {
+    expect(PRODUCT_BOT_TYPES).toEqual([
+      'code-review',
+      'security-scan',
+      'slack-bot',
+      'discord-bot',
+      'webhook-bot',
+    ]);
+    const org = SERVICE_ACCOUNT_UUID;
+    const expected = {
+      'code-review': ['bot-code-review', 'code-review-bot', 'Code Review Bot'],
+      'security-scan': ['bot-security-scan', 'security-scan-bot', 'Security Scan Bot'],
+      'slack-bot': ['bot-slack', 'slack-bot', 'Slack Bot'],
+      'discord-bot': ['bot-discord', 'discord-bot', 'Discord Bot'],
+      'webhook-bot': ['bot-webhook', 'webhook-bot', 'Webhook Bot'],
+    } as const satisfies Record<
+      (typeof PRODUCT_BOT_TYPES)[number],
+      readonly [string, string, string]
+    >;
+    for (const botType of PRODUCT_BOT_TYPES) {
+      const [idPrefix, emailSuffix, displayName] = expected[botType];
+      expect(productBotUserId(org, botType)).toBe(`${idPrefix}-${org}`);
+      expect(productBotUserEmail(org, botType)).toBe(`${emailSuffix}-${org}@${BOT_EMAIL_DOMAIN}`);
+      expect(productBotDisplayName(botType)).toBe(displayName);
+    }
+    expect(CODE_REVIEWER_SUBJECT_PREFIX).toBe('bot-code-review');
+  });
+
+  it('derives the webhook bot account and subject from the product identity table', () => {
+    const org = SERVICE_ACCOUNT_UUID;
+    expect(WEBHOOK_BOT_DISPLAY_NAME).toBe('Webhook Bot');
+    expect(webhookBotUserId(org)).toBe(`bot-webhook-${org}`);
+    expect(webhookBotUserId(org)).toBe(productBotUserId(org, 'webhook-bot'));
+    expect(webhookBotUserEmail(org)).toBe(`webhook-bot-${org}@${BOT_EMAIL_DOMAIN}`);
+    expect(webhookBotUserEmail(org)).toBe(productBotUserEmail(org, 'webhook-bot'));
+    expect(productBotDisplayName('webhook-bot')).toBe(WEBHOOK_BOT_DISPLAY_NAME);
+    expect(WEBHOOK_BOT_USER_ID_PATTERN.test(webhookBotUserId(org))).toBe(true);
+    expect(WEBHOOK_BOT_USER_ID_PATTERN.test(`bot-webhook-${org.toUpperCase()}`)).toBe(false);
+    expect(WEBHOOK_BOT_USER_ID_PATTERN.test('bot-webhook-not-a-uuid')).toBe(false);
+    expect(UTS_BOT_ACCOUNT_PATTERN.test(webhookBotUserId(org))).toBe(true);
+    expect(CI_BOT_USER_ID_PREFIX).toBe('bot-ci-');
+    expect(UTS_BOT_ACCOUNT_PATTERN.test(`${CI_BOT_USER_ID_PREFIX}${org}`)).toBe(true);
   });
 
   it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {

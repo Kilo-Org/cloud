@@ -46,7 +46,7 @@ export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 /** The Watch issuer and both receivers bind this exact bot and payer. */
 export const BOUNCER_WATCH_BOT = {
   workload: 'bouncer-watch',
-  userId: 'bot-internal-bouncer-watch',
+  userId: internalBotUserId('bouncer-watch'),
   organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
 } as const;
 

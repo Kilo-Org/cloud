@@ -5,6 +5,7 @@ import {
   UtsReviewAttemptTargetSchema,
   UtsWorkGrantTargetSchema,
 } from './work-grants';
+import { webhookBotUserId } from './bot-identities';
 
 export const UTS_AUTOMATION_RUNTIME_ADMISSION_PATH =
   '/api/internal/work-grants/authorize-cloud-agent-automation';
@@ -61,7 +62,7 @@ export const AutomationRuntimeSourceSchema = z
       source.target.startsWith(prefix) &&
       targetSlug.test(source.target.slice(prefix.length)) &&
       (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
-        source.subject === `bot-webhook-${source.organizationId}`)
+        source.subject === webhookBotUserId(source.organizationId))
     );
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;

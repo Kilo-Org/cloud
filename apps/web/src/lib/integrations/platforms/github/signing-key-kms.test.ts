@@ -223,7 +223,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     }
   });
 
-  it('creates a tagged Ed25519 key and returns only the ARN and SSH public key', async () => {
+  it('creates a tagged Ed25519 key when explicitly requested and returns only the ARN and SSH public key', async () => {
     const { calls, fetch } = makeFetch((target, body) => {
       if (target === 'TrentService.CreateKey') {
         expect(body).toMatchObject({
@@ -256,7 +256,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       }
       throw new Error(`unexpected target ${target}`);
     });
-    const manager = createGitHubSigningKeyManager({ fetch });
+    const manager = createGitHubSigningKeyManager({ fetch, keySpec: 'ECC_NIST_EDWARDS25519' });
     const created = await manager.createKey();
     expect(created).toEqual({
       keyArn: KEY_ARN,
@@ -270,7 +270,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     ]);
   });
 
-  it('creates a P-384 key only on explicit opt-in and rejects a different SPKI curve', async () => {
+  it('creates a P-384 key by default and rejects a different SPKI curve', async () => {
     const ec = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     let der = ec.publicKey.export({ type: 'spki', format: 'der' });
     const { calls, fetch } = makeFetch(target => {
@@ -296,7 +296,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       }
       throw new Error(`unexpected target ${target}`);
     });
-    const manager = createGitHubSigningKeyManager({ fetch, keySpec: 'ECC_NIST_P384' });
+    const manager = createGitHubSigningKeyManager({ fetch });
     const created = await manager.createKey();
     expect(calls[1].body).toMatchObject({
       KeySpec: 'ECC_NIST_P384',

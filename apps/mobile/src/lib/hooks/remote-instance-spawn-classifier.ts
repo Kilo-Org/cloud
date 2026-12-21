@@ -68,14 +68,6 @@ export type { CreateRemoteSessionInput };
  */
 
 /**
- * Exact-match constant for the DO's literal "instance disconnected" string,
- * re-exported from the shared contract for existing mobile callers.
- * Special-cased to `retryable` because semantically the instance disconnected,
- * which is the same recovery path as a transport failure.
- */
-export const SESSION_OWNER_NOT_FOUND_LITERAL = SESSION_OWNER_NOT_FOUND_ERROR;
-
-/**
  * Clone/import delivered-error literals from the CLI `create_session` reply.
  * The clone flow reuses the connection-scoped spawn command with a
  * `cloneFromKiloSessionId` field; the CLI answers failures with these exact
@@ -209,12 +201,12 @@ export function classifyCreateSessionResult(
   }
 
   // Delivered bare-string error: special-case the DO's vanished-connection
-  // literal to `retryable` (see SESSION_OWNER_NOT_FOUND_LITERAL).
+  // literal (the shared session owner not found contract) to `retryable`.
   if (cause instanceof CommandDeliveredError) {
-    if (cause.message === SESSION_OWNER_NOT_FOUND_LITERAL) {
+    if (cause.message === SESSION_OWNER_NOT_FOUND_ERROR) {
       return {
         status: 'retryable',
-        reason: SESSION_OWNER_NOT_FOUND_LITERAL,
+        reason: SESSION_OWNER_NOT_FOUND_ERROR,
         cause,
       };
     }

@@ -434,15 +434,20 @@ describe('signed key-set snapshot', () => {
 
     // Seed a fresh ML-DSA-87 snapshot key version via bootstrap secret + dual pin.
     const pqVersion = 'snapshot-mldsa87-v2';
-    const response = await snapshot({
-      JWKS_SNAPSHOT_KEY_VERSION: pqVersion,
-      JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
-      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify(pqPrivateJwk),
-      TOKEN_SIGNING_KIDS_REVOKED: unusedKid(),
+    const revoked = [unusedKid()];
+    const pqSigned = await runInDurableObject(keySet(), async (_instance, state) => {
+      const bootstrapped = new TokenKeySetDO(state, {
+        ...env,
+        JWKS_SNAPSHOT_KEY_VERSION: pqVersion,
+        JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify(pqPrivateJwk),
+      });
+      return await bootstrapped.signSnapshot(pqVersion, revoked);
     });
-    expect(response.status).toBe(200);
-    const pqJws = await response.text();
-    const verifiedPq = await verifyJwksSnapshot(pqJws, pins!, { issuer: config.issuer });
+    expect(pqSigned.jws).not.toBeNull();
+    const verifiedPq = await verifyJwksSnapshot(pqSigned.jws ?? '', pins!, {
+      issuer: config.issuer,
+    });
     expect(verifiedPq.ok).toBe(true);
     if (verifiedPq.ok) {
       expect(verifiedPq.alg).toBe('ML-DSA-87');
@@ -452,7 +457,6 @@ describe('signed key-set snapshot', () => {
     // The same dual-pin set still verifies an EdDSA snapshot during expand-and-contract rollout.
     const edResponse = await snapshot({
       JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
-      JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
       TOKEN_SIGNING_KIDS_REVOKED: unusedKid(),
     });
     expect(edResponse.status).toBe(200);

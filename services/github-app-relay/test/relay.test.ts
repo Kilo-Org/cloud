@@ -140,6 +140,41 @@ async function listenLoopback(server: Server): Promise<string> {
   return `http://127.0.0.1:${address.port}`;
 }
 
+/** A seeded upstream fault: the response stream is already errored when read or cancelled. */
+function erroredBody(error = new Error('upstream stream reset')): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(error);
+    },
+  });
+}
+
+/** A truncated upstream body: clean EOF in the middle of JSON. */
+function truncatedBody(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+/** Delivers one complete body, then aborts the request exactly as the body reaches done. */
+function bodyThatAbortsOnDone(encoded: Uint8Array, abort: () => void): ReadableStream<Uint8Array> {
+  let pulls = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      if (pulls === 1) {
+        controller.enqueue(encoded);
+        return;
+      }
+      controller.close();
+      abort();
+    },
+  });
+}
+
 describe('the STS Kilo Maintainer GitHub App routes', () => {
   const STS_SCOPE = STS_GITHUB_APP_RELAY_STS_MINT.scope;
   const STS_INSTALL_PATH = `${STS_GITHUB_APP_RELAY.prefix}/orgs/${STS_GITHUB_APP_RELAY.owner}/installation`;
@@ -950,6 +985,306 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     ]);
     expect(new Headers(upstream[1].init.headers).get('authorization')).toBe(`token ${leakedToken}`);
     expect(JSON.stringify(logs)).not.toContain(leakedToken);
+  });
+
+  it.each([
+    ['caller disconnect', 'caller'],
+    ['POST deadline expiry', 'deadline'],
+  ])(
+    'revokes an over-scoped 201 token when the request aborts as its body completes (%s)',
+    async (_label, kind) => {
+      const leakedToken = ['ghs', 'late_aborted_synthetic_token_03'].join('_');
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          token: leakedToken,
+          expires_at: STS_EXPIRY,
+          repository_selection: 'selected',
+          repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+          permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+        })
+      );
+      const controller = new AbortController();
+      let fireDeadline: (() => void) | null = null;
+      let postSignal: AbortSignal | null = null;
+      let deleteSignal: AbortSignal | null = null;
+      let deleteAuth: string | null = null;
+      const triggerAbort = () => {
+        if (kind === 'deadline') {
+          if (fireDeadline === null) throw new Error('deadline was not armed');
+          fireDeadline();
+        } else {
+          controller.abort(new Error('caller disconnected'));
+        }
+      };
+      const { relay, logs } = setup(
+        async (url, init) => {
+          if (init.method === 'DELETE' && url === 'https://api.github.com/installation/token') {
+            deleteSignal = init.signal as AbortSignal;
+            deleteAuth = new Headers(init.headers).get('authorization');
+            return new Response(null, { status: 204 });
+          }
+          postSignal = init.signal as AbortSignal;
+          return new Response(bodyThatAbortsOnDone(encoded, triggerAbort), {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+        {
+          now: () => STS_NOW,
+          armDeadline: (_ms, fire) => {
+            fireDeadline = fire;
+            return () => undefined;
+          },
+        }
+      );
+
+      const response = await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+            signal: controller.signal,
+          }
+        )
+      );
+
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(postSignal).not.toBeNull();
+      expect(postSignal!.aborted).toBe(true);
+      expect(deleteSignal).toBeInstanceOf(AbortSignal);
+      expect(deleteSignal).not.toBe(postSignal);
+      expect(deleteSignal!.aborted).toBe(false);
+      expect(deleteAuth).toBe(`token ${leakedToken}`);
+      expect(JSON.stringify(logs)).not.toContain(leakedToken);
+      expect(logs).toMatchObject([
+        { route: 'sts-access-tokens', status: 502, reason: 'sts_upstream_invalid_response' },
+      ]);
+    }
+  );
+
+  it('revokes a valid but undelivered 201 token when the caller disconnects at body completion', async () => {
+    const leakedToken = ['ghs', 'late_aborted_valid_token_04'].join('_');
+    const encoded = new TextEncoder().encode(
+      JSON.stringify({
+        token: leakedToken,
+        expires_at: STS_EXPIRY,
+        repository_selection: 'selected',
+        repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+        permissions: { contents: 'read', metadata: 'read' },
+      })
+    );
+    const controller = new AbortController();
+    let deleteSignal: AbortSignal | null = null;
+    const { relay, logs } = setup(
+      async (url, init) => {
+        if (init.method === 'DELETE' && url === 'https://api.github.com/installation/token') {
+          deleteSignal = init.signal as AbortSignal;
+          return new Response(null, { status: 204 });
+        }
+        return new Response(
+          bodyThatAbortsOnDone(encoded, () => controller.abort(new Error('caller disconnected'))),
+          { status: 201, headers: { 'content-type': 'application/json' } }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          signal: controller.signal,
+        }
+      )
+    );
+
+    expect(response.status).toBe(502);
+    expect(deleteSignal).toBeInstanceOf(AbortSignal);
+    expect(deleteSignal!.aborted).toBe(false);
+    expect(JSON.stringify(logs)).not.toContain(leakedToken);
+  });
+
+  it.each([
+    ['sts-revoke', 'DELETE', STS_REVOKE_PATH, { authorization: `token ${INSTALLATION_TOKEN}` }, {}],
+    ['sts-installation', 'GET', STS_INSTALL_PATH, { authorization: stsAppAssertion() }, {}],
+    [
+      'sts-access-tokens',
+      'POST',
+      STS_MINT_PATH,
+      { authorization: stsAppAssertion() },
+      jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+    ],
+  ])(
+    'guards upstream body cancellation errors on %s and keeps relay framing',
+    async (_label, method, target, extraHeaders, overrides) => {
+      const { relay, logs } = setup(async () => new Response(erroredBody(), { status: 502 }), {
+        now: () => STS_NOW,
+      });
+      const response = await relay(
+        request(
+          target,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            ...extraHeaders,
+          },
+          { method, ...overrides }
+        )
+      );
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(logs).toMatchObject([{ status: 502, reason: 'upstream_unavailable' }]);
+    }
+  );
+
+  const upstream403Faults: [string, () => Response][] = [
+    ['errored stream', () => new Response(erroredBody(), { status: 403 })],
+    [
+      'truncated JSON',
+      () =>
+        new Response(truncatedBody('{"message":"You have exceeded a secondary rate li'), {
+          status: 403,
+        }),
+    ],
+  ];
+  it.each(upstream403Faults)(
+    'turns a 403 upstream %s into retryable relay 502 upstream_unavailable',
+    async (_label, makeUpstream) => {
+      const { relay, logs } = setup(async () => makeUpstream(), { now: () => STS_NOW });
+      const response = await relay(
+        request(STS_INSTALL_PATH, {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        })
+      );
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(logs).toMatchObject([{ status: 502, reason: 'upstream_unavailable' }]);
+    }
+  );
+
+  it('turns a timed-out 403 upstream error stream into retryable relay 502 upstream_unavailable', async () => {
+    let fireDeadline: (() => void) | null = null;
+    let postSignal: AbortSignal | null = null;
+    const { relay, logs } = setup(
+      async (_url, init) => {
+        const upstreamSignal = init.signal as AbortSignal;
+        postSignal = upstreamSignal;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              const fail = () => controller.error(new Error('upstream aborted'));
+              if (upstreamSignal.aborted) fail();
+              else upstreamSignal.addEventListener('abort', fail, { once: true });
+            },
+            pull() {
+              if (fireDeadline !== null) fireDeadline();
+              return new Promise<void>(() => undefined);
+            },
+          }),
+          { status: 403 }
+        );
+      },
+      {
+        now: () => STS_NOW,
+        armDeadline: (_ms, fire) => {
+          fireDeadline = fire;
+          return () => undefined;
+        },
+      }
+    );
+    const response = await relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(postSignal).not.toBeNull();
+    expect(postSignal!.aborted).toBe(true);
+    expect(response.status).toBe(502);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+    expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+    expect(logs).toMatchObject([{ status: 502, reason: 'upstream_unavailable' }]);
+  });
+
+  it('classifies a truncated 403 upstream error as retryable unavailable in STS', async () => {
+    const { relay } = setup(
+      async () =>
+        new Response(truncatedBody('{"message":"You have exceeded a secondary rate li'), {
+          status: 403,
+        }),
+      { now: () => STS_NOW }
+    );
+    await using server = createRelayServer(relay);
+    const relayUrl = await listenLoopback(server);
+    const tokens = new GithubAppTokens(
+      `${relayUrl}${STS_GITHUB_APP_RELAY.prefix}`,
+      (input, init) => fetch(input, init),
+      { token: async () => await stsMintToken(production), invalidate: () => undefined }
+    );
+    const result = await tokens.installation(
+      stsAppAssertion().replace('Bearer ', ''),
+      STS_GITHUB_APP_RELAY.owner,
+      STS_GITHUB_APP_RELAY.appSlug
+    );
+    expect(result.status).toBe('unavailable');
+    if (result.status === 'unavailable') {
+      expect(result.httpStatus).toBe(502);
+      expect(result.cause).toBe('relay_refused');
+    }
+  });
+
+  it('passes through an empty 401 and a valid 429 error response with upstream provenance', async () => {
+    const empty = setup(async () => new Response(null, { status: 401 }), { now: () => STS_NOW });
+    const emptyResponse = await empty.relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(emptyResponse.status).toBe(401);
+    expect(emptyResponse.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBe(
+      GITHUB_RELAY_UPSTREAM_VALUE
+    );
+    expect(emptyResponse.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBeNull();
+
+    const limited = setup(
+      async () =>
+        Response.json(
+          { message: 'You have exceeded a secondary rate limit' },
+          { status: 429, headers: { 'retry-after': '60' } }
+        ),
+      { now: () => STS_NOW }
+    );
+    const limitedResponse = await limited.relay(
+      request(STS_INSTALL_PATH, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion(),
+      })
+    );
+    expect(limitedResponse.status).toBe(429);
+    expect(limitedResponse.headers.get('retry-after')).toBe('60');
+    expect(limitedResponse.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBe(
+      GITHUB_RELAY_UPSTREAM_VALUE
+    );
+    expect(limitedResponse.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBeNull();
+    expect(await limitedResponse.json()).toEqual({
+      message: 'You have exceeded a secondary rate limit',
+    });
   });
 
   it('passes through GitHub 403 IP allow list with only message and no relay-error header', async () => {

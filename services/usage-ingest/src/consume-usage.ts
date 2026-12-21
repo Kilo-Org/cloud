@@ -21,7 +21,7 @@ import { logSafely, queueMetrics } from './diagnostics';
 import { logFinalAttemptFailure } from './final-attempt';
 import { parseQueuedUsage, type QueuedUsage } from './queued-usage';
 import { usageRetryDelaySeconds } from './retry-policy';
-import { pinnedOrigin } from './pinned-destination';
+import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
 import { createWriterCredentials, type WriterCredential } from './writer-auth';
 
 const INVOCATION_BUDGET_MS = 840_000;
@@ -29,15 +29,6 @@ const MIN_LAUNCH_REMAINING_MS = 180_000;
 const PROCESSING_SLOTS = 2;
 
 const LLM_WRITER_PATH = '/api/internal/usage/record';
-
-/**
- * The writer origin of each deployed environment, exactly as `wrangler.jsonc` declares it. A
- * writer URL on another origin is a configuration error: the queue sends a bearer and a usage
- * body, so the destination is pinned before any credential is minted.
- */
-const CANONICAL_WRITER_ORIGINS: Readonly<Record<string, string>> = {
-  production: 'https://app.kilo.ai',
-};
 
 /** The three writer endpoints of one batch, all siblings of the validated origin. */
 type WriterEndpoints = { llm: string; enkrypt: string; exa: string };
@@ -147,9 +138,7 @@ async function processQueue(
  */
 function writerEndpoints(env: Env): WriterEndpoints | null {
   const canonical =
-    env.STS_ENVIRONMENT === 'production'
-      ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
-      : undefined;
+    env.STS_ENVIRONMENT === undefined ? undefined : CANONICAL_WEB_ORIGINS[env.STS_ENVIRONMENT];
   const origin = pinnedOrigin(
     env.USAGE_WRITER_URL,
     LLM_WRITER_PATH,

@@ -33,7 +33,7 @@ import {
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { logSafely } from './diagnostics';
-import { pinnedOrigin } from './pinned-destination';
+import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
 import {
   RESOURCE_METADATA_PATH,
   USAGE_INGEST_RESOURCE_ORIGINS,
@@ -74,14 +74,9 @@ export const WEB_CALL_TIMEOUT_MS =
   3_000;
 
 /**
- * The Web app's canary origin per deployed environment, exactly as `wrangler.jsonc` declares it.
- * The canary presents its own STS bearer, so the destination is pinned before the token is minted.
+ * The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. The
+ * canary presents its own STS bearer, so the destination is pinned before the token is minted.
  */
-const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
-  production: 'https://app.kilo.ai',
-};
-
-/** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
 const WEB_CANARY_PATH = '/api/internal/sts-canary';
 
 /**

@@ -3003,7 +3003,6 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
       ['/token', 'POST, OPTIONS'],
       ['/revoke', 'POST, OPTIONS'],
       ['/introspect', 'POST, OPTIONS'],
-      ['/register', 'POST, OPTIONS'],
       ['/par', 'POST, OPTIONS'],
       ['/device_authorization', 'POST, OPTIONS'],
     ] as const) {
@@ -3035,6 +3034,18 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
       formRequest('/token', { grant_type: 'refresh_token' }, { Origin: 'https://app.example.com' })
     );
     expect(tokenErr.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    // POST /register serves loopback native clients only and must never expose wildcard CORS.
+    const registerPreflight = await fetchMint(
+      new Request(`${config.endpoints.issuer}/register`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://evil.example.com',
+          'Access-Control-Request-Method': 'POST',
+        },
+      })
+    );
+    expect(registerPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
 
     const tokenGet = await fetchMint(new Request(`${config.endpoints.issuer}/token`));
     expect(tokenGet.status).toBe(405);

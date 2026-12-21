@@ -24,7 +24,7 @@ import { handleDeviceAuthorization } from '../../src/signin/device/authorization
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
-import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
+import { PERSONAL_ORG_VALUE, appsPage, confirmAppPage } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { StartFlowInput } from '../../src/signin/providers/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
@@ -39,7 +39,12 @@ import {
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
-import { handleClientRegistration } from '../../src/third-party/register';
+import {
+  DCR_MAX_REDIRECT_URIS,
+  DCR_MAX_REDIRECT_URI_LENGTH,
+  clientRegistrationBudget,
+  handleClientRegistration,
+} from '../../src/third-party/register';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetcher,
@@ -3692,7 +3697,12 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
         ],
         ignored_extra_field: 'dropped',
       }),
-      { store: store.access, now: () => 1_700_000_000_500, registerRetryAfter: () => null }
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: () => null,
+      }
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -3726,7 +3736,12 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
 
     const minimal = await handleClientRegistration(
       registerRequest({ redirect_uris: ['http://127.0.0.1:49152/callback'] }),
-      { store: store.access, now: () => 1_700_000_000_000, registerRetryAfter: () => null }
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_000,
+        registerRetryAfter: () => null,
+      }
     );
     expect(minimal.status).toBe(201);
     expect(await minimal.json()).toMatchObject({ client_name: 'Local app' });
@@ -3735,7 +3750,11 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
   it('rejects non-loopback redirects with invalid_redirect_uri and invalid metadata with invalid_client_metadata', async () => {
     const saveClient = vi.fn();
     const store = fakeStore({ saveClient });
-    const deps = { store: store.access, registerRetryAfter: () => null };
+    const deps = {
+      store: store.access,
+      budget: clientRegistrationBudget(100),
+      registerRetryAfter: () => null,
+    };
 
     for (const badRedirects of [
       undefined,
@@ -3748,6 +3767,11 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       ['http://127.0.0.1:3000/callback#frag'],
       ['http://user:pass@127.0.0.1:3000/callback'],
       ['http://127.0.0.1:3000/callback', 'https://evil.example.com/callback'],
+      Array.from(
+        { length: DCR_MAX_REDIRECT_URIS + 1 },
+        (_, idx) => `http://127.0.0.1:${3000 + idx}/cb`
+      ),
+      [`http://127.0.0.1:3000/${'a'.repeat(DCR_MAX_REDIRECT_URI_LENGTH)}`],
     ]) {
       const res = await handleClientRegistration(
         registerRequest(
@@ -3816,15 +3840,60 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
     expect(saveClient).not.toHaveBeenCalled();
   });
 
-  it('enforces rate limiting before DB writes and maps retryable store errors to 503', async () => {
+  it('enforces per-network and isolate-wide budgets before DB writes and maps retryable store errors to 503', async () => {
     const saveClient = vi.fn();
+    const budget = clientRegistrationBudget(2);
     const limited = await handleClientRegistration(
       registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
-      { store: fakeStore({ saveClient }).access, registerRetryAfter: () => 42 }
+      { store: fakeStore({ saveClient }).access, budget, registerRetryAfter: () => 42 }
     );
     expect(limited.status).toBe(429);
     expect(limited.headers.get('Retry-After')).toBe('42');
     expect(saveClient).not.toHaveBeenCalled();
+
+    // Rotating IPs still hit the isolate-wide registration budget (limit = 2).
+    const okStore = fakeStore({
+      saveClient: async input => ({
+        status: 'active',
+        record: {
+          clientId: input.clientId,
+          name: input.metadata.client_name,
+          redirectUris: input.metadata.redirect_uris,
+          authorizationCode: true,
+          deviceGrant: false,
+        },
+        etag: null,
+        cacheSeconds: input.cacheSeconds,
+        fetchedAt: new Date(1_700_000_000_000).toISOString(),
+        fresh: true,
+      }),
+    });
+    const perNetworkSpy = vi.fn(() => null);
+    for (const ip of ['198.51.100.1', '203.0.113.2']) {
+      const ok = await handleClientRegistration(
+        registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip }),
+        {
+          store: okStore.access,
+          budget,
+          now: () => 1_700_000_000_000,
+          registerRetryAfter: perNetworkSpy,
+        }
+      );
+      expect(ok.status).toBe(201);
+    }
+    const spent = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip: '192.0.2.3' }),
+      {
+        store: okStore.access,
+        budget,
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: perNetworkSpy,
+      }
+    );
+    expect(spent.status).toBe(429);
+    expect(spent.headers.get('Retry-After')).toBe('60');
+    // Peeking the spent isolate budget must not burn the caller's per-network bucket.
+    expect(perNetworkSpy).toHaveBeenCalledTimes(2);
 
     const retryable = await handleClientRegistration(
       registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
@@ -3834,6 +3903,7 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
             throw storeFailure('retryable');
           },
         }).access,
+        budget: clientRegistrationBudget(),
         registerRetryAfter: () => null,
       }
     );
@@ -3940,6 +4010,34 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       expect(html).not.toContain('<dt>Registered at</dt>');
       expect(html).toContain(dcrId);
     }
+
+    // confirmAppPage and appsPage also display the unverified local app warning for dynamic clients.
+    const confirmHtml = await confirmAppPage({
+      appName: record.name,
+      redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+      clientId: dcrId,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      confirmation: 'confirm-token',
+    }).text();
+    expect(confirmHtml).toContain(
+      'Unverified local app (dynamically registered without domain verification)'
+    );
+    expect(confirmHtml).not.toContain('Registered at');
+
+    const appsHtml = await appsPage(
+      [
+        {
+          consentId: CONSENT_ID,
+          clientId: dcrId,
+          clientName: record.name,
+          orgId: null,
+          grantedAt: new Date(1_700_000_000_000),
+          lines: [KILO_MCP_CATALOG_CONSENT_TEXT],
+        },
+      ],
+      null
+    ).text();
+    expect(appsHtml).toContain('(unverified local app)');
 
     // Verify /authorize admits ephemeral loopback port and MCP scopes for the dynamic client.
     const authRes = await handleAuthorize(

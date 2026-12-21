@@ -36,7 +36,10 @@ import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/d
 import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
-import { handleClientRegistration } from '../../src/third-party/register';
+import {
+  clientRegistrationBudget,
+  handleClientRegistration,
+} from '../../src/third-party/register';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
@@ -2942,7 +2945,11 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
             redirect_uris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
           }),
         }),
-        { store: storeAccess, registerRetryAfter: () => null }
+        {
+          store: storeAccess,
+          budget: clientRegistrationBudget(),
+          registerRetryAfter: () => null,
+        }
       );
       expect(response.status).toBe(201);
       const body = (await response.json()) as { client_id: string };

@@ -5,6 +5,7 @@ import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
+import { type Window, peekWindowRetryAfter, windowRetryAfter } from '../windows';
 import {
   CLIENT_METADATA_MAX_BYTES,
   CLIENT_METADATA_MIN_CACHE_SECONDS,
@@ -18,16 +19,22 @@ import type { ThirdPartyAccess } from './store';
  * POST /register (RFC 7591): loopback-only public dynamic client registration.
  *
  * Allows local OAuth/MCP clients that do not ship a hosted Client ID Metadata Document to register
- * a short-lived unverified client bound strictly to `http:` loopback redirect URIs (`127.0.0.1`,
+ * an unverified public client bound strictly to `http:` loopback redirect URIs (`127.0.0.1`,
  * `[::1]`, or `localhost`). Non-loopback redirects (HTTPS, custom schemes, etc.) are refused with
  * `invalid_redirect_uri` so open registration cannot create remote phishing redirects.
  *
  * Registered rows live in `uts.third_party_clients` with `cache_seconds = 300`; unconsented rows
  * are pruned automatically by `maintainThirdPartyClients` once `cache_expires_at < now() - 1 day`,
- * while consented rows remain active until the user withdraws access.
+ * while consented rows are retained alongside their consent audit history (matching CIMD clients).
  */
 
 const DEFAULT_DYNAMIC_CLIENT_NAME = 'Local app';
+/** Isolate-wide ceiling on dynamic registrations per minute across all source addresses. */
+export const CLIENT_REGISTRATION_BUDGET = 60;
+/** Tighter redirect bounds than CIMD to keep dynamically registered rows small. */
+export const DCR_MAX_REDIRECT_URIS = 8;
+export const DCR_MAX_REDIRECT_URI_LENGTH = 512;
+
 const ALLOWED_DCR_GRANT_TYPES = [
   UTS_GRANT_TYPES.authorizationCode,
   UTS_GRANT_TYPES.refreshToken,
@@ -35,10 +42,26 @@ const ALLOWED_DCR_GRANT_TYPES = [
 
 type AllowedDcrGrantType = (typeof ALLOWED_DCR_GRANT_TYPES)[number];
 
+export type ClientRegistrationBudget = {
+  peek(now: number): number | null;
+  take(now: number): number | null;
+};
+
+/** Per-isolate address-independent budget for POST /register, mirroring `clientMetadataFetchBudget`. */
+export function clientRegistrationBudget(
+  limit = CLIENT_REGISTRATION_BUDGET
+): ClientRegistrationBudget {
+  const open = new Map<string, Window>();
+  return {
+    peek: now => peekWindowRetryAfter(open, limit, 'dcr', now),
+    take: now => windowRetryAfter(open, limit, 'dcr', now),
+  };
+}
+
 const RedirectUrisSchema = z
-  .array(z.string().refine(isLoopbackThirdPartyRedirect))
+  .array(z.string().max(DCR_MAX_REDIRECT_URI_LENGTH).refine(isLoopbackThirdPartyRedirect))
   .min(1)
-  .max(32)
+  .max(DCR_MAX_REDIRECT_URIS)
   .transform(uris => [...new Set(uris)]);
 
 const DynamicRegistrationBodySchema = z.looseObject({
@@ -58,6 +81,7 @@ const DynamicRegistrationBodySchema = z.looseObject({
 
 export type ClientRegistrationDeps = {
   store: ThirdPartyAccess;
+  budget: ClientRegistrationBudget;
   now?: () => number;
   registerRetryAfter?: (address: string | null) => number | null;
 };
@@ -96,8 +120,7 @@ function parseRegistrationPayload(raw: unknown): ParsedRegistration {
     return {
       ok: false,
       error: 'invalid_redirect_uri',
-      description:
-        'redirect_uris must list 1 to 32 http loopback URIs (127.0.0.1, [::1], or localhost)',
+      description: `redirect_uris must list 1 to ${DCR_MAX_REDIRECT_URIS} http loopback URIs (127.0.0.1, [::1], or localhost)`,
     };
   }
   const metaResult = DynamicRegistrationBodySchema.safeParse(record);
@@ -128,12 +151,24 @@ export async function handleClientRegistration(
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
   }
-  const retryAfter = (
-    deps.registerRetryAfter ?? (address => anonymousWriteRetryAfter(address, 'client_registration'))
-  )(requestNetwork(request).clientIp);
+  const now = (deps.now ?? Date.now)();
+  const budgetWait = deps.budget.peek(now);
+  const retryAfter =
+    budgetWait !== null
+      ? budgetWait
+      : (
+          deps.registerRetryAfter ??
+          (address => anonymousWriteRetryAfter(address, 'client_registration', now))
+        )(requestNetwork(request).clientIp);
   if (retryAfter !== null) {
     return oauthError('temporarily_unavailable', 429, 'too many client registrations', {
       'Retry-After': String(retryAfter),
+    });
+  }
+  const takenWait = deps.budget.take(now);
+  if (takenWait !== null) {
+    return oauthError('temporarily_unavailable', 429, 'too many client registrations', {
+      'Retry-After': String(takenWait),
     });
   }
   const body = await readBoundedJsonResult(request, CLIENT_METADATA_MAX_BYTES, {
@@ -175,7 +210,7 @@ export async function handleClientRegistration(
   } catch (error) {
     return failureResponse(error, 'client_registration');
   }
-  const issuedAt = Math.floor((deps.now ?? Date.now)() / 1000);
+  const issuedAt = Math.floor(now / 1000);
   return jsonResponse(
     {
       client_id: clientId,

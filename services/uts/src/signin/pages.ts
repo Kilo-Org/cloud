@@ -1418,7 +1418,11 @@ export function confirmAppPage({
   const signedIn = signedInLine(signedInAs, switchAccount);
   const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
   const registeredAt =
-    clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
+    clientId !== undefined && isDynamicThirdPartyClientId(clientId)
+      ? '\n<p>Unverified local app (dynamically registered without domain verification)</p>'
+      : clientHost === null
+        ? ''
+        : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
@@ -1981,11 +1985,14 @@ export function appsPage(
       : `<input type="hidden" name="expected_account" value="${escapeHtml(account.accountId)}">\n`;
   const items = apps
     .map((app, index) => {
+      const unverified = isDynamicThirdPartyClientId(app.clientId)
+        ? ' (unverified local app)'
+        : '';
       const org =
         app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
       const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');
       return `<li>
-<p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
+<p><strong>${escapeHtml(app.clientName)}</strong>${unverified}${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
 <p><code>${escapeHtml(app.clientId)}</code></p>
 <ul>${lines}</ul>
 <form method="post" action="${escapeHtml(actionPath)}" id="withdraw-${index}">

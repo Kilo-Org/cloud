@@ -724,7 +724,6 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_TOKEN_PATH:
     case UTS_REVOKE_PATH:
     case UTS_INTROSPECT_PATH:
-    case UTS_REGISTRATION_PATH:
     case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;

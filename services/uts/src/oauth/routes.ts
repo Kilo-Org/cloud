@@ -103,7 +103,10 @@ import {
   type ThirdPartyClientsDeps,
   thirdPartyClients,
 } from '../third-party/clients';
-import { handleClientRegistration } from '../third-party/register';
+import {
+  clientRegistrationBudget,
+  handleClientRegistration,
+} from '../third-party/register';
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
@@ -245,6 +248,7 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
+const registrationBudget = clientRegistrationBudget();
 const exchangeWindows = newExchangeWindows();
 
 /** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
@@ -694,7 +698,10 @@ async function handleOtherOAuthRequest(
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
   if (pathname === UTS_REGISTRATION_PATH) {
-    return await handleClientRegistration(request, { store: deps.thirdParty });
+    return await handleClientRegistration(request, {
+      store: deps.thirdParty,
+      budget: registrationBudget,
+    });
   }
   if (pathname === UTS_END_SESSION_PATH) {
     return await handleEndSession(request, {

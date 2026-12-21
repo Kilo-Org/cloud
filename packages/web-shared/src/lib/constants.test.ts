@@ -77,6 +77,15 @@ describe('allow_fake_login', () => {
   });
 });
 
+describe('resolveAppleAppBundleId', () => {
+  it('falls back to the shipped bundle ID when unset or empty and keeps configured values', () => {
+    const { resolveAppleAppBundleId } = loadConstants({});
+    expect(resolveAppleAppBundleId()).toBe('com.kilocode.kiloapp');
+    expect(resolveAppleAppBundleId('')).toBe('com.kilocode.kiloapp');
+    expect(resolveAppleAppBundleId('com.example.app')).toBe('com.example.app');
+  });
+});
+
 describe('resolveAppUrl', () => {
   it('resolves production, override, and local origins without a staging default', () => {
     const { resolveAppUrl } = loadConstants({});

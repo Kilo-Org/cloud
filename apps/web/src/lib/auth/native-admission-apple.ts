@@ -5,6 +5,7 @@ import { AsnParser } from '@peculiar/asn1-schema';
 import { Certificate } from '@peculiar/asn1-x509';
 import * as asn1js from 'asn1js';
 import { APPLE_APP_BUNDLE_ID, APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
+import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   APPLE_APP_ATTEST_AAGUIDS,
@@ -174,7 +175,7 @@ export async function verifyAppleAttestation(
   attestationBase64: string,
   challenge: string,
   expectedKeyId: string,
-  bundleId: string = APPLE_APP_BUNDLE_ID
+  bundleId: string = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID)
 ): Promise<
   | { ok: true; credentialId: Buffer; publicKeySpkiBase64: string }
   | { ok: false; error: AppleAttestError }
@@ -414,7 +415,7 @@ export async function verifyAppleAssertion(
   clientDataHash: Buffer,
   assertionBase64: string,
   publicKeySpkiBase64: string,
-  bundleId: string = APPLE_APP_BUNDLE_ID
+  bundleId: string = resolveAppleAppBundleId(APPLE_APP_BUNDLE_ID)
 ): Promise<{ ok: true; signCount: number } | { ok: false; error: AppleAssertionError }> {
   const assertionBuf = Buffer.from(assertionBase64, 'base64');
 

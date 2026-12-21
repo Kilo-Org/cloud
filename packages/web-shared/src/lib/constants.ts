@@ -63,3 +63,11 @@ export const SESSION_INGEST_WS_URL = process.env.NEXT_PUBLIC_SESSION_INGEST_WS_U
 export const STRIPE_PUBLISHABLE_KEY = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ?? '';
 
 export const EXA_MONTHLY_ALLOWANCE_MICRODOLLARS = 10_000_000;
+
+// Shipped iOS app bundle ID used when APPLE_APP_BUNDLE_ID is unset or empty.
+export const DEFAULT_APPLE_APP_BUNDLE_ID = 'com.kilocode.kiloapp';
+
+/** Resolve the Apple app bundle ID from configuration, falling back to the shipped app's ID. */
+export function resolveAppleAppBundleId(configured?: string): string {
+  return configured || DEFAULT_APPLE_APP_BUNDLE_ID;
+}

@@ -117,8 +117,10 @@ import {
 } from '../sso-authority/sts';
 import {
   type IdTokenSignerAccess,
+  type LogoutTokenSignerAccess,
   type SignerAccess,
   idTokenSignerAccess,
+  logoutTokenSignerAccess,
   signerAccess,
 } from '../token/mint';
 import {
@@ -183,6 +185,9 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs OIDC Back-Channel Logout Tokens (`logout+jwt`) on session end. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
   /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
   signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
@@ -440,6 +445,8 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      signLogoutToken: logoutTokenSignerAccess(env, config, ctx),
+      waitUntil: promise => ctx.waitUntil(promise),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
@@ -707,6 +714,8 @@ async function handleOtherOAuthRequest(
       clients: deps.clients,
       signInStore: deps.signInStore,
       publish: deps.publish,
+      ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
+      ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
     });
   }
   if (!readsSecrets(pathname)) {

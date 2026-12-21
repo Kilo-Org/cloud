@@ -14,6 +14,11 @@ import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
 import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
+import type { LogoutTokenSignerAccess } from '../token/mint';
+import {
+  type BackchannelLogoutTarget,
+  dispatchBackchannelLogouts,
+} from './backchannel-logout-dispatch';
 import {
   identifyClient,
   isPreregisteredThirdPartyRedirect,
@@ -57,6 +62,10 @@ export type EndSessionDeps = {
   clients: ThirdPartyClients;
   signInStore: SignInAccess;
   publish: FeedPublish;
+  /** Optional Logout Token signer + waitUntil hook for OIDC Back-Channel Logout 1.0 delivery. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  fetchImpl?: typeof fetch;
 };
 
 /** The longest `state` UTS carries back, as at the authorization endpoint. */
@@ -269,8 +278,16 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   if (posted.status !== 'present' || posted.value !== binding) {
     return confirmation(binding, false);
   }
+  let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
+    if (deps.signLogoutToken !== undefined) {
+      logoutTargets = await deps.signInStore(async store =>
+        store.listBackchannelLogoutTargets === undefined
+          ? []
+          : await store.listBackchannelLogoutTargets(hash)
+      );
+    }
     const entries = await deps.signInStore(store =>
       store.endSession(deps.config.environment, hash)
     );
@@ -278,6 +295,15 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   } catch (error) {
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
     return refusal('Signing out could not complete because of a server error.', 500);
+  }
+  if (deps.signLogoutToken !== undefined && logoutTargets.length > 0) {
+    const work = dispatchBackchannelLogouts(logoutTargets, {
+      config: deps.config,
+      signLogoutToken: deps.signLogoutToken,
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+    if (deps.waitUntil !== undefined) deps.waitUntil(work);
+    else await work;
   }
   return finish(request, checked, endSessionCookie());
 }

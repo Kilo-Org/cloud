@@ -351,6 +351,15 @@ export const ClientMetadataSchema = z
         ),
       })
       .optional(),
+    /** OIDC Back-Channel Logout 1.0 §2.2: public HTTPS URI receiving `logout_token` POSTs. */
+    backchannel_logout_uri: z
+      .string()
+      .refine(
+        uri => clientIdUrlProblem(uri) === null,
+        'backchannel_logout_uri must be a canonical public HTTPS URL without query, fragment, or credentials'
+      )
+      .optional(),
+    backchannel_logout_session_supported: z.boolean().optional(),
     grant_types: z
       .array(z.string())
       .transform(types => types.filter(isSupportedGrantType))
@@ -393,6 +402,18 @@ export const ClientMetadataSchema = z
     'a metadata document carries no client secret'
   );
 export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
+
+/**
+ * Extracts and re-validates `backchannel_logout_uri` from a stored third-party client metadata
+ * document, failing closed (`null`) if absent or unsafe.
+ */
+export function backchannelLogoutUriOfDocument(document: unknown): string | null {
+  if (typeof document !== 'object' || document === null || !('backchannel_logout_uri' in document)) {
+    return null;
+  }
+  const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
+  return typeof uri === 'string' && clientIdUrlProblem(uri) === null ? uri : null;
+}
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */
 export type MetadataFetcher = (url: string, init: RequestInit) => Promise<Response>;

@@ -761,7 +761,7 @@ async function signIdToken(
     return null;
   });
   if (claims === null) return oauthError('server_error', 500);
-  const result = await deps.signIdToken(grantId, claims);
+  const result = await deps.signIdToken(grantId, { ...claims, sid: grantId });
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
   return result.token;

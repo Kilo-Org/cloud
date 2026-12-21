@@ -295,13 +295,14 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       prompt_values_supported: ['none', 'login', 'consent', 'create'],
       acr_values_supported: [UTS_ACR_AAL1, UTS_ACR_AAL2],
       end_session_endpoint: `${ISSUER}/logout`,
-      backchannel_logout_supported: false,
-      backchannel_logout_session_supported: false,
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
     });
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
     );
     expect(document.claims_supported).toContain('acr');
+    expect(document.claims_supported).toContain('sid');
     const scopes = document.scopes_supported ?? [];
     expect(scopes).toContain('openid');
     expect(scopes).toContain('email');

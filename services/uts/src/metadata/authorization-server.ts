@@ -146,8 +146,9 @@ export function authorizationServerMetadata(
  * (RFC 9126 section 4). `prompt_values_supported` lists every `prompt` value `/authorize` honors,
  * `create` included (Initiating User Registration via OpenID Connect 1.0 section 4.2).
  * `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts). Back-Channel
- * Logout stays advertised as unsupported until a client can register its `backchannel_logout_uri`
- * and ID Tokens carry `sid`; until then no session end sends a Logout Token.
+ * Logout 1.0 (`backchannel_logout_supported` / `backchannel_logout_session_supported`) is served:
+ * ID Tokens carry `sid`, CIMD documents may declare `backchannel_logout_uri`, and session end
+ * dispatches signed `logout+jwt` notifications (src/oauth/backchannel-logout-dispatch.ts).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -165,7 +166,7 @@ export function openIdProviderMetadata(
     claims_parameter_supported: false,
     prompt_values_supported: [...OIDC_PROMPT_VALUES],
     end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
-    backchannel_logout_supported: false,
-    backchannel_logout_session_supported: false,
+    backchannel_logout_supported: true,
+    backchannel_logout_session_supported: true,
   };
 }

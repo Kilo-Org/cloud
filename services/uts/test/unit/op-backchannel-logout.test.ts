@@ -1,0 +1,138 @@
+import {
+  OIDC_BACKCHANNEL_LOGOUT_EVENT,
+  UTS_LOGOUT_TOKEN_JWT_TYPE,
+} from '@kilocode/uts-contracts';
+import { SignJWT, decodeJwt, decodeProtectedHeader, generateKeyPair } from 'jose';
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_BACKCHANNEL_LOGOUT_TARGETS,
+  dispatchBackchannelLogouts,
+  sendBackchannelLogout,
+} from '../../src/oauth/backchannel-logout-dispatch';
+import { ClientMetadataSchema, backchannelLogoutUriOfDocument } from '../../src/third-party/metadata';
+
+const ISSUER = 'https://uts.kiloapps.io';
+const CLIENT_ID = 'https://rp.example.com/client.json';
+const LOGOUT_URI = 'https://rp.example.com/oidc/backchannel-logout';
+
+const config = {
+  environment: 'production' as const,
+  endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` },
+} as never;
+
+describe('OIDC OP Back-Channel Logout 1.0', () => {
+  it('validates backchannel_logout_uri in CIMD metadata with public-HTTPS SSRF guards', () => {
+    const valid = ClientMetadataSchema.safeParse({
+      client_id: CLIENT_ID,
+      client_name: 'Example RP',
+      redirect_uris: ['https://rp.example.com/callback'],
+      backchannel_logout_uri: LOGOUT_URI,
+      backchannel_logout_session_supported: true,
+    });
+    expect(valid.success).toBe(true);
+    if (valid.success) {
+      expect(backchannelLogoutUriOfDocument(valid.data)).toBe(LOGOUT_URI);
+    }
+
+    for (const badUri of [
+      'http://rp.example.com/logout',
+      'https://127.0.0.1/logout',
+      'https://localhost/logout',
+      'https://internal.local/logout',
+      'https://uts.kiloapps.io/logout',
+      'https://rp.example.com/logout?x=1',
+      'https://rp.example.com/logout#frag',
+    ]) {
+      const parsed = ClientMetadataSchema.safeParse({
+        client_id: CLIENT_ID,
+        client_name: 'Example RP',
+        redirect_uris: ['https://rp.example.com/callback'],
+        backchannel_logout_uri: badUri,
+      });
+      expect(parsed.success).toBe(false);
+      expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: badUri })).toBeNull();
+    }
+  });
+
+  it('signs and POSTs a spec-compliant logout+jwt without nonce, never follows redirects, and bounds fanout', async () => {
+    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    const posted: Array<{ url: string; method?: string; redirect?: RequestRedirect; body: string }> =
+      [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      posted.push({
+        url: String(input),
+        method: init?.method,
+        redirect: init?.redirect,
+        body: String(init?.body ?? ''),
+      });
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    const sid = crypto.randomUUID();
+    const outcome = await sendBackchannelLogout(
+      { clientId: CLIENT_ID, subject: 'user-1', sid, backchannelLogoutUri: LOGOUT_URI },
+      {
+        config,
+        signLogoutToken: async claims => ({
+          status: 'signed',
+          token: await new SignJWT(claims as unknown as Record<string, unknown>)
+            .setProtectedHeader({ alg: 'EdDSA', typ: UTS_LOGOUT_TOKEN_JWT_TYPE, kid: 'uts-token-00-k' })
+            .sign(pair.privateKey),
+        }),
+        fetchImpl: fetcher,
+        nowSeconds: () => 1_800_000_000,
+      }
+    );
+    expect(outcome).toEqual({ clientId: CLIENT_ID, status: 'sent', httpStatus: 200 });
+    expect(posted).toHaveLength(1);
+    expect(posted[0].method).toBe('POST');
+    expect(posted[0].redirect).toBe('manual');
+    const token = new URLSearchParams(posted[0].body).get('logout_token');
+    expect(token).toBeTruthy();
+    const header = decodeProtectedHeader(token!);
+    const claims = decodeJwt(token!);
+    expect(header.typ).toBe(UTS_LOGOUT_TOKEN_JWT_TYPE);
+    expect(claims).toMatchObject({
+      iss: ISSUER,
+      sub: 'user-1',
+      aud: CLIENT_ID,
+      sid,
+      events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
+    });
+    expect('nonce' in claims).toBe(false);
+
+    // Refuses unsafe URI before signing or fetching.
+    const refused = await sendBackchannelLogout(
+      {
+        clientId: CLIENT_ID,
+        subject: 'user-1',
+        sid,
+        backchannelLogoutUri: 'https://127.0.0.1/logout',
+      },
+      {
+        config,
+        signLogoutToken: async () => {
+          throw new Error('must not sign for unsafe URI');
+        },
+        fetchImpl: fetcher,
+      }
+    );
+    expect(refused.status).toBe('refused');
+
+    // Deduplicates and caps fanout at MAX_BACKCHANNEL_LOGOUT_TARGETS.
+    posted.length = 0;
+    const many = Array.from({ length: MAX_BACKCHANNEL_LOGOUT_TARGETS + 5 }, (_, i) => ({
+      clientId: `https://rp${i}.example.com/client.json`,
+      subject: 'user-1',
+      sid: `sid-${i}`,
+      backchannelLogoutUri: `https://rp${i}.example.com/logout`,
+    }));
+    const outcomes = await dispatchBackchannelLogouts([many[0], ...many], {
+      config,
+      signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
+      fetchImpl: fetcher,
+    });
+    expect(outcomes).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    expect(posted).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+  });
+});

@@ -452,7 +452,7 @@ describe('HTTP denials', () => {
 
   it.each([
     ['tab separator', 'Bearer\tabc.def.ghi'],
-    ['trailing spaces', 'Bearer abc.def.ghi '],
+    ['empty token', 'Bearer '],
     ['embedded whitespace', 'Bearer abc def'],
     ['non-b64token character', 'Bearer abc!def'],
   ])('rejects malformed RFC 6750 Bearer header (%s) as missing', async (_label, header) => {

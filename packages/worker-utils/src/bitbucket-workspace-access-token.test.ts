@@ -8,6 +8,8 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
   BitbucketOAuthCredentialRowSchema,
   BitbucketWorkspaceAccessTokenCredentialRowSchema,
+  CachedBitbucketRepositorySchema,
+  CachedBitbucketRepositoryListSchema,
   BitbucketWorkspaceAccessTokenMetadataSchema,
   BitbucketWorkspaceWorkflowGrantMetadataSchema,
   NonEmptyBitbucketMetadataStringSchema,
@@ -33,6 +35,29 @@ const aadInput = {
 };
 
 describe('Bitbucket Workspace Access Token contract', () => {
+  it('validates the persisted Bitbucket repository cache row with a UUID id', () => {
+    const row = {
+      id: '123e4567-e89b-12d3-a456-426614174021',
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+      default_branch: 'main',
+    };
+
+    const nonUuidId = {
+      id: 'not-a-uuid',
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+    };
+    const withExtraKey = { ...row, unexpected: true };
+
+    expect(CachedBitbucketRepositorySchema.parse(row)).toEqual(row);
+    expect(CachedBitbucketRepositorySchema.safeParse(nonUuidId).success).toBe(false);
+    expect(CachedBitbucketRepositorySchema.safeParse(withExtraKey).success).toBe(false);
+    expect(CachedBitbucketRepositoryListSchema.safeParse([row]).success).toBe(true);
+  });
+
   it('requires the complete legacy Bitbucket OAuth credential profile', () => {
     const row = {
       id: 'credential-1',

@@ -6,6 +6,7 @@ import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositorySchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -46,12 +47,6 @@ const WorkspaceSlugSchema = z
   .max(255)
   .regex(/^[A-Za-z0-9_.-]+$/)
   .refine(value => value !== '.' && value !== '..');
-const CachedRepositorySchema = z
-  .object({
-    id: z.string().uuid(),
-    full_name: z.string().min(3).max(511),
-  })
-  .passthrough();
 
 type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
 
@@ -108,7 +103,7 @@ function repositoryIdentity(
   });
   if (!matched) return null;
 
-  const parsed = CachedRepositorySchema.safeParse(matched);
+  const parsed = CachedBitbucketRepositorySchema.safeParse(matched);
   if (!parsed.success) return null;
   const repository = parsed.data;
 

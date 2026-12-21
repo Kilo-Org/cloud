@@ -5,8 +5,20 @@ import type {
   BackgroundActivityInventory,
   BackgroundJob,
 } from '@kilocode/session-ingest-contracts';
+import type * as BackgroundActivityModule from '@kilocode/cloud-agent-sdk/background-activity';
 
 jest.mock('./CloudAgentProvider', () => ({ useManager: jest.fn() }));
+jest.mock('@kilocode/cloud-agent-sdk/background-activity', () => {
+  const actual = jest.requireActual<typeof BackgroundActivityModule>(
+    '@kilocode/cloud-agent-sdk/background-activity'
+  );
+  return {
+    ...actual,
+    selectBackgroundActivity: jest.fn(actual.selectBackgroundActivity),
+    backgroundActivityLabel: jest.fn(actual.backgroundActivityLabel),
+    backgroundActivitySummary: jest.fn(actual.backgroundActivitySummary),
+  };
+});
 jest.mock('@/components/ui/popover', () => {
   const stub =
     (slot: string) =>
@@ -19,6 +31,11 @@ jest.mock('@/components/ui/popover', () => {
   };
 });
 
+import {
+  backgroundActivityLabel,
+  backgroundActivitySummary,
+  selectBackgroundActivity,
+} from '@kilocode/cloud-agent-sdk/background-activity';
 import { BackgroundActivityStrip } from './BackgroundActivityStrip';
 
 const command = 'pnpm inventory --check';
@@ -124,5 +141,22 @@ describe('BackgroundActivityStrip shell rows', () => {
     expect(section.querySelectorAll('li')).toHaveLength(2);
     expect(commandOccurrences(section)).toBe(2);
     expect(section.querySelector('pre')).toBeNull();
+  });
+
+  it('selects background activity once per inventory and reuses it for label and summary', () => {
+    const select = jest.mocked(selectBackgroundActivity);
+    const label = jest.mocked(backgroundActivityLabel);
+    const summary = jest.mocked(backgroundActivitySummary);
+    select.mockClear();
+    label.mockClear();
+    summary.mockClear();
+
+    renderShells([shellJob('shell-1')]);
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(label).toHaveBeenCalled();
+    expect(summary).toHaveBeenCalled();
+    expect(label.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
+    expect(summary.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
   });
 });

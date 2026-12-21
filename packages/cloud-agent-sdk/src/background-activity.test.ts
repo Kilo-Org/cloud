@@ -6,7 +6,10 @@ import {
   serializeBackgroundActivityReads,
   type BackgroundActivityState,
 } from './background-activity';
-import type { BackgroundActivityInventory } from '@kilocode/session-ingest-contracts';
+import type {
+  BackgroundActivityInventory,
+  BackgroundJob,
+} from '@kilocode/session-ingest-contracts';
 import { cloudAgentId } from './test-helpers';
 
 const inventory: BackgroundActivityInventory = {
@@ -98,6 +101,86 @@ test('the compact summary pluralizes counts and names unknown status', () => {
   );
   expect(backgroundActivitySummary({ status: 'loading' })).toBe('Checking status');
   expect(backgroundActivitySummary({ status: 'unavailable' })).toBe('Status unavailable');
+});
+
+test('computes session ancestry once instead of walking per job and wait', () => {
+  let parentReads = 0;
+  const depth = 120;
+  const sessions = Array.from({ length: depth }, (_, index) => {
+    const id = `ses_${index}`;
+    if (index === 0) return { id };
+    const session: { id: string; title: string; parentID?: string } = {
+      id,
+      title: `Agent ${index}`,
+    };
+    Object.defineProperty(session, 'parentID', {
+      enumerable: true,
+      get() {
+        parentReads++;
+        return `ses_${index - 1}`;
+      },
+    });
+    return session;
+  });
+  const jobs: BackgroundJob[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `job_${index}`,
+    kind: 'subagent',
+    sessionID: 'ses_119',
+    childSessionID: 'ses_1',
+    agent: 'explore',
+    description: 'Inspect',
+    status: 'running',
+    time: { started: 1 },
+  }));
+  const value: BackgroundActivityInventory = {
+    sessionID: 'ses_0',
+    sessions,
+    jobs,
+    waits: Array.from({ length: 20 }, () => ({ sessionID: 'ses_119', kind: 'question' as const })),
+  };
+  const items = selectBackgroundActivity(value);
+  expect(items).toHaveLength(20);
+  expect(items.every(item => item.waiting)).toBe(true);
+  expect(parentReads).toBeLessThanOrEqual(depth);
+});
+
+test('handles session cycles, missing parents, and an omitted root session', () => {
+  const job = (id: string, sessionID: string): BackgroundJob => ({
+    id,
+    kind: 'shell',
+    sessionID,
+    shellID: `sh_${id}`,
+    command: 'sleep 1',
+    status: 'running',
+    time: { started: 1 },
+  });
+  const cyclic: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [
+      { id: 'ses_root' },
+      { id: 'ses_a', parentID: 'ses_b', title: 'A' },
+      { id: 'ses_b', parentID: 'ses_a', title: 'B' },
+      { id: 'ses_leaf', parentID: 'ses_a', title: 'Leaf' },
+      { id: 'ses_orphan', parentID: 'ses_missing', title: 'Orphan' },
+    ],
+    jobs: [job('job_leaf', 'ses_leaf'), job('job_cycle', 'ses_b'), job('job_orphan', 'ses_orphan')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(cyclic)).toEqual([]);
+  const omittedRoot: BackgroundActivityInventory = {
+    sessionID: 'ses_root',
+    sessions: [{ id: 'ses_child', parentID: 'ses_root', title: 'Child' }],
+    jobs: [job('job_child', 'ses_child')],
+    waits: [],
+  };
+  expect(selectBackgroundActivity(omittedRoot)).toEqual([
+    expect.objectContaining({
+      id: 'job_child',
+      descendant: true,
+      parentLabel: 'Child',
+      waiting: false,
+    }),
+  ]);
 });
 
 test('switching back waits for the old request, then makes a fresh read instead of reusing its inventory', async () => {

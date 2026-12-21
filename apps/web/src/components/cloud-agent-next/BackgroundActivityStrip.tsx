@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { Activity, ChevronUp } from 'lucide-react';
 import {
@@ -109,7 +109,8 @@ export function BackgroundActivityStrip({
   onRetry: () => void;
   onOpenChildSession: OpenChildSession;
 }) {
-  const items = state.status === 'current' ? selectBackgroundActivity(state.inventory) : [];
+  const inventory = state.status === 'current' ? state.inventory : null;
+  const items = useMemo(() => (inventory ? selectBackgroundActivity(inventory) : []), [inventory]);
   const needed = state.status !== 'inactive' && (state.status !== 'current' || items.length > 0);
   const [appeared, setAppeared] = useState(false);
   const [open, setOpen] = useState(false);
@@ -125,7 +126,7 @@ export function BackgroundActivityStrip({
     return () => clearTimeout(timer);
   }, [needed]);
   const visible = needed && (appeared || state.status === 'unavailable');
-  const label = backgroundActivityLabel(state);
+  const label = backgroundActivityLabel(state, items);
   const announcement =
     state.status === 'current'
       ? items.length
@@ -156,7 +157,7 @@ export function BackgroundActivityStrip({
               title={label}
             >
               <Activity className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{backgroundActivitySummary(state)}</span>
+              <span>{backgroundActivitySummary(state, items)}</span>
               <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
             </button>
           </PopoverTrigger>

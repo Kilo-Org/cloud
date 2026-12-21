@@ -1946,11 +1946,7 @@ describe('logMicrodollarUsage', () => {
       const usage = await db.query.microdollar_usage.findFirst({
         where: eq(microdollar_usage.id, result.usageId),
       });
-      expect(metadata).toMatchObject({
-        ...routingUsage,
-        routing_candidates: null,
-        parent_session_id: 'ses_parent',
-      });
+      expect(metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
       // The pick and the served model stay distinct: the answer came from the fallback.
       expect(usage?.model).toBe('deepseek/served-fallback');
       expect(usage?.cost).toBe(usageStats.cost_mUsd);
@@ -2049,11 +2045,7 @@ describe('logMicrodollarUsage', () => {
           where: eq(microdollar_usage.id, result.usageId),
         });
         // The outcome is the route the gateway dispatched; the upstream error does not erase it.
-        expect(metadata).toMatchObject({
-          ...routingUsage,
-          routing_candidates: null,
-          parent_session_id: 'ses_parent',
-        });
+        expect(metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
         expect(usage).toMatchObject({ has_error: true, input_tokens: inputTokens, cost: 0 });
       }
     );
@@ -2601,7 +2593,7 @@ describe('logMicrodollarUsage', () => {
     expect(memberUsage?.microdollarUsage).toBe(300);
   });
 
-  test('persists routing scalars but never candidate lists, including on redelivery', async () => {
+  test('persists nullable routing snapshots and bounded candidates without changing billing or redelivery', async () => {
     const user = await insertTestUser({
       id: 'test-routing-report-user',
       microdollars_used: 0,
@@ -2661,10 +2653,7 @@ describe('logMicrodollarUsage', () => {
       await insertUsageRecord(core, metadata);
       await insertUsageRecord(core, metadata);
       const stored = await readRoutingMetadata(core.id);
-      expect(stored).toMatchObject({
-        ...RoutingUsageMetadataSchema.parse(fields),
-        routing_candidates: null,
-      });
+      expect(stored).toMatchObject(RoutingUsageMetadataSchema.parse(fields));
     }
     expect((await findUserById(user.id))?.microdollars_used).toBe(3500);
   });

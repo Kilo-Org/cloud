@@ -87,7 +87,8 @@ describe('routing usage metadata migration', () => {
     );
     expect(writer).not.toContain('metadataFields.sticky');
     for (const name of Object.keys(fields)) {
-      if (name === 'routing_candidates') expect(writer).not.toContain('routing_candidates,');
+      if (name === 'routing_candidates')
+        expect(writer).toContain('JSON.stringify(routingCandidates)}::jsonb');
       else if (lookupColumns[name]) expect(writer).toContain('routingKeys.' + name);
       else expect(writer).toContain('${metadataFields.' + name + ' ?? null}');
     }

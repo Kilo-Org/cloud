@@ -7865,7 +7865,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         routing_outcome: 1,
       });
 
-      // Both accounting paths still receive the ranking for coverage diagnostics.
+      // Both accounting paths persist the same ranking and its pre-cap count.
       const { metadata } = await toInsertableDbUsageRecord(
         {
           messageId: 'gen-routing',
@@ -7891,6 +7891,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(metadata).toMatchObject({
         fresh_pick_mode: 2,
         routing_candidates: candidates,
+        routing_candidate_count: 12,
         classification_source: 1,
         picked_model: PICK,
         routing_outcome: 1,

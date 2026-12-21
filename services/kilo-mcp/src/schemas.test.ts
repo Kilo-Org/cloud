@@ -22,14 +22,33 @@ describe('jsonRpcEnvelopeSchema', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('accepts a numeric id, a null id, and a missing id', () => {
-    expect(jsonRpcEnvelopeSchema.safeParse({ id: 7, method: 'ping' }).success).toBe(true);
-    expect(jsonRpcEnvelopeSchema.safeParse({ id: null, method: 'ping' }).success).toBe(true);
-    expect(jsonRpcEnvelopeSchema.safeParse({ method: 'ping' }).success).toBe(true);
+  it('accepts an integer id and a missing id (notification), and rejects null/float id or non-2.0 jsonrpc', () => {
+    expect(jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: 7, method: 'ping' }).success).toBe(
+      true
+    );
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', method: 'notifications/initialized' })
+        .success
+    ).toBe(true);
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: null, method: 'ping' }).success
+    ).toBe(false);
+    expect(
+      jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '2.0', id: 1.5, method: 'ping' }).success
+    ).toBe(false);
+    expect(jsonRpcEnvelopeSchema.safeParse({ id: 7, method: 'ping' }).success).toBe(false);
+    expect(jsonRpcEnvelopeSchema.safeParse({ jsonrpc: '1.0', id: 7, method: 'ping' }).success).toBe(
+      false
+    );
   });
 
   it('keeps unknown top-level fields', () => {
-    const parsed = jsonRpcEnvelopeSchema.safeParse({ method: 'ping', extra: true });
+    const parsed = jsonRpcEnvelopeSchema.safeParse({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      extra: true,
+    });
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data['extra']).toBe(true);
   });

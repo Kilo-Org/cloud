@@ -1035,6 +1035,13 @@ export async function callCatalogEndpoint(options: {
  * request is claimed by `submit_otp` after the user's authenticator code
  * verifies, and only then does `executeProtectedCall` run it.
  */
+export type ProtectedCallPendingPayload = {
+  status: 'otp_required';
+  request_id: string;
+  expires_at: string;
+  message: string;
+};
+
 export async function requestProtectedCall(options: {
   catalog: Catalog;
   path: string;
@@ -1043,7 +1050,7 @@ export async function requestProtectedCall(options: {
   requests?: ProtectedRequestsApi;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ text: string; truncated: boolean }> {
+}): Promise<{ text: string; truncated: boolean; structuredContent: ProtectedCallPendingPayload }> {
   const { catalog, path, input, auth, requests } = options;
   assertScopedCall(auth, path, input);
   const row = catalogRowFor(catalog, path);
@@ -1097,17 +1104,19 @@ export async function requestProtectedCall(options: {
   }
   const { id, expiresAt } = created;
 
+  const payload: ProtectedCallPendingPayload = {
+    status: 'otp_required',
+    request_id: id,
+    expires_at: expiresAt,
+    message:
+      'Approval required: ask the user to read the current code from their authenticator app, then call submit_otp with this request_id and that code. The request expires at ' +
+      expiresAt +
+      '.',
+  };
   return {
-    text: JSON.stringify({
-      status: 'otp_required',
-      request_id: id,
-      expires_at: expiresAt,
-      message:
-        'Approval required: ask the user to read the current code from their authenticator app, then call submit_otp with this request_id and that code. The request expires at ' +
-        expiresAt +
-        '.',
-    }),
+    text: JSON.stringify(payload),
     truncated: false,
+    structuredContent: payload,
   };
 }
 

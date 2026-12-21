@@ -66,6 +66,14 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
           type: 'streamable-http',
           url: 'https://mcp.kiloapps.io/mcp',
           supportedProtocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS_ORDERED],
+          headers: [
+            {
+              name: 'x-kilocode-organizationid',
+              description: 'Optional Kilo organization UUID to scope requests to an organization.',
+              isRequired: false,
+              isSecret: false,
+            },
+          ],
         },
       ],
     });

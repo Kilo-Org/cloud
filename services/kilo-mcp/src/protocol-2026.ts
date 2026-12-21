@@ -264,7 +264,93 @@ function expectedMcpName(method: string, params: unknown): string | undefined {
   if (method === 'resources/read') {
     return typeof params['uri'] === 'string' ? params['uri'] : undefined;
   }
+  if (method === 'tasks/get' || method === 'tasks/update' || method === 'tasks/cancel') {
+    return typeof params['taskId'] === 'string' ? params['taskId'] : undefined;
+  }
   return undefined;
+}
+
+function isLocalhostHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized === '::1'
+  );
+}
+
+function extractHostHeaderHostname(hostHeader: string): string | null {
+  const trimmed = hostHeader.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate `Host` and `Origin` headers to prevent DNS rebinding attacks per
+ * MCP Streamable HTTP Transport § Security & Endpoint.
+ *
+ * - On localhost servers (`localhost`, `127.0.0.1`, `[::1]`): any non-localhost
+ *   `Host` or `Origin` header is rejected with HTTP 403 Forbidden.
+ * - On remote HTTPS servers: `Host` (when explicitly supplied) must match the
+ *   serving hostname, and any present `Origin` must be a well-formed `https:`
+ *   origin or a localhost `http:` origin (supporting browser MCP clients and
+ *   local dev tools like MCP Inspector while rejecting `null`, non-HTTP(S),
+ *   and remote cleartext `http:` origins).
+ */
+export function validateOriginAndHost(request: Request): string | null {
+  const url = new URL(request.url);
+  const servingLocalhost = isLocalhostHostname(url.hostname);
+
+  const rawHost = request.headers.get('Host');
+  if (rawHost !== null) {
+    const hostHostname = extractHostHeaderHostname(rawHost);
+    if (hostHostname === null) {
+      return 'Invalid Host header.';
+    }
+    if (servingLocalhost) {
+      if (!isLocalhostHostname(hostHostname)) {
+        return 'Forbidden Host header for localhost MCP server.';
+      }
+    } else if (hostHostname !== url.hostname.toLowerCase()) {
+      return 'Host header does not match target MCP server.';
+    }
+  }
+
+  const rawOrigin = request.headers.get('Origin');
+  if (rawOrigin !== null) {
+    const trimmedOrigin = rawOrigin.trim();
+    if (!trimmedOrigin || trimmedOrigin.toLowerCase() === 'null') {
+      return 'Forbidden Origin header.';
+    }
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(trimmedOrigin);
+    } catch {
+      return 'Invalid Origin header.';
+    }
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return 'Forbidden Origin scheme.';
+    }
+    const originIsLocalhost = isLocalhostHostname(parsedOrigin.hostname);
+    if (servingLocalhost) {
+      if (!originIsLocalhost) {
+        return 'Forbidden cross-origin request to localhost MCP server.';
+      }
+    } else if (
+      url.protocol === 'https:' &&
+      parsedOrigin.protocol !== 'https:' &&
+      !originIsLocalhost
+    ) {
+      return 'Forbidden insecure Origin for HTTPS MCP server.';
+    }
+  }
+
+  return null;
 }
 
 /**

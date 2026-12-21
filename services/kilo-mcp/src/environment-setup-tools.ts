@@ -29,42 +29,49 @@ export const ENVIRONMENT_SETUP_INSTRUCTIONS =
 export const environmentSetupOperations = [
   {
     name: 'get_environment_draft',
+    title: 'Get Environment Draft',
     procedure: 'getDraft',
     description:
       'Read the draft environment, optional user guidance, script, variable keys, limits, secret requests, and verification. Never returns secret values. Call first and after each follow-up.',
   },
   {
     name: 'update_environment_draft',
+    title: 'Update Environment Draft',
     procedure: 'updateDraft',
     description:
       'Save changes to the draft. Pass expectedRevision from get_environment_draft. script replaces the setup script (one Bash script, at most 16,000 characters; empty string removes it). plainVars replaces all plain variables. secrets adds or deletes secrets you generated yourself; never put user-owned credentials here. sandboxAllocation must be offered. Leave the network policy and hosts unchanged. Any change invalidates earlier verifications.',
   },
   {
     name: 'request_environment_secrets',
+    title: 'Request Environment Secrets',
     procedure: 'requestSecrets',
     description:
       'Ask the user for credentials you cannot generate. For each key give a reason and where the repository uses it (repoFullName, path, line). The user enters values in the environment editor, not in chat. After calling, end your turn and wait for the follow-up message. Never ask for secret values in chat.',
   },
   {
     name: 'verify_environment_draft',
+    title: 'Verify Environment Draft',
     procedure: 'startVerification',
     description:
       'Run setup from scratch in a fresh sandbox, then run your checks (name, command, expected result). You receive results as a message; call report_verification_results. Fix failures in this setup session before retrying.',
   },
   {
     name: 'report_verification_results',
+    title: 'Report Verification Results',
     procedure: 'recordVerification',
     description:
       'Record the results the verification session reported, for the given childSessionId. The platform adds the facts it observed (setup outcome, revision, duration, network mode) and returns whether the completion gate passes and what is missing.',
   },
   {
     name: 'complete_environment_setup',
+    title: 'Complete Environment Setup',
     procedure: 'complete',
     description:
       'Finish the run with a short summary for the user. The platform checks the completion gate and then publishes the environment automatically, or asks the user to resolve a conflict. If the gate fails, the error says what is missing.',
   },
   {
     name: 'fail_environment_setup',
+    title: 'Fail Environment Setup',
     procedure: 'fail',
     description:
       'Stop the run with a specific reason when the requirements cannot be met in a Cloud Agent sandbox or under the current network policy.',
@@ -114,6 +121,7 @@ export function environmentSetupTools(authority: CloudAgentAuthority) {
   if (!authority.environmentSetup) return [];
   return environmentSetupOperations.map(operation => ({
     name: operation.name,
+    title: operation.title,
     description: operation.description,
     inputSchema: setupToolInputSchema(authority, operation.procedure),
     annotations: {

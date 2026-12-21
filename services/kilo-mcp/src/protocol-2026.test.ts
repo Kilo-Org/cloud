@@ -239,7 +239,7 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     });
 
     // Unknown method on 2026-07-28 returns HTTP 404 + JSON-RPC -32601
-    const unknownMethod = await handler(modernRequest('prompts/list'), AUTH);
+    const unknownMethod = await handler(modernRequest('nonexistent/method'), AUTH);
     expect(unknownMethod.status).toBe(404);
     expect(((await unknownMethod.json()) as { error: { code: number } }).error.code).toBe(-32601);
 
@@ -490,9 +490,27 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     );
     expect(matchingVersionOmitted.status).toBe(200);
 
-    // Notifications still return 202 Accepted with an empty body.
+    // Notifications with a mismatched Mcp-Method header are rejected (-32020),
+    // while valid notifications without an id return 202 Accepted.
+    const mismatchedNotification = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Method': 'tools/list' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+      }),
+      AUTH
+    );
+    expect(mismatchedNotification.status).toBe(400);
+    expect(((await mismatchedNotification.json()) as { error: { code: number } }).error.code).toBe(
+      HEADER_MISMATCH_ERROR_CODE
+    );
+
     const notification = await handler(
-      legacyRequest('notifications/cancelled', {}, { 'Mcp-Method': 'tools/list' }, null),
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Method': 'notifications/cancelled' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+      }),
       AUTH
     );
     expect(notification.status).toBe(202);

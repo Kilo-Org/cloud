@@ -8,6 +8,12 @@ import {
   RELATED_TASK_META_KEY,
   TASKS_EXTENSION_ID,
 } from './tasks';
+import {
+  META_CLIENT_CAPABILITIES,
+  META_CLIENT_INFO,
+  META_PROTOCOL_VERSION,
+  MODERN_PROTOCOL_VERSION,
+} from './protocol-2026';
 import type { Catalog, ForwardedAuth } from './types';
 
 const CATALOG = catalogJson as Catalog;
@@ -959,5 +965,253 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       expect(abortedTask.status).toBe('cancelled');
       expect(abortedTask.statusMessage).toBe(expectedMsg);
     }
+  });
+
+  it('implements SEP-2663 wire shapes on 2026-07-28 (empty capability, Mcp-Name=taskId, DetailedTask inlined result/error/inputRequests, tasks/update, tasks/cancel ack, CreateTaskResult)', async () => {
+    const answered: Array<Record<string, unknown>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        const arg = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          cloudAgentSessionId?: string;
+        };
+        if (arg.cloudAgentSessionId === CHILD_ID_1) {
+          return Response.json({
+            result: { data: realGetSessionPayload(CHILD_ID_1, MSG_ID_1, null, { title: 'Done' }) },
+          });
+        }
+        if (arg.cloudAgentSessionId === CHILD_ID_2) {
+          return Response.json({
+            result: {
+              data: realGetSessionPayload(CHILD_ID_2, MSG_ID_2, 'running', { title: 'Asking' }),
+            },
+          });
+        }
+        if (arg.cloudAgentSessionId === CHILD_ID_3) {
+          return Response.json({
+            result: {
+              data: realGetSessionPayload(CHILD_ID_3, MSG_ID_3, null, { title: 'Failed' }),
+            },
+          });
+        }
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        const arg = JSON.parse(url.searchParams.get('input') ?? '{}') as {
+          cloudAgentSessionId?: string;
+        };
+        if (arg.cloudAgentSessionId === CHILD_ID_1) {
+          return Response.json({
+            result: {
+              data: realMessageResultPayload(CHILD_ID_1, MSG_ID_1, 'completed', {
+                assistantText: 'All tests passed.',
+              }),
+            },
+          });
+        }
+        if (arg.cloudAgentSessionId === CHILD_ID_2) {
+          return Response.json({
+            result: { data: realMessageResultPayload(CHILD_ID_2, MSG_ID_2, 'running') },
+          });
+        }
+        if (arg.cloudAgentSessionId === CHILD_ID_3) {
+          return Response.json({
+            result: {
+              data: realMessageResultPayload(CHILD_ID_3, MSG_ID_3, 'failed', {
+                failure: { stage: 'sandbox', code: 'OOM', retryable: false },
+              }),
+            },
+          });
+        }
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getPendingInteractions') {
+        return Response.json({
+          result: {
+            data: {
+              interactions: [
+                {
+                  requestId: 'q_req_1',
+                  questions: [{ header: 'Deploy', question: 'Deploy to staging?' }],
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.answerQuestion') {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        answered.push(JSON.parse(rawBody) as Record<string, unknown>);
+        return Response.json({ result: { data: { ok: true } } });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.interruptSession') {
+        return Response.json({ result: { data: { success: true, message: 'Stopped.' } } });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.prepareSession') {
+        return Response.json({
+          result: { data: { cloudAgentSessionId: CHILD_ID_2, status: 'queued' } },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+
+    const modern = (
+      method: string,
+      params: Record<string, unknown> = {},
+      extraHeaders: Record<string, string> = {},
+      clientCaps: Record<string, unknown> = { extensions: { [TASKS_EXTENSION_ID]: {} } }
+    ) =>
+      handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+            'Mcp-Method': method,
+            ...extraHeaders,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method,
+            params: {
+              ...params,
+              _meta: {
+                [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+                [META_CLIENT_INFO]: { name: 'modern-tasks-client', version: '1.0.0' },
+                [META_CLIENT_CAPABILITIES]: clientCaps,
+              },
+            },
+          }),
+        }),
+        CHILD_AUTH
+      );
+
+    // 1. server/discover advertises empty {} for SEP-2663
+    const disc = (await (await modern('server/discover')).json()) as {
+      result: { capabilities: { extensions: Record<string, unknown> } };
+    };
+    expect(disc.result.capabilities.extensions[TASKS_EXTENSION_ID]).toEqual({});
+
+    // 2. tasks/list and tasks/result return 404 -32601 in 2026-07-28
+    const listRes = await modern('tasks/list');
+    expect(listRes.status).toBe(404);
+    expect(((await listRes.json()) as { error: { code: number } }).error.code).toBe(-32601);
+    const resultRes = await modern('tasks/result', { taskId: CHILD_ID_1 });
+    expect(resultRes.status).toBe(404);
+    expect(((await resultRes.json()) as { error: { code: number } }).error.code).toBe(-32601);
+
+    // 3. tasks/get requires Mcp-Name == taskId and inlines completed result + ttlMs
+    const missingName = await modern('tasks/get', { taskId: CHILD_ID_1 });
+    expect(missingName.status).toBe(400);
+    expect(((await missingName.json()) as { error: { code: number } }).error.code).toBe(-32020);
+
+    const completed = (await (
+      await modern('tasks/get', { taskId: CHILD_ID_1 }, { 'Mcp-Name': CHILD_ID_1 })
+    ).json()) as {
+      result: {
+        resultType: string;
+        taskId: string;
+        status: string;
+        ttlMs: number | null;
+        createdAt: string;
+        lastUpdatedAt: string;
+        result: { content: Array<{ text: string }> };
+      };
+    };
+    expect(completed.result).toMatchObject({
+      resultType: 'complete',
+      taskId: CHILD_ID_1,
+      status: 'completed',
+      ttlMs: null,
+      result: { content: [{ type: 'text', text: 'All tests passed.' }] },
+    });
+    expect(completed.result.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(completed.result.lastUpdatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // 4. failed task inlines JSON-RPC error object
+    const failed = (await (
+      await modern('tasks/get', { taskId: CHILD_ID_3 }, { 'Mcp-Name': CHILD_ID_3 })
+    ).json()) as {
+      result: { status: string; error: { code: number; message: string } };
+    };
+    expect(failed.result.status).toBe('failed');
+    expect(failed.result.error.code).toBe(-32603);
+    expect(failed.result.error.message).toContain('sandbox: OOM');
+
+    // 5. working child with pending questions surfaces status: 'input_required' + inputRequests
+    const waiting = (await (
+      await modern('tasks/get', { taskId: CHILD_ID_2 }, { 'Mcp-Name': CHILD_ID_2 })
+    ).json()) as {
+      result: {
+        status: string;
+        pollIntervalMs: number;
+        inputRequests: Record<string, { method: string }>;
+      };
+    };
+    expect(waiting.result.status).toBe('input_required');
+    expect(waiting.result.pollIntervalMs).toBe(5000);
+    expect(waiting.result.inputRequests['q_req_1']?.method).toBe('elicitation/create');
+
+    // 6. tasks/update answers pending question and ignores unknown keys, returning empty ack
+    const updated = (await (
+      await modern(
+        'tasks/update',
+        {
+          taskId: CHILD_ID_2,
+          inputResponses: {
+            q_req_1: { action: 'accept', content: { q_0: 'Yes' } },
+            stale_key: { action: 'accept', content: { q_0: 'Ignored' } },
+          },
+        },
+        { 'Mcp-Name': CHILD_ID_2 }
+      )
+    ).json()) as { result: { resultType: string } };
+    expect(updated.result.resultType).toBe('complete');
+    expect(answered).toHaveLength(1);
+    expect(answered[0]).toMatchObject({
+      sessionId: CHILD_ID_2,
+      questionId: 'q_req_1',
+      answers: [['Yes']],
+    });
+
+    // 7. tasks/cancel returns empty ack in 2026-07-28
+    const cancelled = (await (
+      await modern('tasks/cancel', { taskId: CHILD_ID_2 }, { 'Mcp-Name': CHILD_ID_2 })
+    ).json()) as { result: { resultType: string; status?: string } };
+    expect(cancelled.result.resultType).toBe('complete');
+    expect(cancelled.result.status).toBeUndefined();
+
+    // 8. spawn_session returns CreateTaskResult (resultType: 'task') when client declares tasks extension
+    const spawned = (await (
+      await modern(
+        'tools/call',
+        {
+          name: 'spawn_session',
+          arguments: {
+            githubRepo: 'Kilo-Org/cloud',
+            model: 'anthropic/claude-opus-5-5',
+            mode: 'code',
+            prompt: 'Run tests',
+            operationKey: '77777777-7777-4777-8777-777777777777',
+          },
+        },
+        { 'Mcp-Name': 'spawn_session' }
+      )
+    ).json()) as {
+      result: { resultType: string; taskId: string; status: string; ttlMs: number | null };
+    };
+    expect(spawned.result).toMatchObject({
+      resultType: 'task',
+      taskId: CHILD_ID_2,
+      status: 'working',
+      ttlMs: null,
+    });
   });
 });

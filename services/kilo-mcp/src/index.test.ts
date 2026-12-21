@@ -274,12 +274,105 @@ describe('routing and transport', () => {
     expect(response.headers.get('Access-Control-Expose-Headers')).toContain('Mcp-Session-Id');
   });
 
-  it('is stateless POST-only: GET /mcp is 405', async () => {
+  it('is stateless POST-only: GET /mcp is 405 with RFC 9110 Allow header', async () => {
     const response = await makeHandler()(
       new Request('https://kilo-mcp.test/mcp', { method: 'GET' }),
       AUTH
     );
     expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('POST, OPTIONS');
+  });
+
+  it('enforces Host and Origin DNS-rebinding protection (403 on invalid localhost or insecure origins)', async () => {
+    const handler = makeHandler();
+    const validBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    const evilHost = await handler(
+      new Request('http://127.0.0.1:8815/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'evil.example.com',
+          Origin: 'http://evil.example.com',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(evilHost.status).toBe(403);
+
+    const evilOriginLocalhost = await handler(
+      new Request('http://localhost:8815/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://attacker.example',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(evilOriginLocalhost.status).toBe(403);
+
+    const nullOrigin = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'null' },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(nullOrigin.status).toBe(403);
+
+    const insecureRemoteOrigin = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example.com' },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(insecureRemoteOrigin.status).toBe(403);
+
+    const okLocalhost = await handler(
+      new Request('http://127.0.0.1:8815/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: '127.0.0.1:8815',
+          Origin: 'http://127.0.0.1:8815',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(okLocalhost.status).toBe(200);
+
+    const okHttpsOrigin = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.kilo.ai' },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(okHttpsOrigin.status).toBe(200);
+  });
+
+  it('rejects notifications with a mismatched SEP-2243 Mcp-Method header', async () => {
+    const response = await makeHandler()(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Mcp-Method': 'tools/call',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      }),
+      AUTH
+    );
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: { code: number } }).error.code).toBe(-32020);
   });
 
   it('rejects a parse error and a batch request', async () => {
@@ -312,7 +405,7 @@ describe('routing and transport', () => {
   });
 
   it('rejects unknown methods with -32601', async () => {
-    const { json } = await rpcResult({ jsonrpc: '2.0', id: 7, method: 'prompts/list' });
+    const { json } = await rpcResult({ jsonrpc: '2.0', id: 7, method: 'nonexistent/method' });
     expect((json as { error: { code: number } }).error.code).toBe(-32601);
     expect((json as { id: number }).id).toBe(7);
   });
@@ -332,6 +425,23 @@ describe('JSON-RPC envelope validation (zod)', () => {
   it('rejects an empty or non-string method', async () => {
     const empty = await rpcResult({ jsonrpc: '2.0', id: 6, method: '   ' });
     expect((empty.json as { error: { code: number } }).error.code).toBe(-32600);
+  });
+
+  it('requires jsonrpc "2.0" and non-null string/integer id on requests', async () => {
+    const wrongVersion = await rpcResult({ jsonrpc: '1.0', id: 1, method: 'ping' });
+    expect((wrongVersion.json as { error: { code: number } }).error.code).toBe(-32600);
+
+    const missingVersion = await rpcResult({ id: 2, method: 'ping' });
+    expect((missingVersion.json as { error: { code: number } }).error.code).toBe(-32600);
+
+    const nullId = await rpcResult({ jsonrpc: '2.0', id: null, method: 'ping' });
+    expect((nullId.json as { error: { code: number } }).error.code).toBe(-32600);
+
+    const floatId = await rpcResult({ jsonrpc: '2.0', id: 1.5, method: 'ping' });
+    expect((floatId.json as { error: { code: number } }).error.code).toBe(-32600);
+
+    const missingId = await rpcResult({ jsonrpc: '2.0', method: 'ping' });
+    expect((missingId.json as { error: { code: number } }).error.code).toBe(-32600);
   });
 });
 

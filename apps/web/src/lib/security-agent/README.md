@@ -44,22 +44,43 @@ This module implements the first phase of the agentic security reviews feature:
 ## File Structure
 
 ```
-src/lib/security-reviews/
+src/lib/security-agent/
 ├── README.md                 # This file
 ├── core/
+│   ├── constants.ts          # Shared constants
+│   ├── enums.ts              # Shared enums
+│   ├── error-classification.ts
+│   ├── error-display.ts
+│   ├── schemas.ts            # Validation schemas
 │   └── types.ts              # TypeScript types, SLA helpers
 ├── db/
+│   ├── dashboard-stats.ts    # Dashboard aggregates
+│   ├── security-analysis.ts  # Analysis reservations and state
+│   ├── security-audit-report.ts
+│   ├── security-commands.ts  # Security command/ledger records
+│   ├── security-config.ts    # Wrapper for agent_configs (SLA settings)
 │   ├── security-findings.ts  # CRUD for security_findings table
-│   └── security-config.ts    # Wrapper for agent_configs (SLA settings)
+│   └── security-remediation.ts
 ├── github/
 │   ├── dependabot-api.ts     # Fetch Dependabot alerts from GitHub API
 │   └── permissions.ts        # Check GitHub App permissions
 ├── parsers/
-│   ├── dependabot-parser.ts  # Parse Dependabot API response
-│   └── dependabot-parser.test.ts
+│   └── dependabot-parser.ts  # Parse Dependabot API response
+├── router/
+│   └── shared-handlers.ts    # Shared tRPC procedure handlers
 └── services/
-    └── sync-service.ts       # Orchestrate sync operations
+    ├── analysis-service.ts
+    ├── audit-log-service.ts
+    ├── auto-dismiss-service.ts
+    ├── extraction-service.ts
+    ├── manual-*.ts           # Worker request clients
+    ├── security-sync-worker-client.ts
+    ├── security-worker-request.ts
+    ├── structured-output.ts
+    └── triage-service.ts
 ```
+
+The scheduled sync worker lives in `services/security-sync/`.
 
 ---
 
@@ -68,7 +89,7 @@ src/lib/security-reviews/
 ### 1. Types (`core/types.ts`)
 
 - `SecurityReviewOwner` - Owner type (user or organization)
-- `SecurityReviewAgentConfig` - SLA configuration stored in `agent_configs`
+- `SecurityAgentConfig` - SLA and analysis configuration stored in `agent_configs`
 - `ParsedSecurityFinding` - Normalized finding from any source
 - `SyncResult` - Result of sync operations
 - Helper functions: `getSlaForSeverity()`, `calculateSlaDueAt()`
@@ -84,10 +105,11 @@ src/lib/security-reviews/
 
 #### `db/security-config.ts`
 
-- `getSecurityReviewConfig()` - Get SLA config from `agent_configs`
-- `upsertSecurityReviewConfig()` - Save SLA config
-- `setSecurityReviewEnabled()` - Enable/disable security reviews
-- `getSecurityReviewConfigWithStatus()` - Get config with enabled status
+- `getSecurityAgentConfig()` - Get config from `agent_configs`
+- `getSecurityAgentConfigWithStatus()` - Get config with enabled status
+- `saveSecurityAgentConfigWithRevision()` - Save config with compare-and-set revision checks
+- `setSecurityAgentEnabled()` - Enable/disable security reviews
+- `isSecurityAgentEnabled()` - Check whether security reviews are enabled
 
 ### 3. GitHub Integration
 
@@ -109,29 +131,54 @@ src/lib/security-reviews/
 - `parseDependabotAlerts()` - Convert array of alerts
 - Maps Dependabot states to our status: `open` → `open`, `fixed` → `fixed`, `dismissed`/`auto_dismissed` → `ignored`
 
-### 5. Sync Service (`services/sync-service.ts`)
+### 5. Sync Worker (`services/security-sync`)
 
-- `syncDependabotAlertsForRepo()` - Sync alerts for a single repository
-- `syncAllReposForOwner()` - Sync all repos for an owner
-- `getEnabledSecurityReviewConfigs()` - Get all enabled configs with integrations
-- `runFullSync()` - Full sync for all enabled configurations (used by cron)
+- `syncOwner()` - Sync the configured repositories for an owner into findings
+- Queue consumers handle manual sync and dismissal messages
+- `scheduled()` dispatches sync messages and runs the notification sweep
 
 ---
 
 ## API Endpoints
 
-### tRPC Router (`src/routers/security-reviews-router.ts`)
+### tRPC Routers
+
+- `apps/web/src/routers/security-agent-router.ts` exposes the personal
+  `securityAgent` namespace.
+- `apps/web/src/routers/organizations/organization-security-agent-router.ts`
+  exposes the organization `organizations.securityAgent` namespace.
+
+Both routers expose the same procedures, with organization procedures taking an
+`organizationId` input:
 
 | Procedure | Type | Description |
 |---|---|---|
+| `trackUiInteraction` | Mutation | Record a UI interaction for tracking |
 | `getPermissionStatus` | Query | Check if GitHub App has `vulnerability_alerts` permission |
-| `getConfig` | Query | Get SLA configuration |
-| `saveConfig` | Mutation | Save SLA configuration |
+| `getConfig` | Query | Get security agent configuration |
+| `saveConfig` | Mutation | Save security agent configuration |
 | `setEnabled` | Mutation | Enable/disable security reviews |
+| `getRepositories` | Query | List repositories available for syncing |
 | `listFindings` | Query | List findings with filters |
 | `getFinding` | Query | Get single finding by ID |
 | `getStats` | Query | Get summary statistics |
+| `getDashboardStats` | Query | Get dashboard statistics |
+| `getLastSyncTime` | Query | Get the last sync time |
 | `triggerSync` | Mutation | **Manual trigger** to sync a specific repository |
+| `dismissFinding` | Mutation | Dismiss a finding |
+| `startAnalysis` | Mutation | Start AI analysis for a finding |
+| `startRemediation` | Mutation | Start remediation for a finding |
+| `retryRemediation` | Mutation | Retry a failed remediation |
+| `cancelRemediation` | Mutation | Cancel an in-progress remediation |
+| `getAnalysis` | Query | Get finding analysis |
+| `getCommandStatus` | Query | Get a command status |
+| `getCommandStatuses` | Query | Get multiple command statuses |
+| `listActiveCommands` | Query | List active security commands |
+| `getOrphanedRepositories` | Query | List repositories with findings but no integration |
+| `deleteFindingsByRepository` | Mutation | Delete findings for a repository |
+| `getAutoDismissEligible` | Query | Count findings eligible for auto-dismiss |
+| `autoDismissEligible` | Mutation | Auto-dismiss eligible findings |
+| `getAuditReport` | Query | Generate a security audit report |
 
 ### Automated Sync Worker (`services/security-sync`)
 
@@ -230,7 +277,7 @@ When permission is missing:
 
 ```typescript
 // Trigger sync for a specific repository
-await trpc.securityReviews.triggerSync.mutate({
+await trpc.securityAgent.triggerSync.mutate({
   repoFullName: 'owner/repo',
 });
 ```

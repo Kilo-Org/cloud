@@ -1,7 +1,21 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { NODE_RUNTIME_TEST_FILES, WORKERS_UNIT_TEST_FILES } from './test/vitest-suites';
 
+/** Workers-runtime unit tests that are also pure route tests and run in the Node unit project. */
+const NODE_COMPATIBLE_WORKERS_UNIT_TEST_FILES: readonly string[] = [
+  'test/unit/native-signin.test.ts',
+  'test/unit/signin-native-scope.test.ts',
+];
+
 export default defineConfig({
+  resolve: {
+    alias: {
+      'cloudflare:workers': fileURLToPath(
+        new URL('./test/node-cloudflare-workers.ts', import.meta.url).href
+      ),
+    },
+  },
   test: {
     // `pnpm test` runs the unit, repo and script projects, which need no database.
     projects: [
@@ -12,7 +26,9 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: ['test/unit/**/*.test.ts', ...NODE_RUNTIME_TEST_FILES],
-          exclude: [...WORKERS_UNIT_TEST_FILES],
+          exclude: WORKERS_UNIT_TEST_FILES.filter(
+            file => !NODE_COMPATIBLE_WORKERS_UNIT_TEST_FILES.includes(file)
+          ),
           testTimeout: 20_000,
         },
       },

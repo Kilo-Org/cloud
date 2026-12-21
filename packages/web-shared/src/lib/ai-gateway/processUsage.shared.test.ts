@@ -1,6 +1,10 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  MAX_RESPONSE_BODY_BYTES,
+  MAX_SSE_EVENT_BYTES,
+} from '@kilocode/web-shared/lib/ai-gateway/response-limits';
+import {
   computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
@@ -264,6 +268,51 @@ describe('drainSseStream', () => {
       expect(captureException).not.toHaveBeenCalled();
     }
   );
+
+  test('aborts and cancels without waiting when an SSE event exceeds the byte limit', async () => {
+    jest.mocked(captureException).mockClear();
+    const gate = Promise.withResolvers<void>();
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(`data: ${'a'.repeat(MAX_SSE_EVENT_BYTES)}\n\n`)
+          );
+        },
+        cancel: () => gate.promise,
+      })
+    );
+    const sibling = response.clone();
+    const onEvent = jest.fn(() => true);
+    const endSpan = jest.fn();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      drainSseStream(
+        response.body!,
+        onEvent,
+        { end: endSpan } as unknown as Span,
+        0,
+        'test.time_to_first_token_ms'
+      ).then(result => ({ result })),
+      new Promise<{ timeout: true }>(resolve => {
+        timer = setTimeout(() => resolve({ timeout: true }), 100);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+
+    expect('result' in outcome).toBe(true);
+    if ('result' in outcome) expect(outcome.result.wasAborted).toBe(true);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(endSpan).toHaveBeenCalledTimes(1);
+    expect(response.body!.locked).toBe(false);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Unable to read upstream usage stream' }),
+      expect.objectContaining({ tags: { source: 'usage_stream_parsing' } })
+    );
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
+  });
 });
 
 describe('processSseUsageStream', () => {
@@ -515,6 +564,48 @@ describe('readResponseText', () => {
     });
 
     await expect(readResponseText(body, 0)).rejects.toBe(error);
+  });
+
+  test('rejects a body over the response byte limit and cancels it without waiting', async () => {
+    const gate = Promise.withResolvers<void>();
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += 1;
+          if (sent > MAX_RESPONSE_BODY_BYTES / chunk.byteLength) {
+            controller.enqueue(new Uint8Array([1]));
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel: () => gate.promise,
+      })
+    );
+    const sibling = response.clone();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      readResponseText(response.body!, 0).then(
+        result => ({ result }),
+        (error: unknown) => ({ error })
+      ),
+      new Promise<{ timeout: true }>(resolve => {
+        timer = setTimeout(() => resolve({ timeout: true }), 100);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+
+    expect('error' in outcome).toBe(true);
+    if ('error' in outcome) {
+      expect(outcome.error).toBeInstanceOf(Error);
+      expect((outcome.error as Error).message).toContain(`${MAX_RESPONSE_BODY_BYTES}-byte limit`);
+    }
+    expect(response.body!.locked).toBe(false);
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
   });
 });
 

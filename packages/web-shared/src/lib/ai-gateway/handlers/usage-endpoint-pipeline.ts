@@ -81,7 +81,10 @@ import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
-import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import {
+  archivedResponseIds,
+  splitResponseForAccounting,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
@@ -514,14 +517,20 @@ export async function accountAndRewriteUsageResponse(
     statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
   }
 ): Promise<NextResponseType<unknown>> {
-  const { response, usageContext, provider, userByok } = upstream;
-  // Reading the body is side-effectful, so accounting reads a clone.
+  const { usageContext, provider, userByok } = upstream;
+  // Reading the body is side-effectful, so accounting gets its own branch of the body.
+  const branches = splitResponseForAccounting(upstream.response);
+  const response = branches.client;
   const accounting = countAndStoreUsage(
-    response.clone(),
+    branches.accounting,
     usageContext,
     upstream.requestSpan,
     provider
   );
+  // Accounting may settle without reading its branch, so release that branch only once its parse
+  // finishes rather than assuming it started synchronously.
+  const abandonAccounting = () => branches.abandonAccounting();
+  void accounting.statsPromise.then(abandonAccounting, abandonAccounting);
   const responseIds = archivedResponseIds(
     upstream.usageId,
     upstream.vercelRequestId,
@@ -540,13 +549,24 @@ export async function accountAndRewriteUsageResponse(
     response,
     userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
     responseIds,
+  }).catch(error => {
+    branches.abandonClient();
+    throw error;
   });
-  if (readableError) return readableError;
+  if (readableError) {
+    branches.abandonClient();
+    return readableError;
+  }
 
-  return await rewriteModelResponse_UsageEndpoint({
-    response,
-    usageContext: responseUsageContext(usageContext),
-    responseIds,
-    vercelRequestId: upstream.vercelRequestId,
-  });
+  try {
+    return await rewriteModelResponse_UsageEndpoint({
+      response,
+      usageContext: responseUsageContext(usageContext),
+      responseIds,
+      vercelRequestId: upstream.vercelRequestId,
+    });
+  } catch (error) {
+    branches.abandonClient();
+    throw error;
+  }
 }

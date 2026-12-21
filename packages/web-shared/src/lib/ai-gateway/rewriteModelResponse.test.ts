@@ -4445,6 +4445,46 @@ describe('startFirstByteKeepAlive', () => {
     expect(timer.stopped()).toBe(true);
   });
 
+  test('stops its timer when the client stream is cancelled', async () => {
+    const timer = keepAliveTimer();
+    const cancel = new AbortController();
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+      cancel() {
+        cancel.abort();
+      },
+    }).getReader();
+    startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: cancel.signal,
+    });
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+
+    // A cancelled stream also reports a desired size of zero; the timer must still end.
+    await reader.cancel('client closed');
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(timer.stopped()).toBe(true);
+  });
+
+  test('stops its timer when the cancel signal aborts', () => {
+    const timer = keepAliveTimer();
+    const { controller } = clientStream();
+    const cancel = new AbortController();
+    startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: cancel.signal,
+    });
+
+    cancel.abort();
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(timer.stopped()).toBe(true);
+  });
+
   test('skips duplicate comments while the client queue is full', async () => {
     const { controller, reader } = clientStream();
     const keepAlive = startFirstByteKeepAlive(controller, {

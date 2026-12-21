@@ -26,7 +26,10 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { StreamObserver } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import {
+  splitResponseForAccounting,
+  type StreamObserver,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 
 type RespondInput = {
   streamObserver?: StreamObserver;
@@ -62,7 +65,7 @@ type RespondInput = {
  */
 export async function respondToUpstream(input: RespondInput): Promise<NextResponseType<unknown>> {
   const { upstream, request, model, providerResult, user, organizationId, usageContext } = input;
-  const { response } = upstream;
+  let response = upstream.response;
   const provider = providerResult.provider;
   logExceptInTest(
     'upstream response status: %s, x-vercel-id: %s, session_id: %s',
@@ -107,13 +110,19 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return upstreamErrorResponse;
   }
 
-  // Reading the body is side-effectful, so accounting reads a clone.
+  // Reading the body is side-effectful, so accounting gets its own branch of the body.
+  const branches = splitResponseForAccounting(response);
+  response = branches.client;
   const accounting = accountForMicrodollarUsage(
-    response.clone(),
+    branches.accounting,
     usageContext,
     input.upstreamSpan,
     provider
   );
+  // Accounting may settle without reading its branch (for example an unsupported api kind), so
+  // release that branch when its parse finishes rather than assuming it started synchronously.
+  const abandonAccounting = () => branches.abandonAccounting();
+  void accounting.statsPromise.then(abandonAccounting, abandonAccounting);
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, input.requestStartedAt);
   // The rewrite sees the upstream id only if it reaches the client; accounting reads the whole body.
   usageContext.providerMetadataCapture?.captureUpstreamIdFallback(
@@ -166,6 +175,9 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
       usageId: input.logging.usage_id,
       onUpstreamId: id => usageContext.providerMetadataCapture?.captureUpstreamId(id),
     },
+  }).catch(error => {
+    branches.abandonClient();
+    throw error;
   });
   if (errorResponse) {
     await logUnrewrittenResponse({
@@ -174,28 +186,34 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
       logging: input.logging,
       error: null,
     });
+    branches.abandonClient();
     return declineAfterAnswer(errorResponse);
   }
 
-  return declineAfterAnswer(
-    setResolvedModelHeader(
-      await rewriteModelResponse({
-        streamObserver: input.streamObserver,
-        response,
+  try {
+    return declineAfterAnswer(
+      setResolvedModelHeader(
+        await rewriteModelResponse({
+          streamObserver: input.streamObserver,
+          response,
+          model,
+          providerId: provider.type,
+          kind: request.kind,
+          isFree: usageContext.is_free,
+          userByok: usageContext.user_byok,
+          pricing: usageContext.pricing,
+          logging: input.logging,
+          responseTransforms: provider.responseTransforms,
+          providerMetadataCapture: usageContext.providerMetadataCapture,
+          onUsageLimit: upstream.onUsageLimit,
+          keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
+        }),
         model,
-        providerId: provider.type,
-        kind: request.kind,
-        isFree: usageContext.is_free,
-        userByok: usageContext.user_byok,
-        pricing: usageContext.pricing,
-        logging: input.logging,
-        responseTransforms: provider.responseTransforms,
-        providerMetadataCapture: usageContext.providerMetadataCapture,
-        onUsageLimit: upstream.onUsageLimit,
-        keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
-      }),
-      model,
-      input.requestedModel
-    )
-  );
+        input.requestedModel
+      )
+    );
+  } catch (error) {
+    branches.abandonClient();
+    throw error;
+  }
 }

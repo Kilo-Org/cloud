@@ -6,6 +6,12 @@ import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
+import {
+  MAX_RESPONSE_BODY_BYTES,
+  MAX_SSE_EVENT_BYTES,
+  createSseFrameLimitState,
+  findSseFrameLimitExceeded,
+} from '@kilocode/web-shared/lib/ai-gateway/response-limits';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
@@ -664,6 +670,7 @@ export async function drainSseStream(
   });
   const reader = stream.getReader();
   const decoder = new TextDecoder();
+  const frameLimits = createSseFrameLimitState();
   let wasAborted = false;
   let reachedEof = false;
   try {
@@ -673,7 +680,13 @@ export async function drainSseStream(
         reachedEof = true;
         break;
       }
-      sseStreamParser.feed(decoder.decode(value, { stream: true }));
+      const chunk = decoder.decode(value, { stream: true });
+      if (findSseFrameLimitExceeded(frameLimits, chunk) !== -1) {
+        throw new Error(
+          `The upstream response event exceeded the gateway's ${MAX_SSE_EVENT_BYTES}-byte limit.`
+        );
+      }
+      sseStreamParser.feed(chunk);
     }
   } catch (error) {
     errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
@@ -823,11 +836,19 @@ export async function readResponseText(
   let finalChunkAt: number | null = null;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
+  let bytes = 0;
   let text = '';
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BODY_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error(
+          `The upstream response body exceeded the gateway's ${MAX_RESPONSE_BODY_BYTES}-byte limit.`
+        );
+      }
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();

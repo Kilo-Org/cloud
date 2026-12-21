@@ -663,7 +663,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       model: 'openai/gpt-4o-mini-transcribe',
       usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
     });
-    const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
     mockedFetch.mockResolvedValue(upstreamResponse);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -696,11 +695,11 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(upstream.input_audio).toEqual({ data: 'UklGRiQA', format: 'wav' });
     expect(upstream.safety_identifier).toBeTruthy();
     expect(upstream.user).toBe(upstream.safety_identifier);
-    expect(cloneSpy).toHaveBeenCalledTimes(1);
     expect(countAndStoreTranscriptionUsage).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[0]).toBe(
-      cloneSpy.mock.results[0]?.value
-    );
+    const accountingResponse = jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[0];
+    expect(accountingResponse).toBeInstanceOf(Response);
+    expect(accountingResponse).not.toBe(upstreamResponse);
+    expect(accountingResponse?.body).not.toBe(upstreamResponse.body);
     expect(mockedEmitApiMetricsForResponse).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 200 }),
       expect.any(Promise),
@@ -709,6 +708,45 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[0]).not.toMatchObject({
       feature: 'vscode-extension',
+    });
+  });
+
+  it('keeps a transcription accounting branch readable when its consumer reads after an await', async () => {
+    setUserAuth();
+    const upstreamResponse = makeUpstreamResponse({
+      text: 'hello world',
+      model: 'openai/gpt-4o-mini-transcribe',
+      usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
+    });
+    mockedFetch.mockResolvedValue(upstreamResponse);
+    let accountText = '';
+    jest.mocked(countAndStoreTranscriptionUsage).mockImplementationOnce(accountingResponse => {
+      const statsPromise = Promise.resolve()
+        .then(() => accountingResponse.text())
+        .then(text => {
+          accountText = text;
+          return { messageId: null } as MicrodollarUsageStats;
+        });
+      return { statsPromise, usagePromise: Promise.resolve(null) };
+    });
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    const response = await handleAudioTranscriptionsRequest(
+      makeRequest({
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      text: 'hello world',
+      model: 'openai/gpt-4o-mini-transcribe',
+      usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
+    });
+    expect(JSON.parse(accountText)).toMatchObject({
+      text: 'hello world',
+      model: 'openai/gpt-4o-mini-transcribe',
     });
   });
 

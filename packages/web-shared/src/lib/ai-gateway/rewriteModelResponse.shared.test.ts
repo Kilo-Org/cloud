@@ -9,6 +9,7 @@ import {
   rewriteJsonResponse,
   rewriteResponseMetadata,
   rewriteSseStream,
+  splitResponseForAccounting,
   type RequestLogCapture,
   type ResponseUsageContext,
   type ResponseMetadata,
@@ -112,6 +113,20 @@ function sseDataPayloads(sse: string): unknown[] {
     .split('\n')
     .filter(line => line.startsWith('data: '))
     .map(line => JSON.parse(line.slice('data: '.length)));
+}
+
+function isWellFormedUtf16(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
 }
 
 describe('rewriteJsonResponse', () => {
@@ -253,6 +268,70 @@ describe('readResponseText response size limits', () => {
     expect(capture.setReadError).toHaveBeenCalledTimes(1);
     expect(capture.setBody).not.toHaveBeenCalled();
   });
+
+  test('answers an oversized content-length without waiting for a teed sibling branch', async () => {
+    const gate = Promise.withResolvers<void>();
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start() {},
+        cancel: () => gate.promise,
+      }),
+      {
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(MAX_RESPONSE_BODY_BYTES + 1),
+        },
+      }
+    );
+    const sibling = response.clone();
+    const capture = makeCapture();
+    const headers = new Headers({ 'content-type': 'application/json' });
+
+    const result = await readResponseText(response, headers, null, capture, null);
+
+    expect('errorResponse' in result).toBe(true);
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
+  });
+
+  test('answers an oversized streamed body without waiting for a teed sibling branch', async () => {
+    const gate = Promise.withResolvers<void>();
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += 1;
+          if (sent > MAX_RESPONSE_BODY_BYTES / chunk.byteLength) {
+            controller.enqueue(new Uint8Array([1]));
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel: () => gate.promise,
+      }),
+      { headers: { 'content-type': 'application/json' } }
+    );
+    const sibling = response.clone();
+    const capture = makeCapture();
+    const headers = new Headers({ 'content-type': 'application/json' });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      readResponseText(response, headers, null, capture, null).then(result => ({ result })),
+      new Promise<{ timeout: true }>(resolve => {
+        timer = setTimeout(() => resolve({ timeout: true }), 100);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+
+    expect('result' in outcome && 'errorResponse' in outcome.result).toBe(true);
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
+  });
 });
 
 describe('rewriteSseStream resource bounds', () => {
@@ -309,6 +388,94 @@ describe('rewriteSseStream resource bounds', () => {
     });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(streamObserver.onReadError).toHaveBeenCalledTimes(1);
+  });
+
+  test('bounds capture by UTF-8 bytes without splitting characters', async () => {
+    const pad = '😀'.repeat(40_000);
+    const event = `data: {"note":"x","pad":${JSON.stringify(pad)}}\n\n`;
+    const eventBytes = new TextEncoder().encode(event).byteLength;
+    const eventCount = Math.ceil(MAX_SSE_CAPTURE_BYTES / eventBytes) + 4;
+    const upstream = new Response(event.repeat(eventCount), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture });
+
+    const output = await readStreamText(result);
+    const captured = capture.setBody.mock.calls[0]?.[0] as string;
+
+    expect(sseDataPayloads(output)).toHaveLength(eventCount);
+    expect(capture.setBody).toHaveBeenCalledTimes(1);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+    const capturedBytes = new TextEncoder().encode(captured).byteLength;
+    expect(capturedBytes).toBeLessThanOrEqual(MAX_SSE_CAPTURE_BYTES);
+    expect(capturedBytes).toBeGreaterThan(MAX_SSE_CAPTURE_BYTES - 8);
+    expect(isWellFormedUtf16(captured)).toBe(true);
+  });
+
+  test('stops capturing when a multi-byte character does not fit instead of splicing later chunks', async () => {
+    const encoder = new TextEncoder();
+    const comment = (length: number) => `: ${'a'.repeat(length)}\n`;
+    const prefix = `${comment(100_000)}${comment(MAX_SSE_CAPTURE_BYTES - 9 - 100_000)}: `;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(prefix));
+          controller.enqueue(encoder.encode('😀'));
+          controller.enqueue(encoder.encode('\ndata: {"after":true}\n\n'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture });
+
+    const output = await readStreamText(result);
+
+    expect(encoder.encode(prefix).byteLength).toBe(MAX_SSE_CAPTURE_BYTES - 1);
+    expect(sseDataPayloads(output)).toEqual([{ after: true }]);
+    expect(capture.setBody).toHaveBeenCalledWith(prefix);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+  });
+
+  test('keeps capture complete when the upstream yields very small chunks', async () => {
+    const encoder = new TextEncoder();
+    const body = 'data: {"n":1}\n\n'.repeat(200);
+    const chunks = Array.from(body, character => encoder.encode(character));
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture });
+
+    const output = await readStreamText(result);
+
+    expect(sseDataPayloads(output)).toHaveLength(200);
+    expect(capture.setBody).toHaveBeenCalledTimes(1);
+    expect(capture.setBody).toHaveBeenCalledWith(body);
+    expect(capture.setReadError).not.toHaveBeenCalled();
+  });
+
+  test('closes the client stream when reporting an oversized event fails', async () => {
+    const upstream = new Response(`data: ${'a'.repeat(MAX_SSE_EVENT_BYTES + 1)}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const streamObserver = makeStreamObserver();
+    streamObserver.onReadError.mockImplementation(() => {
+      throw new Error('observer failed');
+    });
+    const capture = makeCapture();
+    const { result } = rewriteSse(upstream, { capture, streamObserver });
+
+    await expect(readStreamText(result)).rejects.toThrow('observer failed');
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
   });
 
   test('keeps valid CRLF streams and standalone keep-alive comments intact', async () => {
@@ -398,6 +565,181 @@ describe('rewriteSseStream resource bounds', () => {
     expect(streamObserver.onReadError).not.toHaveBeenCalled();
     expect(capture.setReadError).toHaveBeenCalledTimes(1);
     expect(capture.setBody).not.toHaveBeenCalled();
+  });
+
+  test('cancelling a teed rewritten stream does not wait for its sibling branch', async () => {
+    const gate = Promise.withResolvers<void>();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start() {},
+        cancel: () => gate.promise,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const sibling = upstream.clone();
+    const { result } = rewriteSse(upstream);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      result
+        .body!.getReader()
+        .cancel()
+        .then(() => 'cancelled' as const),
+      new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), 100);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    expect(outcome).toBe('cancelled');
+
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
+  });
+
+  test('releases the upstream reader at a terminal event before a teed sibling settles', async () => {
+    const gate = Promise.withResolvers<void>();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        },
+        cancel: () => gate.promise,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const sibling = upstream.clone();
+    const { result } = rewriteSse(upstream);
+
+    const output = await readStreamText(result);
+
+    expect(output).toContain('data: [DONE]');
+    expect(upstream.body?.locked).toBe(false);
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
+  });
+});
+
+describe('splitResponseForAccounting', () => {
+  const encoder = new TextEncoder();
+
+  function chunkedResponse(upstreamPulls: { count: number }, chunks: string[]) {
+    return new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            const next = chunks[upstreamPulls.count];
+            upstreamPulls.count += 1;
+            if (next === undefined) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(encoder.encode(next));
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+  }
+
+  function readAll(response: Response): Promise<string> {
+    return response.text();
+  }
+
+  test('advances the upstream only while both consumers have a pending read', async () => {
+    const upstreamPulls = { count: 0 };
+    const chunks = ['one', 'two', 'three'];
+    const { client, accounting } = splitResponseForAccounting(
+      chunkedResponse(upstreamPulls, chunks)
+    );
+    const accountingRead = readAll(accounting);
+    const clientReader = client.body!.getReader();
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(upstreamPulls.count).toBe(0);
+
+    const first = await clientReader.read();
+    const firstText = new TextDecoder().decode(first.value);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(upstreamPulls.count).toBe(1);
+
+    const rest: string[] = [firstText];
+    while (true) {
+      const { done, value } = await clientReader.read();
+      if (done) break;
+      rest.push(new TextDecoder().decode(value));
+    }
+    expect(rest.join('')).toBe(chunks.join(''));
+    expect(await accountingRead).toBe(chunks.join(''));
+  });
+
+  test('lets the client finish when accounting is abandoned', async () => {
+    const upstreamPulls = { count: 0 };
+    const chunks = ['one', 'two'];
+    const { client, accounting, abandonAccounting } = splitResponseForAccounting(
+      chunkedResponse(upstreamPulls, chunks)
+    );
+
+    abandonAccounting();
+
+    expect(await readAll(client)).toBe(chunks.join(''));
+    expect(upstreamPulls.count).toBe(chunks.length + 1);
+    expect(accounting.body).not.toBeNull();
+  });
+
+  test('lets accounting finish when the client response is replaced', async () => {
+    const upstreamPulls = { count: 0 };
+    const chunks = ['one', 'two'];
+    const { accounting, abandonClient } = splitResponseForAccounting(
+      chunkedResponse(upstreamPulls, chunks)
+    );
+
+    const accountingRead = readAll(accounting);
+    abandonClient();
+
+    expect(await accountingRead).toBe(chunks.join(''));
+    expect(upstreamPulls.count).toBe(chunks.length + 1);
+  });
+
+  test('keeps the other branch readable when one consumer cancels', async () => {
+    const upstreamPulls = { count: 0 };
+    const chunks = ['one', 'two'];
+    const { client, accounting } = splitResponseForAccounting(
+      chunkedResponse(upstreamPulls, chunks)
+    );
+
+    const accountingRead = readAll(accounting);
+    await client.body!.cancel();
+    expect(client.body!.locked).toBe(false);
+
+    expect(await accountingRead).toBe(chunks.join(''));
+  });
+
+  test('keeps both branches readable when one consumer starts reading asynchronously', async () => {
+    const upstreamPulls = { count: 0 };
+    const chunks = ['one', 'two'];
+    const { client, accounting } = splitResponseForAccounting(
+      chunkedResponse(upstreamPulls, chunks)
+    );
+
+    const accountingRead = Promise.resolve().then(() => accounting.text());
+    const clientRead = client.text();
+
+    expect(await clientRead).toBe(chunks.join(''));
+    expect(await accountingRead).toBe(chunks.join(''));
+  });
+
+  test('does not lock the upstream body until a branch reads', async () => {
+    const upstream = chunkedResponse({ count: 0 }, ['one', 'two']);
+    const first = splitResponseForAccounting(upstream);
+    first.abandonAccounting();
+
+    expect(upstream.body!.locked).toBe(false);
+
+    const second = splitResponseForAccounting(upstream);
+    second.abandonAccounting();
+    expect(await readAll(second.client)).toBe('onetwo');
+    first.abandonClient();
   });
 });
 

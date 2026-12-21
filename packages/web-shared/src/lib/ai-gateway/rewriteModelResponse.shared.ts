@@ -8,6 +8,13 @@ import {
   parseJson,
   type ReadResponseBody,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
+import {
+  MAX_RESPONSE_BODY_BYTES,
+  MAX_SSE_EVENT_BYTES,
+  createSseFrameLimitState,
+  findSseFrameLimitExceeded,
+  utf8ByteLength,
+} from '@kilocode/web-shared/lib/ai-gateway/response-limits';
 import type {
   JustTheCostsUsageStats,
   MicrodollarUsageContext,
@@ -193,12 +200,12 @@ type ResponseReadError = {
   message: string;
 };
 
-/** Upper bound on a non-streamed upstream response body, in bytes. */
-export const MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
+export {
+  MAX_RESPONSE_BODY_BYTES,
+  MAX_SSE_EVENT_BYTES,
+} from '@kilocode/web-shared/lib/ai-gateway/response-limits';
 /** Upper bound on a decoded upstream chunk processed per SSE slice, in bytes. */
 export const SSE_DECODE_CHUNK_BYTES = 16 * 1024;
-/** Upper bound on a single SSE line and on one unfinished SSE event, in bytes. */
-export const MAX_SSE_EVENT_BYTES = 1024 * 1024;
 /** Upper bound on raw upstream text kept for request-log capture, in bytes. */
 export const MAX_SSE_CAPTURE_BYTES = 1024 * 1024;
 
@@ -224,13 +231,6 @@ function uncompressedContentLength(response: Response): number | null {
   if (!length) return null;
   const parsed = Number(length);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function utf8ByteLength(code: number): number {
-  if (code < 0x80) return 1;
-  if (code < 0x800) return 2;
-  if (code >= 0xd800 && code <= 0xdfff) return 2;
-  return 3;
 }
 
 function getResponseReadError(
@@ -293,12 +293,13 @@ export async function readResponseText(
     const contentLength = uncompressedContentLength(response);
     if (contentLength !== null && contentLength > MAX_RESPONSE_BODY_BYTES) {
       const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+      capture?.setReadError(error);
+      // Cancelling one branch of a teed body waits for its sibling; discard without blocking.
       try {
-        await response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
       } catch {
         // The body is being discarded anyway.
       }
-      capture?.setReadError(error);
       return { error, errorResponse: responseTooLargeResponse(error, headers) };
     }
 
@@ -314,12 +315,13 @@ export async function readResponseText(
         bytes += value.byteLength;
         if (bytes > MAX_RESPONSE_BODY_BYTES) {
           const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+          capture?.setReadError(error);
+          // Cancelling one branch of a teed body waits for its sibling; discard without blocking.
           try {
-            await reader.cancel();
+            void reader.cancel().catch(() => undefined);
           } catch {
             // The body is being discarded anyway.
           }
-          capture?.setReadError(error);
           return { error, errorResponse: responseTooLargeResponse(error, headers) };
         }
         text += decoder.decode(value, { stream: true });
@@ -367,6 +369,210 @@ export function responseReadErrorResponse(
     },
     { status: 503, headers }
   );
+}
+
+export type AccountingResponseSplit = {
+  client: Response;
+  accounting: Response;
+  /** Stops feeding the client branch so accounting can finish consuming the upstream body. */
+  abandonClient(): void;
+  /** Stops feeding the accounting branch so the client response can be produced without it. */
+  abandonAccounting(): void;
+};
+
+type SplitBranch = {
+  stream: ReadableStream<Uint8Array>;
+  controller: ReadableStreamDefaultController<Uint8Array> | null;
+  pendingReads: number;
+  cancelled: boolean;
+  abandoned: boolean;
+};
+
+/**
+ * Gives the client response and usage accounting separate bodies backed by one upstream reader.
+ * Unlike `Response.clone()`, a branch pulls the copy only while both branches have a pending read,
+ * so an eager accounting reader cannot fill the client branch's queue while the client is slow.
+ */
+export function splitResponseForAccounting(response: Response): AccountingResponseSplit {
+  const body = response.body;
+  if (!body) {
+    return {
+      client: response,
+      accounting: response.clone(),
+      abandonClient() {},
+      abandonAccounting() {},
+    };
+  }
+
+  const branches: SplitBranch[] = [];
+  let reading = false;
+  let sourceDone = false;
+  let sourceReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  const liveBranches = () => branches.filter(branch => !branch.cancelled && !branch.abandoned);
+
+  const releaseLock = (current: ReadableStreamDefaultReader<Uint8Array>) => {
+    try {
+      current.releaseLock();
+    } catch {
+      // The reader was already released.
+    }
+  };
+
+  const releaseSource = () => {
+    const current = sourceReader;
+    sourceReader = null;
+    if (current) releaseLock(current);
+  };
+
+  const cancelSource = () => {
+    if (sourceDone) return;
+    sourceDone = true;
+    const current = sourceReader;
+    sourceReader = null;
+    try {
+      if (!current) {
+        void body.cancel().catch(() => undefined);
+        return;
+      }
+      // A teed branch's cancellation waits for its sibling; discard without blocking.
+      void current
+        .cancel()
+        .catch(() => undefined)
+        .finally(() => releaseLock(current));
+    } catch {
+      // The body is being discarded anyway.
+    }
+  };
+
+  const maybeCancelSource = () => {
+    if (liveBranches().length > 0) return;
+    cancelSource();
+  };
+
+  const closeBranch = (controller: ReadableStreamDefaultController<Uint8Array> | null) => {
+    if (!controller) return;
+    try {
+      controller.close();
+    } catch {
+      // The stream is already closed, cancelled or errored.
+    }
+  };
+
+  const pump = async () => {
+    if (reading || sourceDone) return;
+    const live = liveBranches();
+    if (live.length === 0) {
+      maybeCancelSource();
+      return;
+    }
+    if (!live.every(branch => branch.pendingReads > 0)) return;
+    reading = true;
+    let result: ReadableStreamReadResult<Uint8Array>;
+    try {
+      sourceReader ??= body.getReader();
+      result = await sourceReader.read();
+    } catch (error) {
+      reading = false;
+      sourceDone = true;
+      for (const branch of branches) {
+        branch.pendingReads = 0;
+        branch.abandoned = true;
+        if (branch.cancelled) continue;
+        try {
+          branch.controller?.error(error);
+        } catch {
+          // The branch is already closed or cancelled.
+        }
+      }
+      releaseSource();
+      return;
+    }
+    reading = false;
+    releaseSource();
+    if (sourceDone) return;
+    const currentLive = liveBranches();
+    if (result.done) {
+      sourceDone = true;
+      for (const branch of branches) {
+        branch.pendingReads = 0;
+        branch.abandoned = true;
+        if (branch.cancelled) continue;
+        closeBranch(branch.controller);
+      }
+      return;
+    }
+    if (currentLive.length === 0) {
+      cancelSource();
+      return;
+    }
+    const chunk = result.value;
+    for (const branch of currentLive) {
+      branch.pendingReads = Math.max(0, branch.pendingReads - 1);
+      try {
+        branch.controller?.enqueue(chunk);
+      } catch {
+        branch.abandoned = true;
+      }
+    }
+    void pump();
+  };
+
+  const makeBranch = (): SplitBranch => {
+    const branch: SplitBranch = {
+      stream: null as unknown as ReadableStream<Uint8Array>,
+      controller: null,
+      pendingReads: 0,
+      cancelled: false,
+      abandoned: false,
+    };
+    branch.stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          branch.controller = controller;
+        },
+        pull() {
+          branch.pendingReads += 1;
+          void pump();
+        },
+        cancel() {
+          branch.cancelled = true;
+          branch.pendingReads = 0;
+          maybeCancelSource();
+          void pump();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    return branch;
+  };
+
+  const clientBranch = makeBranch();
+  const accountingBranch = makeBranch();
+  branches.push(clientBranch, accountingBranch);
+
+  const abandon = (branch: SplitBranch) => {
+    if (branch.abandoned || branch.cancelled) return;
+    branch.abandoned = true;
+    branch.pendingReads = 0;
+    closeBranch(branch.controller);
+    maybeCancelSource();
+    void pump();
+  };
+
+  const makeResponse = (branch: SplitBranch) =>
+    new Response(branch.stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+
+  return {
+    client: makeResponse(clientBranch),
+    accounting: makeResponse(accountingBranch),
+    abandonClient: () => abandon(clientBranch),
+    abandonAccounting: () => abandon(accountingBranch),
+  };
 }
 
 /**
@@ -472,17 +678,24 @@ type FirstByteKeepAlive = {
  * bytes, a run the user stopped keeps its upstream request open until the model answers. Only for
  * the runtime proxy caller and a 2xx upstream answer: the status is final by then. The rewrite
  * writes whole events, so a comment between its writes is always at an event boundary.
+ *
+ * The returned `output` stops the timer on every write, close and error. A caller that closes or
+ * cancels the underlying stream directly must pass `signal` so the timer stops without writing.
  */
 export function startFirstByteKeepAlive(
   controller: ReadableStreamDefaultController<string>,
-  options: { enabled: boolean | undefined; response: Response }
+  options: { enabled: boolean | undefined; response: Response; signal?: AbortSignal }
 ): FirstByteKeepAlive | null {
-  if (options.enabled !== true || !options.response.ok) return null;
-  const stop = () => clearInterval(timer);
+  if (options.enabled !== true || !options.response.ok || options.signal?.aborted) return null;
+  const stop = () => {
+    clearInterval(timer);
+    options.signal?.removeEventListener('abort', stop);
+  };
+  options.signal?.addEventListener('abort', stop, { once: true });
   const send = () => {
     const desiredSize = controller.desiredSize;
-    if (desiredSize === null) {
-      // The client stream is errored.
+    if (desiredSize === null || options.signal?.aborted) {
+      // The client stream is errored or cancelled.
       stop();
       return;
     }
@@ -555,20 +768,64 @@ export function rewriteSseStream({
   readErrorEventName?: string;
 }): NextResponse {
   // Capture raw upstream chunks during the rewrite, including on client cancellation.
-  const capturedChunks: string[] | null = capture ? [] : null;
-  let capturedChars = 0;
+  const capturedParts: string[] | null = capture ? [] : null;
+  const capturedSegments: string[] | null = capture ? [] : null;
+  let capturedBytes = 0;
+  let captureFull = false;
+  const CAPTURE_PARTS_BATCH = 1024;
   const appendCapture = (chunk: string) => {
-    if (!capturedChunks || chunk.length === 0 || capturedChars >= MAX_SSE_CAPTURE_BYTES) return;
-    const remaining = MAX_SSE_CAPTURE_BYTES - capturedChars;
-    const piece = chunk.length <= remaining ? chunk : chunk.slice(0, remaining);
-    capturedChunks.push(piece);
-    capturedChars += piece.length;
+    if (!capturedParts || !capturedSegments || chunk.length === 0 || captureFull) return;
+    const remaining = MAX_SSE_CAPTURE_BYTES - capturedBytes;
+    if (remaining <= 0) {
+      captureFull = true;
+      return;
+    }
+    let bytes = 0;
+    let end = 0;
+    while (end < chunk.length) {
+      const code = chunk.charCodeAt(end);
+      let size = utf8ByteLength(code);
+      let units = 1;
+      if (code >= 0xd800 && code <= 0xdbff && end + 1 < chunk.length) {
+        const next = chunk.charCodeAt(end + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          size = 4;
+          units = 2;
+        }
+      }
+      if (bytes + size > remaining) break;
+      bytes += size;
+      end += units;
+    }
+    // Stop capturing for good once the next character does not fit, so later chunks
+    // cannot be appended after the gap and splice together unrelated stream text.
+    if (end < chunk.length) captureFull = true;
+    if (end === 0) return;
+    capturedParts.push(end === chunk.length ? chunk : chunk.slice(0, end));
+    capturedBytes += bytes;
+    // Keep the buffered piece count bounded for upstreams that emit tiny chunks.
+    if (capturedParts.length >= CAPTURE_PARTS_BATCH) {
+      capturedSegments.push(capturedParts.join(''));
+      capturedParts.length = 0;
+    }
+  };
+  const capturedText = (): string => {
+    if (!capturedParts || !capturedSegments) return '';
+    if (capturedParts.length > 0) {
+      capturedSegments.push(capturedParts.join(''));
+      capturedParts.length = 0;
+    }
+    return capturedSegments.join('');
   };
   let readErrorSettled = false;
   const settleReadError = (error: unknown) => {
     if (readErrorSettled) return;
     readErrorSettled = true;
-    capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
+    const partialBody = capturedParts ? capturedText() : undefined;
+    capture?.setReadError(
+      error,
+      partialBody !== undefined && partialBody.length > 0 ? partialBody : undefined
+    );
   };
   let keepAlive: FirstByteKeepAlive | null = null;
   let progressInterval: ReturnType<typeof setInterval> | undefined;
@@ -584,10 +841,7 @@ export function rewriteSseStream({
   let pendingChunk: Uint8Array | null = null;
   let pendingOffset = 0;
   const decoder = new TextDecoder();
-  let afterCR = false;
-  let lineBytes = 0;
-  let frameBytes = 0;
-  let lineIsComment = false;
+  const frameLimits = createSseFrameLimitState();
 
   const stopTimers = () => {
     keepAlive?.stop();
@@ -597,9 +851,13 @@ export function rewriteSseStream({
     }
   };
 
-  const releaseReader = () => {
+  const takeReader = () => {
     const current = reader;
     reader = null;
+    return current;
+  };
+
+  const releaseReaderLock = (current: ReadableStreamDefaultReader<Uint8Array> | null) => {
     if (!current) return;
     try {
       current.releaseLock();
@@ -608,74 +866,67 @@ export function rewriteSseStream({
     }
   };
 
-  const endLine = () => {
-    if (lineBytes === 0) frameBytes = 0;
-    lineBytes = 0;
-    lineIsComment = false;
+  const cancelReaderInBackground = (
+    current: ReadableStreamDefaultReader<Uint8Array> | null,
+    message: string
+  ) => {
+    if (!current) return;
+    try {
+      // A teed branch's cancellation waits for its sibling; do not block the client stream on it.
+      void current.cancel().catch(error => errorExceptInTest(message, error));
+    } catch (error) {
+      errorExceptInTest(message, error);
+    }
   };
 
   /** Returns false when a line or event frame exceeds MAX_SSE_EVENT_BYTES. */
   const feedText = (text: string): boolean => {
     const currentParser = parser;
     if (!currentParser) return true;
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      if (code === 10) {
-        if (afterCR) {
-          afterCR = false;
-          continue;
-        }
-        endLine();
-        continue;
-      }
-      if (afterCR) afterCR = false;
-      if (code === 13) {
-        endLine();
-        afterCR = true;
-        continue;
-      }
-      if (lineBytes === 0 && code === 58) lineIsComment = true;
-      const bytes = utf8ByteLength(code);
-      lineBytes += bytes;
-      if (!lineIsComment) frameBytes += bytes;
-      if (lineBytes > MAX_SSE_EVENT_BYTES || frameBytes > MAX_SSE_EVENT_BYTES) {
-        if (i > 0) currentParser.feed(text.slice(0, i));
-        return false;
-      }
+    const limitIndex = findSseFrameLimitExceeded(frameLimits, text);
+    if (limitIndex !== -1) {
+      if (limitIndex > 0) currentParser.feed(text.slice(0, limitIndex));
+      return false;
     }
     currentParser.feed(text);
     return true;
   };
 
-  const finishSuccess = async (reachedEof: boolean) => {
+  const finishSuccess = (reachedEof: boolean) => {
     if (finished) return;
     finished = true;
-    if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
-    const cancellation = reachedEof ? undefined : reader?.cancel();
-    // Close the client stream before awaiting cancellation of a potentially teed body.
-    outputController?.close();
-    // The client stream is done, so stop its timers before the upstream cancellation settles.
-    stopTimers();
-    if (capturedChunks) {
-      appendCapture(decoder.decode());
-      capture?.setBody(capturedChunks.join(''));
-    }
-    if (cancellation) {
-      try {
-        await cancellation;
-      } catch (error) {
-        errorExceptInTest(
-          '[rewriteModelResponse] failed to cancel terminal upstream stream',
-          error
+    const current = takeReader();
+    try {
+      if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
+    } finally {
+      stopTimers();
+      if (!reachedEof) {
+        cancelReaderInBackground(
+          current,
+          '[rewriteModelResponse] failed to cancel terminal upstream stream'
         );
       }
+      try {
+        if (capturedParts) {
+          appendCapture(decoder.decode());
+          capture?.setBody(capturedText());
+        }
+      } finally {
+        try {
+          outputController?.close();
+        } catch {
+          // The client stream is already closed or errored.
+        } finally {
+          releaseReaderLock(current);
+        }
+      }
     }
-    releaseReader();
   };
 
-  const finishTooLarge = async () => {
+  const finishTooLarge = () => {
     if (finished) return;
     finished = true;
+    const current = takeReader();
     const error = new Error(
       `The upstream response event exceeded the gateway's ${MAX_SSE_EVENT_BYTES}-byte limit.`
     );
@@ -683,67 +934,95 @@ export function rewriteSseStream({
       errorType: 'response_too_large',
       message: withRequestId(error.message, vercelRequestId),
     };
-    const cancellation = reader?.cancel();
-    streamObserver?.onReadError();
-    settleReadError(error);
-    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-      ...responseReadError,
-      vercelRequestId: vercelRequestId ?? '<none>',
-    });
+    cancelReaderInBackground(
+      current,
+      '[rewriteModelResponse] failed to cancel oversized upstream stream'
+    );
+    let failure: unknown;
+    let failed = false;
     try {
-      writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
-    } catch (sendError) {
-      outputController?.error(sendError);
-      stopTimers();
-      if (cancellation) {
+      settleReadError(error);
+      streamObserver?.onReadError();
+      errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+        ...responseReadError,
+        vercelRequestId: vercelRequestId ?? '<none>',
+      });
+      try {
+        writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
+      } catch (sendError) {
+        failure = sendError;
+        failed = true;
+      }
+    } catch (callbackError) {
+      failure = callbackError;
+      failed = true;
+    } finally {
+      try {
+        stopTimers();
+      } finally {
         try {
-          await cancellation;
-        } catch (cancelError) {
-          errorExceptInTest(
-            '[rewriteModelResponse] failed to cancel oversized upstream stream',
-            cancelError
-          );
+          if (failed) outputController?.error(failure);
+          else outputController?.close();
+        } catch {
+          // The client stream is already closed or errored.
+        } finally {
+          releaseReaderLock(current);
         }
       }
-      releaseReader();
-      return;
     }
-    outputController?.close();
-    stopTimers();
-    if (cancellation) {
-      try {
-        await cancellation;
-      } catch (cancelError) {
-        errorExceptInTest(
-          '[rewriteModelResponse] failed to cancel oversized upstream stream',
-          cancelError
-        );
-      }
-    }
-    releaseReader();
+    if (failed) throw failure;
   };
 
-  const handlePullError = async (error: unknown) => {
+  const handlePullError = (error: unknown) => {
     if (cancelled || finished) return;
-    streamObserver?.onReadError();
+    const current = takeReader();
     const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
     if (!responseReadError) {
-      settleReadError(error);
-      stopTimers();
-      releaseReader();
+      finished = true;
+      try {
+        settleReadError(error);
+        streamObserver?.onReadError();
+      } finally {
+        stopTimers();
+        releaseReaderLock(current);
+      }
       throw error;
     }
 
     finished = true;
-    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-      ...responseReadError,
-      vercelRequestId: vercelRequestId ?? '<none>',
-    });
-    settleReadError(error);
-    writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
-    outputController?.close();
-    stopTimers();
-    releaseReader();
+    let failure: unknown;
+    let failed = false;
+    try {
+      settleReadError(error);
+      streamObserver?.onReadError();
+      errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+        ...responseReadError,
+        vercelRequestId: vercelRequestId ?? '<none>',
+      });
+      try {
+        writer?.send(makeReadError(responseReadError, generationId), readErrorEventName);
+      } catch (sendError) {
+        failure = sendError;
+        failed = true;
+      }
+    } catch (callbackError) {
+      failure = callbackError;
+      failed = true;
+    } finally {
+      try {
+        stopTimers();
+      } finally {
+        try {
+          if (failed) outputController?.error(failure);
+          else outputController?.close();
+        } catch {
+          // The client stream is already closed or errored.
+        } finally {
+          releaseReaderLock(current);
+        }
+      }
+    }
+    if (failed) throw failure;
   };
 
   const stream = new ReadableStream<string>({
@@ -837,7 +1116,7 @@ export function rewriteSseStream({
             if (cancelled || finished) return;
             if (done) {
               currentParser.reset({ consume: true });
-              await finishSuccess(true);
+              finishSuccess(true);
               return;
             }
             chunk = value;
@@ -854,36 +1133,35 @@ export function rewriteSseStream({
           const text = decoder.decode(slice, { stream: true });
           appendCapture(text);
           if (text.length > 0 && !feedText(text)) {
-            await finishTooLarge();
+            finishTooLarge();
             return;
           }
           if (terminalEvent !== undefined) {
-            await finishSuccess(false);
+            finishSuccess(false);
             return;
           }
         }
       } catch (error) {
-        await handlePullError(error);
+        handlePullError(error);
       }
     },
     async cancel() {
       cancelled = true;
       finished = true;
-      streamObserver?.onCancel();
+      const current = takeReader();
       stopTimers();
-      settleReadError(new Error('response stream was cancelled'));
-      const current = reader;
-      reader = null;
-      if (!current) return;
       try {
-        await current.cancel();
-      } catch (error) {
-        errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
-      }
-      try {
-        current.releaseLock();
-      } catch {
-        // The reader was already released.
+        streamObserver?.onCancel();
+      } finally {
+        try {
+          settleReadError(new Error('response stream was cancelled'));
+        } finally {
+          cancelReaderInBackground(
+            current,
+            '[rewriteModelResponse] failed to cancel upstream stream'
+          );
+          releaseReaderLock(current);
+        }
       }
     },
   });

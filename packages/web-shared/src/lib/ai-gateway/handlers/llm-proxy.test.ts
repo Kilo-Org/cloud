@@ -847,13 +847,12 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
   });
 
-  it('clones the upstream response only for usage accounting', async () => {
+  it('gives usage accounting its own response branch', async () => {
     const upstreamResponse = upstreamJsonResponse({
       id: 'chatcmpl-1',
       model: 'openai/gpt-4o',
       choices: [],
     });
-    const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
     mockedUpstreamRequest.mockResolvedValue({ type: 'success', response: upstreamResponse });
     setUserAuth();
 
@@ -861,13 +860,53 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
 
     expect(response.status).toBe(200);
-    expect(cloneSpy).toHaveBeenCalledTimes(1);
-    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[0]).toBe(
-      cloneSpy.mock.results[0]?.value
-    );
+    const accountingResponse = mockedAccountForMicrodollarUsage.mock.calls[0]?.[0];
+    expect(accountingResponse).toBeInstanceOf(Response);
+    expect(accountingResponse).not.toBe(upstreamResponse);
+    expect(accountingResponse?.body).not.toBe(upstreamResponse.body);
+    await expect(response.json()).resolves.toEqual({
+      id: 'chatcmpl-1',
+      model: 'openai/gpt-4o',
+      choices: [],
+    });
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[1]).toBe(
       mockedAccountForMicrodollarUsage.mock.results[0]?.value.statsPromise
     );
+  });
+
+  it('keeps a usage accounting branch readable when its consumer reads after an await', async () => {
+    const upstreamResponse = upstreamJsonResponse({
+      id: 'chatcmpl-2',
+      model: 'openai/gpt-4o',
+      choices: [],
+    });
+    mockedUpstreamRequest.mockResolvedValue({ type: 'success', response: upstreamResponse });
+    let accountText = '';
+    mockedAccountForMicrodollarUsage.mockImplementationOnce(accountingResponse => {
+      const statsPromise = Promise.resolve()
+        .then(() => accountingResponse.text())
+        .then(text => {
+          accountText = text;
+          return { messageId: null } as MicrodollarUsageStats;
+        });
+      return { statsPromise, usagePromise: Promise.resolve(null) };
+    });
+    setUserAuth();
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      id: 'chatcmpl-2',
+      model: 'openai/gpt-4o',
+      choices: [],
+    });
+    expect(JSON.parse(accountText)).toMatchObject({
+      id: 'chatcmpl-2',
+      model: 'openai/gpt-4o',
+      choices: [],
+    });
   });
 
   it('serves a free model to a client that sends the anonymous sentinel', async () => {
@@ -2918,10 +2957,16 @@ describe('POST /api/v1/chat/completions request handling', () => {
 
     it('archives the id accounting read when the client leaves before the first event', async () => {
       let upstreamStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      let upstreamCancelled = false;
       mockedUpstreamRequest.mockResolvedValue({
         type: 'success',
         response: new Response(
-          new ReadableStream<Uint8Array>({ start: controller => (upstreamStream = controller) }),
+          new ReadableStream<Uint8Array>({
+            start: controller => (upstreamStream = controller),
+            cancel() {
+              upstreamCancelled = true;
+            },
+          }),
           { headers: { 'content-type': 'text/event-stream' } }
         ),
       });
@@ -2934,7 +2979,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         makeRequest({ ...makeBody(), stream: true }) as never
       );
       await response.body?.cancel();
-      upstreamStream?.close();
+      if (!upstreamCancelled) upstreamStream?.close();
       await runAfterTasks();
 
       const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;

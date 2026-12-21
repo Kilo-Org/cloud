@@ -86,19 +86,29 @@ describe('parseSkillFrontmatter', () => {
     });
   });
 
-  it('returns nothing without a leading frontmatter block', () => {
-    expect(parseSkillFrontmatter('# Just markdown')).toEqual({});
-    expect(parseSkillFrontmatter('')).toEqual({});
+  it('reads the alternative +++ delimiter used by the server contract', () => {
+    const markdown = ['+++', 'name: code-review', 'description: Reviews a diff', '+++', ''].join(
+      '\n'
+    );
+    expect(parseSkillFrontmatter(markdown)).toEqual({
+      name: 'code-review',
+      description: 'Reviews a diff',
+    });
+  });
+
+  it('returns null fields without a leading frontmatter block', () => {
+    expect(parseSkillFrontmatter('# Just markdown')).toEqual({ name: null, description: null });
+    expect(parseSkillFrontmatter('')).toEqual({ name: null, description: null });
   });
 
   it('ignores unrelated frontmatter fields and missing fields', () => {
     expect(parseSkillFrontmatter(['---', 'name: only-name', '---', ''].join('\n'))).toEqual({
       name: 'only-name',
-      description: undefined,
+      description: null,
     });
     expect(parseSkillFrontmatter(['---', 'license: MIT', '---', ''].join('\n'))).toEqual({
-      name: undefined,
-      description: undefined,
+      name: null,
+      description: null,
     });
   });
 });

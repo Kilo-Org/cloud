@@ -6,6 +6,10 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
+  MAX_SKILL_COMPANION_FILES,
+  MAX_SKILL_MARKDOWN_LENGTH,
+  parseSkillFrontmatter,
+  SKILL_NAME_PATTERN,
   mergePermissions,
   PERMISSION_TOOLS,
   readDisabledTools,
@@ -145,5 +149,47 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+describe('parseSkillFrontmatter', () => {
+  it('parses both --- and +++ frontmatter blocks identically', () => {
+    const yaml = 'name: deploy\ndescription: "Deploy services"';
+    expect(parseSkillFrontmatter(`---\n${yaml}\n---\nBody`)).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+    expect(parseSkillFrontmatter(`+++\n${yaml}\n+++\nBody`)).toEqual({
+      name: 'deploy',
+      description: 'Deploy services',
+    });
+  });
+
+  it('requires matching delimiters and reports missing fields as null', () => {
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({
+      name: null,
+      description: null,
+    });
+    expect(parseSkillFrontmatter('+++\nname: deploy\n+++\nBody')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+    expect(parseSkillFrontmatter('# Just markdown')).toEqual({ name: null, description: null });
+  });
+
+  it('handles CRLF and trailing delimiter whitespace', () => {
+    expect(parseSkillFrontmatter('--- \t\r\nname: deploy\r\n--- \r\nBody')).toEqual({
+      name: 'deploy',
+      description: null,
+    });
+  });
+});
+
+describe('skill contract constants', () => {
+  it('keeps the canonical skill name pattern and companion limits', () => {
+    expect(SKILL_NAME_PATTERN.test('code-review')).toBe(true);
+    expect(SKILL_NAME_PATTERN.test('-bad')).toBe(false);
+    expect(MAX_SKILL_COMPANION_FILES).toBe(40);
+    expect(MAX_SKILL_MARKDOWN_LENGTH).toBe(100_000);
   });
 });

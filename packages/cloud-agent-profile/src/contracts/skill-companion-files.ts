@@ -1,3 +1,7 @@
+import { SKILL_FILE_PATH_PATTERN } from '@kilocode/app-shared/agent-profile';
+
+export { SKILL_FILE_PATH_PATTERN };
+
 /** Limits and wording for one caller's companion-file rules. */
 export type SkillCompanionFileSpec = {
   maxFiles: number;
@@ -14,7 +18,6 @@ export type SkillCompanionFileSpec = {
   totalTooLarge: (total: number) => string;
 };
 
-const SKILL_FILE_PATH_PATTERN = /^[a-zA-Z0-9._\-/]+$/;
 const SKILL_MANIFEST_FILE_NAME = 'skill.md';
 
 /**

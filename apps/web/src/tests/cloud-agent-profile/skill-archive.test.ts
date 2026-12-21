@@ -49,6 +49,20 @@ describe('extractSkillZip', () => {
     expect(extracted.files).toEqual({ 'scripts/run.sh': '#!/bin/sh\necho deploy' });
   });
 
+  test('reads +++ frontmatter consistently with the server contract', async () => {
+    const extracted = await extractSkillZip(
+      zipFile(
+        'deploy.zip',
+        buildZip({
+          'SKILL.md': '+++\nname: deploy\ndescription: Deploys.\n+++\n# Deploy',
+        })
+      )
+    );
+
+    expect(extracted.frontmatterName).toBe('deploy');
+    expect(extracted.frontmatterDescription).toBe('Deploys.');
+  });
+
   test('ignores AppleDouble companion entries instead of importing them', async () => {
     const extracted = await extractSkillZip(
       zipFile(

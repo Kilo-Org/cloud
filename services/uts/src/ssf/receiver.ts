@@ -146,7 +146,7 @@ const INVALID: Action = { kind: 'invalid' };
  * raised level, a compliant device, the stream verification event and any other event type are
  * accepted and change nothing.
  */
-function actionOf({ eventType, event }: VerifiedSet): Action {
+function actionOf({ eventType, event, subId }: VerifiedSet): Action {
   switch (eventType) {
     case CAEP_SESSION_REVOKED:
       return END_SESSIONS;
@@ -182,7 +182,7 @@ function actionOf({ eventType, event }: VerifiedSet): Action {
       if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
       // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
       // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
-      return PhoneNumberSubjectSchema.safeParse(set.subId).success
+      return PhoneNumberSubjectSchema.safeParse(subId).success
         ? { kind: 'ignore', why: 'unsupported_subject_format' }
         : END_SESSIONS;
     case SSF_VERIFICATION:

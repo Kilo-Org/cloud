@@ -474,6 +474,20 @@ describe('throwAdmissionError', () => {
       });
     }
   );
+
+  it.each([
+    'SANDBOX_CONNECT_FAILED',
+    'WORKSPACE_SETUP_FAILED',
+    'KILO_SERVER_FAILED',
+    'WRAPPER_START_FAILED',
+    'WRAPPER_FINALIZING',
+  ] as const)('maps canonical literal retryable code %s to SERVICE_UNAVAILABLE', code => {
+    expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'transient',
+      cause: { error: code, retryable: true },
+    });
+  });
 });
 
 describe('preflightRuntimeAuthorizationRecovery', () => {

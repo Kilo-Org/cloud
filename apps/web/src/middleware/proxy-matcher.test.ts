@@ -33,6 +33,7 @@ const HOT_NON_BROWSER_API_PATHS = [
   '/api/kilo-chat/event-token',
   '/api/upload-cli-session-blob-v2',
   '/api/models/stats',
+  '/api/trpc/kiloPass.getState',
 ] as const;
 
 const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -181,6 +182,14 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/organizations/org-1/user-tokens', true],
   ['/api/organizations/org-1/models-other', true],
   ['/api/organizations/org-1/models/extra', true],
+  // Exact kiloPass.getState tRPC exclusion: a comma batch, an encoded
+  // spelling, or a suffix-adjacent route must never take the bypass, so an
+  // admin procedure batched with it still runs the proxy edge guards.
+  ['/api/trpc/kiloPass.getState,admin.users.list', true],
+  ['/api/trpc/admin.users.list,kiloPass.getState', true],
+  ['/api/trpc/kiloPass%2EgetState', true],
+  ['/api/trpc/kiloPass.getStateX', true],
+  ['/api/trpc/kiloPass.getState/extra', true],
 ];
 
 describe('proxy matcher', () => {
@@ -246,6 +255,7 @@ describe('proxy matcher', () => {
       'kilo-chat/(?:event-)?token/?$',
       'upload-cli-session-blob-v2/?$',
       'models/stats/?$',
+      'trpc/kiloPass\\.getState/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -256,7 +266,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats)/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|trpc/kiloPass\\.getState)/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

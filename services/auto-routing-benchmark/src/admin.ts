@@ -129,6 +129,7 @@ import {
 import { buildRunProgress } from './run-progress';
 import { buildRunTotals, loadRunModelTotals } from './run-totals';
 import { loadRoutingTableResponse } from './routing-table-response';
+import { deriveRoutingTablePolicyKnobs } from './routing-table-builder';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
 import { routeFamily } from './auth';
@@ -265,19 +266,16 @@ function routingPolicyProjection(
   config: BenchmarkConfig,
   router: AutoRouter
 ): RoutingPolicyProjection {
-  const policy = resolveEffectivePolicy(config);
+  const knobs = deriveRoutingTablePolicyKnobs(config, router);
   return {
     // The table stores the router-adjusted threshold, so compare what is stored.
-    minAccuracy: Math.min(
-      1,
-      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-    ),
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: JSON.stringify(policy.productionTokenProfile ?? null),
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+    minAccuracy: knobs.minAccuracy,
+    accuracyNoiseBand: knobs.accuracyNoiseBand,
+    switchCostFactor: knobs.switchCostFactor,
+    bestAccuracySwitchThreshold: knobs.bestAccuracySwitchThreshold,
+    productionTokenProfile: JSON.stringify(knobs.productionTokenProfile),
+    switchHorizonTurns: knobs.switchHorizonTurns,
+    lowConfidenceThreshold: knobs.lowConfidenceThreshold,
   };
 }
 

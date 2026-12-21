@@ -6,6 +6,7 @@ import type { BenchmarkModelSummaryWithRun } from './db';
 import {
   buildCustomRoutingTable,
   computeRegistryRoutingTableVersion,
+  deriveRoutingTablePolicyKnobs,
 } from './routing-table-builder';
 
 vi.mock('./db', async importOriginal => {
@@ -313,5 +314,33 @@ describe('assembleCustomRoutingTable', () => {
     // policy value overrides no stored knob.
     expect(result.table?.lowConfidenceThreshold).toBeNull();
     expect(result.table!.routes['implementation/code_generation']).toHaveLength(2);
+  });
+
+  it('forwards the config router and engine identity into the table version', async () => {
+    const frontierConfig = { ...config, router: 'frontier' as const };
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'vendor/m', variant: '', run_id: 'run-1' },
+    ]);
+    const row = summary('vendor/m', null, 'implementation/code_generation', 0.9, 0.001, 'run-1');
+    vi.mocked(getSummariesForRuns).mockResolvedValue([row]);
+
+    const readyEntries = [{ entry: { model: 'vendor/m', variant: null }, runId: 'run-1' }];
+    const result = await assembleCustomRoutingTable({} as D1Database, frontierConfig, [
+      { model: 'vendor/m', variant: null },
+    ]);
+    const expected = buildCustomRoutingTable({
+      generatedAt: result.table!.generatedAt,
+      router: 'frontier',
+      engineIdentity: computeEngineIdentity('decider', 'frontier'),
+      ...deriveRoutingTablePolicyKnobs(frontierConfig),
+      readyEntries,
+      summaries: [row],
+      perCaseResults: [],
+      casePairOrder: [{ model: 'vendor/m', variant: null }],
+      complexityLabels: {},
+    });
+
+    expect(result.table?.version).toMatch(/^frontier-registry-/);
+    expect(result.table?.version).toBe(expected!.version);
   });
 });

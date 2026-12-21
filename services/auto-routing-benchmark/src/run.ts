@@ -154,6 +154,7 @@ import { createSystemOneClient } from './openrouter';
 import {
   buildRoutingTable,
   computeRegistryRoutingTableVersion,
+  deriveRoutingTablePolicyKnobs,
   filterSummariesByProvenance,
 } from './routing-table-builder';
 import { syncRoutingTableVersionPointer } from './routing-table-response';
@@ -1041,21 +1042,12 @@ export async function publishPlatformRoutingTable(
     reasoningEffort: null,
   }));
   const policy = resolveEffectivePolicy(config);
-  const minAccuracy = Math.min(
-    1,
-    policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-  );
+  const policyKnobs = deriveRoutingTablePolicyKnobs(config, router);
   const table = buildRoutingTable({
     version: generatedAt,
     generatedAt,
-    minAccuracy,
-    accuracyNoiseBand: policy.accuracyNoiseBand,
+    ...policyKnobs,
     accuracyShrinkK: policy.accuracyShrinkK,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
     prices,
     deciderModels,
     summaries: tableSummaries,
@@ -1071,15 +1063,8 @@ export async function publishPlatformRoutingTable(
     {
       router,
       engineIdentity: current.engineIdentity,
-      accuracyNoiseBand: policy.accuracyNoiseBand,
       accuracyShrinkK: policy.accuracyShrinkK,
-      frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-      minAccuracy,
-      switchCostFactor: policy.switchCostFactor,
-      bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-      productionTokenProfile: policy.productionTokenProfile,
-      switchHorizonTurns: policy.switchHorizonTurns,
-      lowConfidenceThreshold: policy.lowConfidenceThreshold,
+      ...policyKnobs,
       prices,
       summaries: tableSummaries,
       effortByComplexity: table.effortByComplexity,

@@ -4,7 +4,6 @@ import {
   customRouterCandidateModel,
   customRouterEntryKey,
   linkedAvgCostUsd,
-  resolveEffectivePolicy,
   toCustomRouterEntryRef,
   type AutoRouter,
   type BenchmarkConfig,
@@ -83,6 +82,7 @@ import {
 import {
   buildCustomRoutingTable,
   computeRegistryRoutingTableVersion,
+  deriveRoutingTablePolicyKnobs,
 } from './routing-table-builder';
 
 type ModelCatalog = z.infer<typeof BenchmarkModelCatalogSchema>;
@@ -717,7 +717,7 @@ export async function assembleCustomRouterTable(
     generatedAt: (source.now ?? new Date()).toISOString(),
     router: context.baseRouter,
     engineIdentity: current.engineIdentity,
-    ...customRouterPolicyKnobs(config, context.baseRouter),
+    ...deriveRoutingTablePolicyKnobs(config, context.baseRouter),
     prices,
     readyEntries: [
       // Source multiplicity is part of the deployed version hash: an alias and its own concrete
@@ -1362,26 +1362,8 @@ export async function computeCustomRouterReadinessVersion(
   return computeRegistryRoutingTableVersion(contributors, {
     router: context.baseRouter,
     engineIdentity: current.engineIdentity,
-    ...customRouterPolicyKnobs(config, context.baseRouter),
+    ...deriveRoutingTablePolicyKnobs(config, context.baseRouter),
   });
-}
-
-/** Effective saved policy mapped to the knobs shared by table assembly and readiness hashing. */
-function customRouterPolicyKnobs(config: BenchmarkConfig, router: AutoRouter) {
-  const policy = resolveEffectivePolicy(config);
-  return {
-    minAccuracy: Math.min(
-      1,
-      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-    ),
-    accuracyNoiseBand: policy.accuracyNoiseBand,
-    frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
-    switchCostFactor: policy.switchCostFactor,
-    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
-    productionTokenProfile: policy.productionTokenProfile,
-    switchHorizonTurns: policy.switchHorizonTurns,
-    lowConfidenceThreshold: policy.lowConfidenceThreshold,
-  };
 }
 
 /**

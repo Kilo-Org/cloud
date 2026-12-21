@@ -3,9 +3,11 @@ import {
   benchmarkPairKey,
   RANKING_POLICY_VERSION,
   rankCandidates,
+  resolveEffectivePolicy,
   RoutingTableSchema,
   TAXONOMY_ROUTE_KEYS,
   ReasoningComplexitySchema,
+  type PolicySettingSource,
   type ComplexityLabels,
   type EffortByComplexity,
   type BenchmarkDeciderModel,
@@ -23,6 +25,32 @@ import type { OfflineSweep } from './scoreboard/schema';
 import { isGradedSweepResult, median } from './scoreboard/sweep';
 
 export const MIN_COMPLEXITY_CASES = 6;
+
+/**
+ * Policy knobs shared by every routing-table assembly, readiness hash, admin
+ * projection, and threshold optimizer. Derives the router-adjusted accuracy
+ * floor once so the platform table, custom-router tables, and custom admin
+ * tables agree on identity and thresholds for the same saved config.
+ */
+export function deriveRoutingTablePolicyKnobs(
+  config: PolicySettingSource,
+  router: AutoRouter = config.router
+) {
+  const policy = resolveEffectivePolicy(config);
+  return {
+    minAccuracy: Math.min(
+      1,
+      policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
+    ),
+    accuracyNoiseBand: policy.accuracyNoiseBand,
+    frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
+    switchCostFactor: policy.switchCostFactor,
+    bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
+    productionTokenProfile: policy.productionTokenProfile,
+    switchHorizonTurns: policy.switchHorizonTurns,
+    lowConfidenceThreshold: policy.lowConfidenceThreshold,
+  };
+}
 
 type ComplexityModelIndex = {
   first: RoutingTable['routes'][TaxonomyRouteKey][number];

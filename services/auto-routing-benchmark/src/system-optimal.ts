@@ -36,7 +36,7 @@ import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
 import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
-import { shrinkRouteAccuracy } from './routing-table-builder';
+import { deriveRoutingTablePolicyKnobs, shrinkRouteAccuracy } from './routing-table-builder';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
@@ -429,6 +429,7 @@ async function optimizeRegistryThresholds(
     }));
   if (readyEntries.length === 0) return null;
   const policy = resolveEffectivePolicy(config);
+  const policyKnobs = deriveRoutingTablePolicyKnobs(config, router);
   const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
   const [ineligible, results] = await Promise.all([
     probesActive
@@ -443,11 +444,8 @@ async function optimizeRegistryThresholds(
   return optimizeThresholdPolicy({
     router,
     referencePolicy: {
-      minAccuracy: Math.min(
-        1,
-        policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-      ),
-      accuracyNoiseBand: policy.accuracyNoiseBand,
+      minAccuracy: policyKnobs.minAccuracy,
+      accuracyNoiseBand: policyKnobs.accuracyNoiseBand,
     },
     accuracyShrinkK: policy.accuracyShrinkK,
     pairs,

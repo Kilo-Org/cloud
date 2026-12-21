@@ -23,12 +23,11 @@ function chat(
     messageCount: number;
     hasTools: boolean;
     latestUserPromptPrefix?: string | null;
-    requestedModel?: string;
   }
 ): NormalizedClassifierInput {
   return {
     apiKind: 'chat_completions',
-    requestedModel: opts.requestedModel ?? 'kilo-auto/efficient',
+    requestedModel: 'kilo-auto/efficient',
     systemPromptPrefix,
     userPromptPrefix,
     latestUserPromptPrefix: opts.latestUserPromptPrefix ?? null,
@@ -51,7 +50,7 @@ export const CLASSIFIER_CASES: readonly ClassifierCase[] = [
     input: chat(
       AGENT_TOOLS_SYSTEM,
       'Add a new GET /api/projects/:id/members endpoint to our Express router in src/routes/projects.ts. Reuse the existing requireAuth middleware and the ProjectService.getMembers method, and return 404 when the project does not exist.',
-      { messageCount: 7, hasTools: true, requestedModel: 'kilo-auto/frontier' }
+      { messageCount: 7, hasTools: true }
     ),
     expected: {
       taskType: 'implementation',

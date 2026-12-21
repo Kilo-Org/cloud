@@ -25,8 +25,8 @@ export function openRouterProviderModelsSource(
   return {
     url: `https://openrouter.ai/api/frontend/v1/models/find?${searchParams}`,
     headers: () => ATTRIBUTION_HEADERS,
-    // Kilo resolves `~` latest aliases itself (`injectVirtualModels`), and the ones OpenRouter lists
-    // under a provider carry another provider's endpoint, so they must not become snapshot rows.
+    // `injectVirtualModels` rebuilds latest aliases from Kilo's pinned targets, which can differ
+    // from OpenRouter's live targets. An existing alias card would skip that reconstruction.
     parse: raw =>
       OpenRouterSearchResponse.parse(raw).data.models.filter(
         model =>

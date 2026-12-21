@@ -857,6 +857,34 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
     });
   });
 
+  test('welcome promo account context ignores Stripe issuance eligibility for app store subscriptions', async () => {
+    const user = await insertTestUser();
+    const { subscriptionId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: null,
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+      paymentProvider: KiloPassPaymentProvider.AppStore,
+      welcomePromoEligibilityReason:
+        KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+    });
+
+    const context = await getMonthlyWelcomePromoAccountContext(db, {
+      kiloUserId: user.id,
+      subscriptionId,
+      paymentProvider: KiloPassPaymentProvider.AppStore,
+    });
+
+    expect(context).toEqual({
+      isFirstTimeSubscriberEver: true,
+      welcomePromoPolicy: 'account-history-only',
+      welcomePromoEligibilityReason: null,
+    });
+  });
+
   test('loads the bonus execution plan once inside the transaction after locking kilocode_users', async () => {
     const user = await insertTestUser({
       microdollars_used: 20_000_000,

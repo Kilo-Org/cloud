@@ -2169,4 +2169,78 @@ describe('standard JSON Schema patterns', () => {
     ).toMatchObject({ success: true });
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+
+  it('deduplicates active and succeeded requests by Idempotency-Key and allows retry after terminal failure', async () => {
+    const namespace = 'user/idemp-user';
+    const triggerId = 'idempotency-dedup';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Review {{body}}',
+    });
+
+    const key = 'Kilo-Org/cloud#18936@42ceb571a7aedb8e00170a4b571dc324cc19c2b9';
+    const first = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!first.success) throw new Error('Expected first capture to succeed');
+
+    // Duplicate while captured returns original requestId without inserting a second row.
+    const dupCaptured = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupCaptured).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate while inprogress also deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+    const dupInProgress = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupInProgress).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate after terminal success still deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'success' });
+    const dupSuccess = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupSuccess).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Once all prior rows for this key are terminal failed, a retry captures a fresh delivery.
+    await stub.updateRequest(first.requestId, {
+      process_status: 'failed',
+      error_message: 'Repository clone timed out',
+    });
+    const retried = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!retried.success) throw new Error('Expected retry after failure to succeed');
+    expect(retried.deduplicated).toBeUndefined();
+    expect(retried.requestId).not.toBe(first.requestId);
+
+    // Overlong idempotency key is rejected cleanly.
+    const overlong = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': 'k'.repeat(257) },
+    });
+    expect(overlong).toEqual({ success: false, error: 'Invalid Idempotency-Key header' });
+  });
 });

@@ -256,3 +256,62 @@ describe('requests status and created_at covering index', () => {
     }
   });
 });
+
+describe('requests idempotency_key column and index', () => {
+  it('defines idempotency_key and idx_requests_idempotency_key_status in the Drizzle schema', () => {
+    const index = getTableConfig(requests).indexes.find(
+      tableIndex => tableIndex.config.name === 'idx_requests_idempotency_key_status'
+    );
+    expect(index).toBeDefined();
+    expect(index?.config.columns).toHaveLength(2);
+    expect(index?.config.columns[0]).toMatchObject({ name: 'idempotency_key' });
+    expect(index?.config.columns[1]).toMatchObject({ name: 'process_status' });
+  });
+
+  it('adds nullable idempotency_key while preserving existing rows and indexing lookups', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const filename of [
+        '0000_lumpy_loners.sql',
+        '0001_dear_tombstone.sql',
+        '0002_first_mephisto.sql',
+        '0003_sparkling_kate_bishop.sql',
+        '0004_bumpy_firebird.sql',
+        '0005_open_morph.sql',
+        '0006_noisy_daredevil.sql',
+        '0007_fresh_manta.sql',
+        '0008_existing_chat_target.sql',
+        '0009_callback_capability.sql',
+        '0010_automation_runtime_claim.sql',
+        '0011_skip_if_running.sql',
+        '0012_requests_created_at_index.sql',
+        '0013_requests_status_created_at_id_index.sql',
+      ]) {
+        await executeMigration(db, filename);
+      }
+      db.prepare(
+        `INSERT INTO requests (
+          id, timestamp, method, path, headers, body, process_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run('req-legacy', '2026-01-01T00:00:00.000Z', 'POST', '/', '{}', '{}', 'success', 1700000000);
+      const before = db.prepare('SELECT * FROM requests ORDER BY id').all() as Row[];
+
+      await executeMigration(db, '0014_requests_idempotency_key.sql');
+      const after = db.prepare('SELECT * FROM requests ORDER BY id').all() as Row[];
+      expect(after).toEqual(before.map(row => ({ ...row, idempotency_key: null })));
+
+      const plan = db
+        .prepare(
+          `EXPLAIN QUERY PLAN SELECT id, process_status FROM requests
+           WHERE idempotency_key = ? AND process_status IN ('captured', 'inprogress', 'success')
+           LIMIT 1`
+        )
+        .all('cloud:pr:123:sha') as { detail: string }[];
+      const details = plan.map(row => row.detail).join('\n');
+      expect(details).toContain('idx_requests_idempotency_key_status');
+      expect(details).not.toContain('SCAN requests');
+    } finally {
+      db.close();
+    }
+  });
+});

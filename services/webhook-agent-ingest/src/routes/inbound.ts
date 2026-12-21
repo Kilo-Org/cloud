@@ -134,7 +134,7 @@ async function handleWebhookCapture(
       return c.json(resError(result.error ?? 'Failed to capture request'), 400);
     }
 
-    logger.info('Webhook captured', {
+    logger.info(result.deduplicated ? 'Webhook deduplicated' : 'Webhook captured', {
       namespace,
       triggerId,
       requestId: result.requestId,
@@ -144,7 +144,10 @@ async function handleWebhookCapture(
     return c.json(
       resSuccess({
         requestId: result.requestId,
-        message: 'Webhook captured successfully',
+        ...(result.deduplicated ? { deduplicated: true } : {}),
+        message: result.deduplicated
+          ? 'Webhook already captured'
+          : 'Webhook captured successfully',
       })
     );
   } catch (error) {

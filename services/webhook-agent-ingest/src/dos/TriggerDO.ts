@@ -745,7 +745,7 @@ export class TriggerDO extends DurableObject<Env> {
     contentType: string | null;
     sourceIp: string | null;
   }): Promise<
-    | { success: true; requestId: string }
+    | { success: true; requestId: string; deduplicated?: boolean }
     | { success: false; error: string; issues?: WebhookBodyIssue[] }
   > {
     const generation = this.generation;
@@ -783,13 +783,20 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
-    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
-      return { success: false, error: 'Too many in-flight requests' };
-    }
-
     if (request.body.length > MAX_PAYLOAD_SIZE) {
       return { success: false, error: 'Payload too large' };
     }
+
+    const rawIdempotencyKey =
+      request.headers['idempotency-key'] ?? request.headers['Idempotency-Key'];
+    const trimmedIdempotencyKey = rawIdempotencyKey?.trim();
+    if (trimmedIdempotencyKey !== undefined && trimmedIdempotencyKey.length > 256) {
+      return { success: false, error: 'Invalid Idempotency-Key header' };
+    }
+    const idempotencyKey =
+      trimmedIdempotencyKey !== undefined && trimmedIdempotencyKey.length > 0
+        ? trimmedIdempotencyKey
+        : null;
 
     if (config.bodySchema) {
       const validation = validateWebhookBody(config.bodySchema, request.body);
@@ -805,6 +812,31 @@ export class TriggerDO extends DurableObject<Env> {
           unsupportedPatterns: validation.unsupportedPatterns.length,
         });
       }
+    }
+
+    if (idempotencyKey !== null) {
+      const existing = this.db
+        .select({ id: requestsTable.id, processStatus: requestsTable.process_status })
+        .from(requestsTable)
+        .where(
+          and(
+            eq(requestsTable.idempotency_key, idempotencyKey),
+            inArray(requestsTable.process_status, ['captured', 'inprogress', 'success'])
+          )
+        )
+        .limit(1)
+        .get();
+      if (existing !== undefined) {
+        logger.info('Webhook request deduplicated', {
+          requestId: existing.id,
+          existingStatus: existing.processStatus,
+        });
+        return { success: true, requestId: existing.id, deduplicated: true };
+      }
+    }
+
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
+      return { success: false, error: 'Too many in-flight requests' };
     }
 
     if (this.hasActiveRunToSkip(config)) {
@@ -838,6 +870,7 @@ export class TriggerDO extends DurableObject<Env> {
         source_ip: request.sourceIp,
         process_status: 'captured',
         uts_work_grant_id: config.utsWorkGrantId,
+        idempotency_key: idempotencyKey,
       })
       .run();
 

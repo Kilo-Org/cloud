@@ -2168,11 +2168,20 @@ describe('createPreparationManager', () => {
 
     it('uses single-branch blobless clone for webhook working-branch sessions and passes managed GitHub checkout args', async () => {
       const harness = createHarness();
-      harness.setGit(args =>
-        args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-test'
-          ? result(1)
-          : result(0)
-      );
+      let fetchedWorkingBranch = false;
+      harness.setGit(args => {
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-test') {
+          return result(1);
+        }
+        if (args[0] === 'show-ref' && args.at(-1) === 'refs/remotes/origin/session/kilo-test') {
+          return fetchedWorkingBranch ? result(0) : result(1);
+        }
+        if (args.includes('fetch') && args.includes('session/kilo-test')) {
+          fetchedWorkingBranch = true;
+          return result(0);
+        }
+        return result(0);
+      });
       const token = `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`;
       await harness.manager.prepare(
         routeSpec({
@@ -2211,7 +2220,7 @@ describe('createPreparationManager', () => {
     it('fails closed when probing a remote working branch fails with a network error after single-branch clone', async () => {
       const harness = createHarness();
       harness.setGit(args => {
-        if (args[0] === 'show-ref' && args.at(-1) === 'refs/heads/session/kilo-resumed') {
+        if (args[0] === 'show-ref') {
           return result(1);
         }
         if (args.includes('fetch') && args.includes('session/kilo-resumed')) {

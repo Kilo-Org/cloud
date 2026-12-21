@@ -60,13 +60,6 @@ function posthogHost(): string {
   return configured || USER_DELETION_DEFAULT_POSTHOG_HOST;
 }
 
-export function getPostHogPersonsSearchUrl(email: string): string {
-  const host = posthogHost();
-  const projectId = getEnvVariable('POSTHOG_ENVIRONMENT_ID').trim();
-  const path = projectId ? `/project/${encodeURIComponent(projectId)}/persons` : '/persons';
-  return `${host}${path}?search=${encodeURIComponent(email.trim().toLowerCase())}`;
-}
-
 function environmentsBase(host: string, environmentId: string): string {
   return `${host}/api/environments/${encodeURIComponent(environmentId)}`;
 }

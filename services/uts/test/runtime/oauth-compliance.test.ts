@@ -848,7 +848,7 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
   });
 
-  it('refuses revoking a token issued to another client with invalid_client, and answers 200 for an unknown one', async () => {
+  it('answers 200 without revoking for another client token (no oracle) and for an unknown token', async () => {
     const mismatch = fakeGrants({
       revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
     });
@@ -856,8 +856,8 @@ describe('OAuth 2.1 standards compliance', () => {
       formRequest('/revoke', { token: randomCredential(), client_id: 'kilo-cli' }),
       oauthDeps(mismatch.access)
     );
-    expect(crossClient.status).toBe(400);
-    expect(await errorOf(crossClient)).toBe('invalid_client');
+    expect(crossClient.status).toBe(200);
+    expect(await crossClient.text()).toBe('');
     expect(mismatch.calls.map(item => item.method)).toEqual(['revoke']);
 
     const unknown = await call(

@@ -1,37 +1,55 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import type { ClientAttesters } from '../attest/client-attestation';
+import { type JtiUse, authenticateWebClient } from '../bff/client-auth';
+import type { WebClientDeps } from '../bff/deps';
 import type { UtsConfig } from '../env';
-import type { GrantsAccess, RevokeResult } from '../grants/store';
+import type { GrantsAccess } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { identifyClient } from './clients';
+import type { DpopNonceRead } from './dpop-nonce';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
-import { publicClientAuthRefusal } from './token-endpoint';
+import {
+  carriesClientAttestation,
+  clientAttestationRefusal,
+  mixedClientAttestation,
+  multipleClientAuthentication,
+  publicClientAuthRefusal,
+} from './token-endpoint';
 
 /**
  * POST /revoke (RFC 7009). A refresh token revokes its first-party grant (and its device session)
  * or its whole third-party family, writes the feed entry and the audit row in one statement
- * (design 5.6), and answers 200. An unknown or already revoked token also answers 200 (RFC 7009
- * section 2.2). A token issued to another client answers 400 `invalid_client` and changes nothing
- * (RFC 7009 section 2.1); the statement's denied audit row records the attempt. An access token
- * answers `unsupported_token_type`: it lives 10 minutes, and its grant is revoked through the
- * refresh credential.
+ * (design 5.6), and answers 200. An unknown, already revoked, or another-client token also answers
+ * 200 without revoking it (RFC 7009 section 2.2), avoiding a token-existence / client-ownership
+ * oracle while still writing the statement's denied audit row. An access token answers
+ * `unsupported_token_type`: it lives 10 minutes, and its grant is revoked through the refresh
+ * credential.
  *
  * After the statement commits, the feed entries it wrote go to both feed objects, and the call
  * answers 200 once one confirms. When neither does, the revocation still stands and the backfill
  * adds the entries within seconds; the call answers 503 so the client retries, and the retry finds
  * the token already revoked.
  *
- * A public client identifies by `client_id` alone: HTTP Basic, a `client_secret`, a client
- * assertion, or two methods at once answer `invalid_client` (`publicClientAuthRefusal`). No DPoP
- * proof is needed, so a device that lost its key can still sign out; whoever holds a stolen
- * first-party refresh token can therefore sign that device out, a denial of service and nothing
- * more (design 5.6).
+ * Client authentication supports:
+ * - `none`: public clients identifying by `client_id` alone (no DPoP proof needed so a device that
+ *   lost its key can still sign out).
+ * - `attest_jwt_client_auth`: public clients sending `OAuth-Client-Attestation` + PoP headers.
+ * - `private_key_jwt`: `kilo-web` sending a single-use `client-authentication+jwt` assertion.
  */
 
-export type RevokeDeps = { config: UtsConfig; grants: GrantsAccess; publish: FeedPublish };
+export type RevokeDeps = {
+  config: UtsConfig;
+  grants: GrantsAccess;
+  publish: FeedPublish;
+  web?: Pick<WebClientDeps, 'keys'>;
+  clientAttesters?: () => ClientAttesters;
+  dpopNonce?: DpopNonceRead;
+};
 
 /** A compact JWS: three base64url parts, the header always starting `eyJ`. */
 const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -42,46 +60,112 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
-  const refused = publicClientAuthRefusal(request, form.params);
-  if (refused !== null) return refused;
-  const token = form.params.one('token');
-  const clientId = form.params.one('client_id');
-  if (token.status !== 'present' || clientId.status !== 'present') {
-    return oauthError('invalid_request', 400, 'token and client_id are required once');
+
+  const mixedAttestation = mixedClientAttestation(request, form.params);
+  if (mixedAttestation !== null) return mixedAttestation;
+
+  const hasAssertion =
+    form.params.all('client_assertion').length > 0 ||
+    form.params.all('client_assertion_type').length > 0;
+
+  let resolvedClientId: string;
+  let webAssertion: JtiUse | null = null;
+  if (hasAssertion && deps.web !== undefined) {
+    const authorization = request.headers.get('Authorization');
+    if (authorization !== null || form.params.all('client_secret').length > 0) {
+      return multipleClientAuthentication(authorization);
+    }
+    const auth = await authenticateWebClient(
+      form.params,
+      await deps.web.keys(),
+      deps.config.endpoints.issuer,
+      Math.floor(Date.now() / 1000)
+    );
+    if (auth.status === 'unavailable') return temporarilyUnavailable();
+    if (auth.status !== 'authenticated') {
+      return oauthError('invalid_client', 400, 'client authentication failed');
+    }
+    resolvedClientId = KILO_WEB_CLIENT_ID;
+    webAssertion = auth.assertion;
+  } else {
+    const refused = publicClientAuthRefusal(request, form.params);
+    if (refused !== null) return refused;
+    const clientId = form.params.one('client_id');
+    if (clientId.status !== 'present') {
+      return oauthError('invalid_request', 400, 'token and client_id are required once');
+    }
+    if (identifyClient(clientId.value).kind === 'unknown') {
+      return oauthError('invalid_client', 400, 'unknown client');
+    }
+    resolvedClientId = clientId.value;
   }
-  if (identifyClient(clientId.value).kind === 'unknown') {
-    return oauthError('invalid_client', 400, 'unknown client');
+
+  const token = form.params.one('token');
+  if (token.status !== 'present') {
+    return oauthError('invalid_request', 400, 'token is required once');
   }
   if (JWT_SHAPE.test(token.value)) {
     return oauthError('unsupported_token_type', 400, 'revoke the refresh token instead');
   }
   const revoked = new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
-  if (grantIdOfFirstPartyRefreshToken(token.value) === null && !isRandomCredential(token.value)) {
-    return revoked;
+  const revocableShape =
+    grantIdOfFirstPartyRefreshToken(token.value) !== null || isRandomCredential(token.value);
+  if (webAssertion === null) {
+    const hasAttestation = carriesClientAttestation(request);
+    if (!revocableShape && !hasAttestation) return revoked;
+    // Enforce the anonymous write rate limit BEFORE client attestation so throttled or invalid
+    // callers cannot grow `uts.dpop_proofs` or burn PoP jtis against the identity store.
+    const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_revoke');
+    if (retryAfter !== null) {
+      return oauthError('temporarily_unavailable', 429, undefined, {
+        'Retry-After': String(retryAfter),
+      });
+    }
+    if (hasAttestation) {
+      const attestationFailed = await clientAttestationRefusal(
+        request,
+        form.params,
+        deps.config.endpoints.issuer,
+        deps.clientAttesters,
+        {
+          grants: deps.grants,
+          ...(deps.dpopNonce !== undefined ? { dpopNonce: deps.dpopNonce } : {}),
+          endpoint: 'revoke',
+        }
+      );
+      if (attestationFailed !== null) return attestationFailed;
+      if (!revocableShape) return revoked;
+    }
   }
-  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_revoke');
-  if (retryAfter !== null) {
-    return oauthError('temporarily_unavailable', 429, undefined, {
-      'Retry-After': String(retryAfter),
-    });
-  }
-  let outcome: RevokeResult['outcome'];
-  let feedEntries: FeedEntry[];
+  let assertionReplayed = false;
+  let feedEntries: FeedEntry[] = [];
   try {
-    // Revoked, already revoked and unknown answer 200; a token of another client is refused.
-    ({ outcome, feedEntries } = await deps.grants(async grants =>
-      grants.revoke({
+    const result = await deps.grants(async grants => {
+      if (webAssertion !== null) {
+        const fresh = await grants.consumeJti(webAssertion);
+        if (!fresh) return { replayed: true as const, feedEntries: [] as FeedEntry[] };
+      }
+      if (!revocableShape) return { replayed: false as const, feedEntries: [] as FeedEntry[] };
+      // Revoked, already revoked, unknown, and another-client tokens all answer 200 (RFC 7009
+      // section 2.2) so `/revoke` exposes no cross-client token existence oracle; a cross-client
+      // attempt still leaves the token intact and records a denied audit row.
+      const res = await grants.revoke({
         environment: deps.config.environment,
         tokenHash: await sha256(token.value),
-        clientId: clientId.value,
-      })
-    ));
+        clientId: resolvedClientId,
+      });
+      return { replayed: false as const, feedEntries: res.feedEntries };
+    });
+    assertionReplayed = result.replayed;
+    feedEntries = result.feedEntries;
   } catch (error) {
     return failureResponse(error, 'revoke');
   }
-  if (outcome === 'client_mismatch') {
-    return oauthError('invalid_client', 400, 'the token was issued to another client');
+  if (assertionReplayed) {
+    return oauthError('invalid_client', 400, 'client authentication failed');
   }
-  if ((await deps.publish(feedEntries)) === 'unpublished') return temporarilyUnavailable();
+  if (feedEntries.length > 0 && (await deps.publish(feedEntries)) === 'unpublished') {
+    return temporarilyUnavailable();
+  }
   return revoked;
 }

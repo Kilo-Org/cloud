@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { decodeProtectedHeader } from 'jose';
 import {
   type IssuedToken,
   type TokenResponse,
@@ -24,6 +25,7 @@ import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
+import { shake256 } from '../keys/shake256';
 import {
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
@@ -165,11 +167,38 @@ export function signerAccess(
   };
 }
 
+export type IdTokenSigningAlg = 'ML-DSA-87' | 'EdDSA';
+
+/** Reads the signing algorithm from a compact JWS header, falling back to `EdDSA` if unparsable. */
+export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
+  try {
+    const header = decodeProtectedHeader(jwt);
+    if (header.alg === 'ML-DSA-87' || header.alg === 'EdDSA') return header.alg;
+  } catch {
+    // Non-JWT synthetic inputs in unit tests fall back to EdDSA.
+  }
+  return 'EdDSA';
+}
+
+/**
+ * Computes OIDC `at_hash` per *OpenID Connect Token Hash Algorithms 1.0* Table 1:
+ * - `ML-DSA-87`: left 32 octets of `SHAKE256(ASCII(accessToken), 64)` base64url-encoded (43 chars).
+ * - `EdDSA` (Ed25519): left 32 octets of `SHA-512(ASCII(accessToken))` base64url-encoded (43 chars).
+ */
+export async function computeAtHash(accessToken: string, alg: IdTokenSigningAlg): Promise<string> {
+  const bytes = new TextEncoder().encode(accessToken);
+  if (alg === 'ML-DSA-87') {
+    return base64url(shake256(bytes, 64).subarray(0, 32));
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', bytes));
+  return base64url(digest.subarray(0, 32));
+}
+
 /**
  * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
- * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token. For
- * EdDSA over Ed25519 that hash is the base64url left half of the SHA-512 digest of its ASCII
- * octets (OpenID Connect Token Hash Algorithms, table 1). `amr` carries the sign-in's RFC 8176
+ * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token,
+ * using the hash paired with the ID Token's signing algorithm (`ML-DSA-87` → SHAKE256, `EdDSA` →
+ * SHA-512, per OpenID Connect Token Hash Algorithms Table 1). `amr` carries the sign-in's RFC 8176
  * values, never the UTS method names access tokens carry.
  */
 export async function idTokenClaims(
@@ -177,11 +206,10 @@ export async function idTokenClaims(
   clientId: string,
   minted: Minted,
   accessToken: string,
-  nowSeconds: number
+  nowSeconds: number,
+  alg: IdTokenSigningAlg
 ): Promise<SignableIdTokenClaims> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
-  );
+  const atHash = await computeAtHash(accessToken, alg);
   const oidc = minted.oidc;
   const amr = rfc8176AmrOf(minted.amr);
   return SignableIdTokenClaimsSchema.parse({
@@ -194,7 +222,7 @@ export async function idTokenClaims(
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
-    at_hash: base64url(digest.subarray(0, 32)),
+    at_hash: atHash,
     ...(oidc?.email == null
       ? {}
       : { email: oidc.email.address, email_verified: oidc.email.verified }),

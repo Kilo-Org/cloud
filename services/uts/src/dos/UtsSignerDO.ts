@@ -292,17 +292,19 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   /**
-   * Signs one OIDC ID token with the current key: compact JWS, header `alg: EdDSA`, `typ: JWT`,
-   * `kid`. The claim set must name this environment's issuer, be issued now, and expire within 10
-   * minutes. Access-token claim sets never pass here, and ID-token claim sets never pass `sign`.
+   * Signs one OIDC ID token with the current key: compact JWS, header `alg` (`ML-DSA-87` or
+   * `EdDSA`), `typ: JWT`, `kid`. The claim set must name this environment's issuer, be issued now,
+   * and expire within 10 minutes. Access-token claim sets never pass here, and ID-token claim sets
+   * never pass `sign`.
    */
   async signIdToken(claims: unknown, auth?: string): Promise<SignResult> {
     return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth);
   }
 
   /**
-   * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg:
-   * EdDSA`, `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this environment's
+   * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg`
+   * (`ML-DSA-87` or `EdDSA`), `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this
+   * environment's
    * issuer, be issued now, and expire within 2 minutes. No access-token or ID-token claim set
    * passes here (a Logout Token carries `events` and never `nonce`), and a Logout Token claim set
    * passes neither `sign` nor `signIdToken`.

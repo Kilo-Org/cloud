@@ -45,6 +45,7 @@ import {
   type SignerAccess,
   accessTokenClaims,
   idTokenClaims,
+  signingAlgOfJwt,
   tokenResponseBody,
 } from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
@@ -456,7 +457,7 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
   return null;
 }
 
-function carriesClientAttestation(request: Request): boolean {
+export function carriesClientAttestation(request: Request): boolean {
   return (
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
     request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
@@ -769,22 +770,34 @@ async function signIdToken(
   signed: SignedMint
 ): Promise<string | Response> {
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
-  const claims = await idTokenClaims(
-    deps.config,
-    clientId,
-    minted,
-    signed.tokens[0],
-    Math.floor(signed.nowMs / 1000)
-  ).catch((error: unknown) => {
-    console.error(
-      JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+  const nowSeconds = Math.floor(signed.nowMs / 1000);
+  const expectedAlg = signingAlgOfJwt(signed.tokens[0]);
+  const buildClaims = (alg: 'ML-DSA-87' | 'EdDSA') =>
+    idTokenClaims(deps.config, clientId, minted, signed.tokens[0], nowSeconds, alg).catch(
+      (error: unknown) => {
+        console.error(
+          JSON.stringify({ event: 'uts.token.id_token_claims_refused', error: String(error) })
+        );
+        return null;
+      }
     );
-    return null;
-  });
+  const claims = await buildClaims(expectedAlg);
   if (claims === null) return oauthError('server_error', 500);
   const result = await deps.signIdToken(grantId, claims);
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  // If the signer rotated between `signMany` (access token) and `signIdToken` (EdDSA ↔ ML-DSA-87),
+  // recompute `at_hash` for the ID Token's actual signing algorithm and re-sign once.
+  const actualAlg = signingAlgOfJwt(result.token);
+  if (actualAlg !== expectedAlg) {
+    const rotatedClaims = await buildClaims(actualAlg);
+    if (rotatedClaims === null) return oauthError('server_error', 500);
+    const reSigned = await deps.signIdToken(grantId, rotatedClaims);
+    if (reSigned.status === 'unavailable') return temporarilyUnavailable();
+    if (reSigned.status === 'misconfigured') return oauthError('server_error', 500);
+    if (signingAlgOfJwt(reSigned.token) !== actualAlg) return temporarilyUnavailable();
+    return reSigned.token;
+  }
   return result.token;
 }
 

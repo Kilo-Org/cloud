@@ -254,10 +254,29 @@ describe('enforcedEnkryptInputDetectors', () => {
       APP_SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS
     );
     const configurable: readonly EnkryptDetectorId[] = ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS;
+    for (const id of configurable) {
+      expect(enforced[id]).toBe(detectors[id]);
+    }
     for (const id of ENKRYPT_DETECTOR_IDS.filter(id => !configurable.includes(id))) {
       expect(enforced[id]).toEqual(createDefaultEnkryptInputDetectors()[id]);
       expect(enforced[id].enabled).toBe(false);
     }
+  });
+
+  it('enforces a detector the shared configurable list adds later', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/app-shared/organizations', () => ({
+        ...jest.requireActual('@kilocode/app-shared/organizations'),
+        ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS: ['injection_attack', 'pii', 'toxicity'],
+      }));
+      const isolated = await import('./detectors');
+      const detectors = allEnabled();
+      const enforced = isolated.enforcedEnkryptInputDetectors(detectors);
+
+      expect(enforced.toxicity).toBe(detectors.toxicity);
+      expect(isolated.enabledEnkryptDetectorIds(enforced)).toContain('toxicity');
+    });
+    jest.dontMock('@kilocode/app-shared/organizations');
   });
 
   it('never enforces a saved policy violation detector', () => {

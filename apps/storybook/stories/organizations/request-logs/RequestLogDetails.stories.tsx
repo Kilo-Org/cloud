@@ -2,9 +2,11 @@ import type { Meta, StoryObj } from '@storybook/nextjs';
 import {
   RequestSummary,
   RoutingSections,
-  type RequestLogDetails,
-  type RequestLogRow,
 } from '@/components/organizations/request-logs/RequestLogDetailsSheet';
+import type {
+  RequestLogDetails,
+  RequestLogRow,
+} from '@/components/organizations/request-logs/request-log-types';
 
 const row: RequestLogRow = {
   id: 'ae1b636f-d211-4c04-96a9-3f1f2b7c8e10',

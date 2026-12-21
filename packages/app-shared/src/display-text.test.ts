@@ -68,10 +68,36 @@ describe('displaySafeText', () => {
     expect(displaySafeText('\u115F\u1160\u2800\uFFA0')).toBe('\\u115f\\u1160\\u2800\\uffa0');
   });
 
-  it('keeps a combining mark and a variation selector', () => {
+  it('keeps a visible combining mark', () => {
     expect(displaySafeText('e\u0301')).toBe('e\u0301');
     expect(displaySafeText('a\u0308\u0304b')).toBe('a\u0308\u0304b');
-    expect(displaySafeText('\u2764\uFE0F')).toBe('\u2764\uFE0F');
+  });
+
+  it('spells out non-ASCII space separators', () => {
+    expect(displaySafeText('a\u00A0b')).toBe('a\\u00a0b');
+    expect(displaySafeText('a\u1680b')).toBe('a\\u1680b');
+    expect(displaySafeText('a\u2000b')).toBe('a\\u2000b');
+    expect(displaySafeText('a\u200Ab')).toBe('a\\u200ab');
+    expect(displaySafeText('a\u202Fb')).toBe('a\\u202fb');
+    expect(displaySafeText('a\u205Fb')).toBe('a\\u205fb');
+    expect(displaySafeText('a\u3000b')).toBe('a\\u3000b');
+  });
+
+  it('spells out invisible default-ignorable code points', () => {
+    expect(displaySafeText('a\u034Fb')).toBe('a\\u034fb');
+    expect(displaySafeText('a\u17B4b')).toBe('a\\u17b4b');
+    expect(displaySafeText('a\u17B5b')).toBe('a\\u17b5b');
+    expect(displaySafeText('a\u180Bb\u180C\u180D\u180F')).toBe('a\\u180bb\\u180c\\u180d\\u180f');
+    expect(displaySafeText('\u2764\uFE0F')).toBe('\u2764\\ufe0f');
+    expect(displaySafeText('a\uFE00b')).toBe('a\\ufe00b');
+    expect(displaySafeText('a\u{E0100}b')).toBe('a\\U000E0100b');
+    expect(displaySafeText('a\u2065b')).toBe('a\\u2065b');
+    expect(displaySafeText('a\uFFF0b')).toBe('a\\ufff0b');
+  });
+
+  it('prints distinct inputs differently', () => {
+    expect(displaySafeText('a b')).not.toBe(displaySafeText('a\u00A0b'));
+    expect(displaySafeText('ab')).not.toBe(displaySafeText('a\u034Fb'));
   });
 
   it('keeps an astral character whole', () => {

@@ -23,7 +23,8 @@ import {
 } from '@/lib/admin/admin-permissions';
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
-import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
+import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
+import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -2406,7 +2407,7 @@ export const adminRouter = createTRPCRouter({
               // Case-sensitive suffix match — `like` (not `ilike`) so search
               // eligibility cannot disagree with isEligibleForPlatformAdmin.
               or(
-                ...platformAdminDomains.map(domain =>
+                ...CORPORATE_EMAIL_DOMAINS.map(domain =>
                   and(
                     eq(kilocode_users.hosted_domain, domain),
                     like(kilocode_users.google_user_email, `%@${domain}`)

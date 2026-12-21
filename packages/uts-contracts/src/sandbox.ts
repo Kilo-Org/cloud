@@ -66,6 +66,23 @@ const ResourceIdSchema = z.string().min(1).max(256);
  */
 export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
 
+/** Formats the canonical `<sessionId>:<generation>` sandbox session key. */
+export function formatSandboxSessionKey(sessionId: string, generation: number): string {
+  return `${sessionId}:${generation}`;
+}
+
+/**
+ * Parses a sandbox session key through {@link SandboxSessionKeySchema}, splitting on the last
+ * colon so session ids may themselves contain colons. Returns null for any key the contract rejects.
+ */
+export function parseSandboxSessionKey(
+  key: string
+): { sessionId: string; generation: number } | null {
+  if (!SandboxSessionKeySchema.safeParse(key).success) return null;
+  const separator = key.lastIndexOf(':');
+  return { sessionId: key.slice(0, separator), generation: Number(key.slice(separator + 1)) };
+}
+
 export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,

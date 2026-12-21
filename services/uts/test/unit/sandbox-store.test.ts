@@ -171,6 +171,8 @@ describe('sandbox grant store issue', () => {
       { ttlSeconds: 100_000 },
       { scopes: [] },
       { sessionId: 'missing-counter' },
+      { sessionId: 'session-1\n:0' },
+      { sessionId: 'session-1:01' },
       { authorizationId: '' },
     ]) {
       await expect(store.issue(input(overrides))).rejects.toMatchObject(invalidInput);

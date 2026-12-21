@@ -1,3 +1,4 @@
+import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
@@ -233,7 +234,7 @@ export async function POST(request: Request): Promise<Response> {
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);
     }
     const { balance } = await getBalanceAndOrgSettings(organizationId ?? undefined, payer);
-    return outcome(balance >= 1 ? 204 : 402);
+    return outcome(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
   } catch (error) {
     if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND'))
       return outcome(403);

@@ -70,6 +70,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import { assertFactoryRequestLive } from './factory-workflow.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
@@ -667,11 +668,7 @@ function interactionRefusal(
       });
     case 'balance':
       if (outcome.status === 402)
-        return new V1Failure(
-          402,
-          'insufficient_credits',
-          'Insufficient credits: $1 minimum required'
-        );
+        return new V1Failure(402, 'insufficient_credits', CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE);
       if (outcome.status === 404) return notFound('No such chat');
       // A balance read that failed is retryable, exactly like the /v1 balance gate; the
       // interaction is still pending and the same reply can be sent again.

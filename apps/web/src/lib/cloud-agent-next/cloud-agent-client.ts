@@ -20,6 +20,7 @@ import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
 import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
 export type { RuntimeAgentInput, RuntimeSkillInput };
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -556,7 +557,7 @@ export class InsufficientCreditsError extends Error {
   readonly httpStatus = 402;
   readonly code = 'PAYMENT_REQUIRED';
 
-  constructor(message = 'Insufficient credits: $1 minimum required') {
+  constructor(message = CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE) {
     super(message);
     this.name = 'InsufficientCreditsError';
   }

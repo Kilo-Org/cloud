@@ -10,6 +10,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organizat
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import { matchesFactorySandbox, verifyFactoryGrant } from './factory-workflow.js';
@@ -664,7 +665,7 @@ async function checkWorkspacePlacement(
 }
 
 /**
- * The $1 minimum balance check on billable chat turns and builds. The token is the
+ * The minimum balance check on billable chat turns and builds. The token is the
  * Worker-internal credential the request already derived; it never leaves the Worker.
  */
 export async function assertBillableBalance(
@@ -679,7 +680,7 @@ export async function assertBillableBalance(
     hasOrganization: orgId !== null,
   });
   if (result.status === 402) {
-    throw new V1Failure(402, 'insufficient_credits', 'Insufficient credits: $1 minimum required');
+    throw new V1Failure(402, 'insufficient_credits', CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE);
   }
   throw new V1Failure(503, 'balance_unavailable', 'The account balance is unavailable', {
     retryable: true,

@@ -6,16 +6,12 @@ import {
   type CodeReviewPlatform,
   codeReviewPlatformLabel,
   isPersonalReviewPlatform,
-  MANUAL_REVIEW_PLATFORMS,
-  PERSONAL_REVIEW_PLATFORMS,
   type PersonalReviewPlatform,
   type RepositoryModelOverrideInput,
 } from '@kilocode/app-shared/code-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseParam } from '@/lib/route-params';
-
-export { CODE_REVIEW_PLATFORM_CAPABILITIES, MANUAL_REVIEW_PLATFORMS, PERSONAL_REVIEW_PLATFORMS };
 
 export {
   GATE_THRESHOLDS,

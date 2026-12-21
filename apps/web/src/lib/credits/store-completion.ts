@@ -1,6 +1,6 @@
 import { credit_transactions, kilo_pass_audit_log } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { enqueueCreditEvent } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
@@ -20,6 +20,7 @@ import {
 import { StoreCreditPurchaseOwnedByAnotherAccountError } from './store-purchase-errors';
 import { storeCreditPaymentId } from './store-products';
 import {
+  googlePlayCreditProviderTransactionId,
   storeCreditRefundLookupProviderTransactionIds,
   type ValidatedStoreCreditPurchase,
 } from './store-verifier';
@@ -65,7 +66,27 @@ export async function completeStoreCreditPurchase(params: {
 }> {
   const { user, purchase, dbOrTx } = params;
 
-  const paymentId = storeCreditPaymentId(purchase.paymentProvider, purchase.providerTransactionId);
+  // Google Play documents orderId as optional while the purchase token is
+  // always present for the purchase. Keying on the order id when Play returns
+  // one lets a retry or concurrent completion that omits it acquire a
+  // different lock and grant a second time, so a purchase carrying a token is
+  // always keyed by the token's non-reversible digest. The raw token never
+  // becomes a lock key, ledger value, audit field, or reported error.
+  const googlePlayPurchaseToken = purchase.googlePlayPurchaseToken;
+  const canonicalProviderTransactionId =
+    purchase.paymentProvider === KiloPassPaymentProvider.GooglePlay &&
+    typeof googlePlayPurchaseToken === 'string' &&
+    googlePlayPurchaseToken.length > 0
+      ? googlePlayCreditProviderTransactionId({ purchaseToken: googlePlayPurchaseToken })
+      : purchase.providerTransactionId;
+  const providerTransactionIdCandidates = [
+    ...new Set([canonicalProviderTransactionId, purchase.providerTransactionId]),
+  ];
+
+  const paymentId = storeCreditPaymentId(purchase.paymentProvider, canonicalProviderTransactionId);
+  const candidatePaymentIds = providerTransactionIdCandidates.map(id =>
+    storeCreditPaymentId(purchase.paymentProvider, id)
+  );
   const amountUsd = purchase.amountUsd * purchase.quantity;
   const amountCents = roundUsdToCents(amountUsd);
   const amountMicrodollars = purchase.amountMicrodollars;
@@ -74,18 +95,28 @@ export async function completeStoreCreditPurchase(params: {
   const attemptedCreditTransactionId = crypto.randomUUID();
   const storeTransaction = {
     paymentProvider: purchase.paymentProvider,
-    providerTransactionIds: [purchase.providerTransactionId],
+    providerTransactionIds: providerTransactionIdCandidates,
   };
-  // The refund event table stores the raw Play purchase token by design, while a
-  // grant is keyed by the token digest when Play reported no order id, so the
-  // refund lookup also matches the raw token. It may reach this SELECT only: the
-  // token never becomes a lock key or a ledger value.
+  // The refund event table stores the raw Play purchase token by design, so the
+  // refund lookup also matches the raw token (and the canonical digest). It may
+  // reach this SELECT only: the token never becomes a lock key or a ledger value.
   const refundLookupTransaction = {
     paymentProvider: purchase.paymentProvider,
-    providerTransactionIds: storeCreditRefundLookupProviderTransactionIds(purchase),
+    providerTransactionIds: [
+      ...new Set([
+        ...storeCreditRefundLookupProviderTransactionIds(purchase),
+        canonicalProviderTransactionId,
+      ]),
+    ],
   };
 
-  const asAlreadyProcessed = (existing: { id: string; kiloUserId: string } | null) => {
+  type ExistingGrant = {
+    id: string;
+    kiloUserId: string;
+    stripePaymentId: string | null;
+  };
+
+  const asAlreadyProcessed = (existing: ExistingGrant | null) => {
     if (!existing) {
       throw new Error('Failed to find the existing store credit transaction');
     }
@@ -107,11 +138,11 @@ export async function completeStoreCreditPurchase(params: {
    * credit event is the store's money event, not the refund: a refund is reported by the store
    * notification handler.
    */
-  const enqueueBouncerPurchase = async (tx: DrizzleTransaction) => {
+  const enqueueBouncerPurchase = async (tx: DrizzleTransaction, eventId: string) => {
     if (purchase.environment !== 'Production') return;
     await enqueueCreditEvent(tx, {
       type: 'store.purchase',
-      eventId: paymentId,
+      eventId,
       occurredAt: purchase.purchasedAtIso,
       userId: user.id,
       provider: isAppStore ? 'apple' : 'google',
@@ -132,21 +163,27 @@ export async function completeStoreCreditPurchase(params: {
       );
     }
 
-    const findGrant = async () =>
-      (
-        await tx
-          .select({
-            id: credit_transactions.id,
-            kiloUserId: credit_transactions.kilo_user_id,
-          })
-          .from(credit_transactions)
-          .where(eq(credit_transactions.stripe_payment_id, paymentId))
-          .limit(1)
-      )[0] ?? null;
+    const findGrant = async (): Promise<ExistingGrant | null> => {
+      const rows = await tx
+        .select({
+          id: credit_transactions.id,
+          kiloUserId: credit_transactions.kilo_user_id,
+          stripePaymentId: credit_transactions.stripe_payment_id,
+        })
+        .from(credit_transactions)
+        .where(inArray(credit_transactions.stripe_payment_id, candidatePaymentIds));
+      return rows.find(row => row.stripePaymentId === paymentId) ?? rows[0] ?? null;
+    };
 
+    const existingGrant = await findGrant();
     const refundEvent = await findEffectiveStoreCreditRefundEvent(tx, refundLookupTransaction);
-    if (refundEvent && !(await findGrant())) {
+    if (refundEvent && !existingGrant) {
       throw new Error(STORE_PURCHASE_REFUNDED_MESSAGE);
+    }
+    if (existingGrant) {
+      const replay = asAlreadyProcessed(existingGrant);
+      await enqueueBouncerPurchase(tx, existingGrant.stripePaymentId ?? paymentId);
+      return replay;
     }
 
     const didGrant = await processTopUp(
@@ -197,7 +234,7 @@ export async function completeStoreCreditPurchase(params: {
           kind: 'store_credit_pack',
           paymentProvider: purchase.paymentProvider,
           productId: purchase.productId,
-          providerTransactionId: purchase.providerTransactionId,
+          providerTransactionId: canonicalProviderTransactionId,
           environment: purchase.environment,
           amountUsd,
           ...(purchase.environment === 'Production' && priorProductionGrant.length === 0
@@ -205,7 +242,7 @@ export async function completeStoreCreditPurchase(params: {
             : {}),
         },
       });
-      await enqueueBouncerPurchase(tx);
+      await enqueueBouncerPurchase(tx, paymentId);
       return {
         alreadyProcessed: false,
         amountUsd,
@@ -219,8 +256,9 @@ export async function completeStoreCreditPurchase(params: {
     // purchase the refund already clawed back, so it stays idempotent too. The
     // grant may have committed on a previous attempt whose bouncer enqueue was
     // lost, so re-attempt the idempotent enqueue here rather than skip it.
-    const replay = asAlreadyProcessed(await findGrant());
-    await enqueueBouncerPurchase(tx);
+    const fallbackGrant = await findGrant();
+    const replay = asAlreadyProcessed(fallbackGrant);
+    await enqueueBouncerPurchase(tx, fallbackGrant?.stripePaymentId ?? paymentId);
     return replay;
   };
 

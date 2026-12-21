@@ -718,6 +718,232 @@ describe('completeStoreCreditPurchase', () => {
   });
 });
 
+describe('Google Play purchase token canonical identity', () => {
+  function tokenPlayPurchase(params: {
+    orderId?: string;
+    purchaseToken: string;
+    environment?: 'Production' | 'Sandbox';
+  }): ValidatedStoreCreditPurchase {
+    const providerTransactionId =
+      params.orderId ??
+      googlePlayCreditProviderTransactionId({ purchaseToken: params.purchaseToken });
+    return playPurchase(providerTransactionId, {
+      googlePlayPurchaseToken: params.purchaseToken,
+      environment: params.environment ?? 'Sandbox',
+    });
+  }
+
+  it.each([true, false])(
+    'grants once when retries switch between order id and token digest (order id first: %s)',
+    async orderIdFirst => {
+      const user = await insertTestUser();
+      const orderId = `GPA.${crypto.randomUUID()}`;
+      const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+      const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+      const withOrderId = tokenPlayPurchase({ orderId, purchaseToken, environment: 'Production' });
+      const withoutOrderId = tokenPlayPurchase({ purchaseToken, environment: 'Production' });
+
+      const granted = await completeStoreCreditPurchase({
+        user,
+        purchase: orderIdFirst ? withOrderId : withoutOrderId,
+      });
+      const replayed = await completeStoreCreditPurchase({
+        user,
+        purchase: orderIdFirst ? withoutOrderId : withOrderId,
+      });
+
+      expect(granted.alreadyProcessed).toBe(false);
+      expect(replayed).toEqual({
+        alreadyProcessed: true,
+        amountUsd: 10,
+        amountMicrodollars: toMicrodollars(10),
+        creditTransactionId: granted.creditTransactionId,
+      });
+      const canonicalPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest);
+      expect(await creditRowsForPayment(canonicalPaymentId)).toHaveLength(1);
+      expect(
+        await creditRowsForPayment(
+          storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, orderId)
+        )
+      ).toEqual([]);
+      expect(await balanceOf(user.id)).toBe(toMicrodollars(10));
+
+      const allCreditRows = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, user.id));
+      expect(allCreditRows).toHaveLength(1);
+      expect(allCreditRows[0]?.stripe_payment_id).toBe(canonicalPaymentId);
+      expect(JSON.stringify(allCreditRows)).not.toContain(purchaseToken);
+
+      const audit = await db.query.kilo_pass_audit_log.findMany({
+        where: eq(kilo_pass_audit_log.kilo_user_id, user.id),
+      });
+      expect(audit).toHaveLength(1);
+      expect((audit[0]?.payload_json as Record<string, unknown>).providerTransactionId).toBe(
+        digest
+      );
+      expect(JSON.stringify(audit)).not.toContain(purchaseToken);
+
+      const outbox = await db
+        .select()
+        .from(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+      expect(outbox).toHaveLength(1);
+      expect(outbox[0]?.event_id).toBe(canonicalPaymentId);
+      expect(JSON.stringify(outbox)).not.toContain(purchaseToken);
+    }
+  );
+
+  it('grants once when completions for the same token race with and without an order id', async () => {
+    const user = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+
+    const [first, second] = await Promise.all([
+      completeStoreCreditPurchase({
+        user,
+        purchase: tokenPlayPurchase({ orderId, purchaseToken, environment: 'Production' }),
+      }),
+      completeStoreCreditPurchase({
+        user,
+        purchase: tokenPlayPurchase({ purchaseToken, environment: 'Production' }),
+      }),
+    ]);
+
+    expect([first.alreadyProcessed, second.alreadyProcessed].sort()).toEqual([false, true]);
+    expect(first.creditTransactionId).toBe(second.creditTransactionId);
+    expect(await balanceOf(user.id)).toBe(toMicrodollars(10));
+    expect(
+      await creditRowsForPayment(storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest))
+    ).toHaveLength(1);
+    expect(
+      await db.query.kilo_pass_audit_log.findMany({
+        where: eq(kilo_pass_audit_log.kilo_user_id, user.id),
+      })
+    ).toHaveLength(1);
+    const outbox = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.event_id).toBe(
+      storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest)
+    );
+  });
+
+  it.each([true, false])(
+    'rejects a cross-account replay when order id availability changes (owner had order id: %s)',
+    async ownerHadOrderId => {
+      const owner = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const orderId = `GPA.${crypto.randomUUID()}`;
+      const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+      const withOrderId = tokenPlayPurchase({ orderId, purchaseToken });
+      const withoutOrderId = tokenPlayPurchase({ purchaseToken });
+
+      await completeStoreCreditPurchase({
+        user: owner,
+        purchase: ownerHadOrderId ? withOrderId : withoutOrderId,
+      });
+
+      await expect(
+        completeStoreCreditPurchase({
+          user: otherUser,
+          purchase: ownerHadOrderId ? withoutOrderId : withOrderId,
+        })
+      ).rejects.toThrow('Store transaction already belongs to another user');
+      expect(await balanceOf(otherUser.id)).toBe(0);
+      expect(await balanceOf(owner.id)).toBe(toMicrodollars(10));
+      const allCreditRows = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.kilo_user_id, owner.id));
+      expect(allCreditRows).toHaveLength(1);
+    }
+  );
+
+  it('reuses a legacy order-id-keyed grant and its bouncer event id on retry', async () => {
+    const user = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const legacyPaymentId = storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, orderId);
+    const legacyTransactionId = crypto.randomUUID();
+    await db.insert(credit_transactions).values({
+      id: legacyTransactionId,
+      kilo_user_id: user.id,
+      amount_microdollars: toMicrodollars(10),
+      is_free: false,
+      description: 'Credit purchase via Google Play',
+      stripe_payment_id: legacyPaymentId,
+    });
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: toMicrodollars(10) })
+      .where(eq(kilocode_users.id, user.id));
+
+    const replayed = await completeStoreCreditPurchase({
+      user,
+      purchase: tokenPlayPurchase({ orderId, purchaseToken, environment: 'Production' }),
+    });
+
+    expect(replayed).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: legacyTransactionId,
+    });
+    expect(await creditRowsForPayment(legacyPaymentId)).toHaveLength(1);
+    expect(
+      await creditRowsForPayment(storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest))
+    ).toEqual([]);
+    expect(await balanceOf(user.id)).toBe(toMicrodollars(10));
+    const outbox = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, user.id));
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.event_id).toBe(legacyPaymentId);
+  });
+
+  it('reverses and replays a token-digest-keyed grant when only the order id is reported later', async () => {
+    const user = await insertTestUser();
+    const orderId = `GPA.${crypto.randomUUID()}`;
+    const purchaseToken = `purchase-token-${crypto.randomUUID()}`;
+    const digest = googlePlayCreditProviderTransactionId({ purchaseToken });
+    const storePurchase = tokenPlayPurchase({ orderId, purchaseToken });
+
+    const granted = await completeStoreCreditPurchase({ user, purchase: storePurchase });
+    const reversal = await db.transaction(async tx => {
+      await lockStoreCreditPurchase(tx, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionIds: [digest],
+      });
+      return reverseStoreCreditPurchase(tx, {
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionId: digest,
+        refundedMilliunits: STORE_FULL_MILLIUNITS,
+      });
+    });
+
+    expect(reversal.reversed).toBe(true);
+    expect(await balanceOf(user.id)).toBe(0);
+    const replayed = await completeStoreCreditPurchase({ user, purchase: storePurchase });
+    expect(replayed).toEqual({
+      alreadyProcessed: true,
+      amountUsd: 10,
+      amountMicrodollars: toMicrodollars(10),
+      creditTransactionId: granted.creditTransactionId,
+    });
+    expect(await balanceOf(user.id)).toBe(0);
+    expect(
+      await creditRowsForPayment(storeCreditPaymentId(KiloPassPaymentProvider.GooglePlay, digest))
+    ).toHaveLength(1);
+  });
+});
+
 describe('store purchase bouncer delivery', () => {
   async function outboxRowsFor(userId: string) {
     return db

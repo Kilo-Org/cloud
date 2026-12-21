@@ -4,8 +4,12 @@ import {
   MESSAGE_ID_RANDOM_LENGTH,
 } from '../../../packages/session-ingest-contracts/src/message-id';
 import {
+  CLOUD_ENVIRONMENTS_LIST_PROCEDURE,
+  MODELS_LIST_PROCEDURE,
   cloudAgentAuthorityInputSchema,
+  cloudAgentAuthorityIsFolderProcedure,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentAuthorityProcedurePath,
   type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
@@ -106,7 +110,7 @@ const childOperations = [
   },
   {
     name: 'list_environments',
-    procedure: 'cloudEnvironments.list',
+    procedure: CLOUD_ENVIRONMENTS_LIST_PROCEDURE,
     description:
       'List environments for one repository. Use a returned ID as requestedEnvironment.id.',
   },
@@ -224,12 +228,7 @@ export function clearChildSessionToolSchemaCache(): void {
 }
 
 function childOperationPath(authority: CloudAgentAuthority, operation: ChildOperation): string {
-  const prefix =
-    authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
-  return operation.procedure === 'cloudEnvironments.list' ||
-    operation.procedure.startsWith('workspaceFolders.')
-    ? operation.procedure
-    : `${prefix}.${operation.procedure}`;
+  return cloudAgentAuthorityProcedurePath(authority, operation.procedure);
 }
 
 function buildChildOperationInputSchema(
@@ -337,7 +336,7 @@ export function childSessionTools(authority: CloudAgentAuthority) {
 /** The tools whose procedure needs a live workspace sidebar grant. */
 const SIDEBAR_TOOL_NAMES: ReadonlySet<string> = new Set(
   childOperations
-    .filter(tool => tool.procedure.startsWith('workspaceFolders.'))
+    .filter(tool => cloudAgentAuthorityIsFolderProcedure(tool.procedure))
     .map(tool => tool.name)
 );
 
@@ -605,11 +604,12 @@ export async function runChildSessionTool(options: {
         -32602,
         'Choose a repository provider available in this account scope.'
       );
-    const prefix =
-      authority.organizationId === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
     return callCatalogEndpoint({
       ...options,
-      path: `${prefix}.${repositoryListProcedures[parsed.data.platform]}`,
+      path: cloudAgentAuthorityProcedurePath(
+        authority,
+        repositoryListProcedures[parsed.data.platform]
+      ),
       input: {
         forceRefresh: parsed.data.forceRefresh ?? false,
         ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
@@ -623,7 +623,7 @@ export async function runChildSessionTool(options: {
         -32602,
         'Invalid search_models arguments: use an optional query and a limit from 1 to 20.'
       );
-    const row = catalog['models.list'];
+    const row = catalog[MODELS_LIST_PROCEDURE];
     if (!row || row.kind !== 'query' || row.admin || row.debug) {
       throw new JsonRpcFailure(-32000, 'Model discovery is unavailable in the Kilo catalog.');
     }
@@ -694,7 +694,7 @@ export async function runChildSessionTool(options: {
   }
   const operation = childOperationByName.get(name);
   if (!operation) throw new JsonRpcFailure(-32602, 'Unknown child session tool.');
-  const folderOperation = operation.procedure.startsWith('workspaceFolders.');
+  const folderOperation = cloudAgentAuthorityIsFolderProcedure(operation.procedure);
   const path = childOperationPath(authority, operation);
   const row = catalog[path];
   if (!row)

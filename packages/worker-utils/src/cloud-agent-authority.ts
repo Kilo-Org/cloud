@@ -209,11 +209,11 @@ const scopedPrepareSessionSchema = z
 
 // Discovery is scope-neutral; auth context pins any signed organization, and the
 // shared input stays empty so it cannot carry one.
-const MODELS_LIST_PROCEDURE = 'models.list';
+export const MODELS_LIST_PROCEDURE = 'models.list';
 const modelsListInputSchema = z.object({}).strict();
 // The environment catalog route is shared by personal and organization scope
 // (there is no organizations.* mirror), so authority binding is enforced here.
-const CLOUD_ENVIRONMENTS_LIST_PROCEDURE = 'cloudEnvironments.list';
+export const CLOUD_ENVIRONMENTS_LIST_PROCEDURE = 'cloudEnvironments.list';
 const cloudEnvironmentRepositorySchema = z.discriminatedUnion('platform', [
   z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }).strict(),
   z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }).strict(),
@@ -480,6 +480,30 @@ function isCloudEnvironmentsListProcedure(procedure: string): boolean {
 
 function isFolderProcedure(procedure: string): boolean {
   return procedure.startsWith(WORKSPACE_FOLDER_PROCEDURE_PREFIX);
+}
+
+export function cloudAgentAuthorityIsFolderProcedure(procedure: string): boolean {
+  return isFolderProcedure(procedure);
+}
+
+/**
+ * The tRPC path for one of the authority's base procedures. Folder, model, and
+ * environment-catalog procedures are shared across scopes and stay unprefixed;
+ * every other scoped operation lives under the authority's personal or
+ * organization prefix derived from the canonical registry.
+ */
+export function cloudAgentAuthorityProcedurePath(
+  authority: CloudAgentAuthority,
+  procedure: string
+): string {
+  if (
+    isFolderProcedure(procedure) ||
+    isCloudEnvironmentsListProcedure(procedure) ||
+    isModelsListProcedure(procedure)
+  ) {
+    return procedure;
+  }
+  return `${cloudAgentNextProcedurePrefix(authority)}.${procedure}`;
 }
 
 /**

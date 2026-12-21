@@ -3,10 +3,14 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import { SignJWT } from 'jose';
 import {
   CloudAgentAuthoritySchema,
+  CLOUD_ENVIRONMENTS_LIST_PROCEDURE,
+  MODELS_LIST_PROCEDURE,
   cloudAgentAuthorityInputSchema,
+  cloudAgentAuthorityIsFolderProcedure,
   cloudAgentAuthorityProcedure,
-  cloudAgentAuthorityProcedures,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentAuthorityProcedurePath,
+  cloudAgentAuthorityProcedures,
   cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
   isWorkspaceAnchorSessionId,
@@ -72,6 +76,45 @@ beforeEach(() => {
   vi.setSystemTime(new Date(now * 1000));
 });
 afterEach(() => vi.useRealTimers());
+
+describe('canonical procedure paths', () => {
+  it.each([
+    { authority: scope, prefix: 'cloudAgentNext' },
+    { authority: { ...scope, organizationId }, prefix: 'organizations.cloudAgentNext' },
+  ])(
+    'derives scoped paths and leaves shared procedures unprefixed for $prefix',
+    ({ authority, prefix }) => {
+      const allowed = cloudAgentAuthorityProcedures(authority);
+      expect(cloudAgentAuthorityProcedurePath(authority, 'prepareSession')).toBe(
+        `${prefix}.prepareSession`
+      );
+      expect(cloudAgentAuthorityProcedurePath(authority, 'listGitHubRepositories')).toBe(
+        `${prefix}.listGitHubRepositories`
+      );
+      expect(cloudAgentAuthorityProcedurePath(authority, CLOUD_ENVIRONMENTS_LIST_PROCEDURE)).toBe(
+        CLOUD_ENVIRONMENTS_LIST_PROCEDURE
+      );
+      expect(cloudAgentAuthorityProcedurePath(authority, MODELS_LIST_PROCEDURE)).toBe(
+        MODELS_LIST_PROCEDURE
+      );
+      expect(cloudAgentAuthorityProcedurePath(authority, 'workspaceFolders.list')).toBe(
+        'workspaceFolders.list'
+      );
+      expect(allowed).toEqual(
+        expect.arrayContaining([
+          cloudAgentAuthorityProcedurePath(authority, 'prepareSession'),
+          cloudAgentAuthorityProcedurePath(authority, 'listGitHubRepositories'),
+          CLOUD_ENVIRONMENTS_LIST_PROCEDURE,
+          MODELS_LIST_PROCEDURE,
+          'workspaceFolders.list',
+        ])
+      );
+      expect(cloudAgentAuthorityIsFolderProcedure('workspaceFolders.moveWorktree')).toBe(true);
+      expect(cloudAgentAuthorityIsFolderProcedure(CLOUD_ENVIRONMENTS_LIST_PROCEDURE)).toBe(false);
+      expect(cloudAgentAuthorityIsFolderProcedure('prepareSession')).toBe(false);
+    }
+  );
+});
 
 describe('scoped folder authority', () => {
   const worktreeId = 'worktree_33333333-3333-4333-8333-333333333333';

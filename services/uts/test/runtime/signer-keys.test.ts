@@ -110,11 +110,13 @@ describe('SignerKeys entrypoint reads', () => {
         } finally {
           clock.mockRestore();
         }
-        // Signer 0's kids changed, so `held-keys` is rewritten; the feed keys and their read
-        // times for this store are unchanged in kind, so `held-feed-keys` is not rewritten.
-        expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
-          'held-keys',
-        ]);
+        // Signer 0's kids changed, so per-slot `held-keys:*` entries are rewritten; the feed
+        // keys and their read times for this store are unchanged in kind, so `held-feed-keys`
+        // is not rewritten.
+        expect(put.mock.calls).toHaveLength(1);
+        expect(Object.keys(put.mock.calls[0]?.[0] as Record<string, unknown>)).toContain(
+          'held-keys:0'
+        );
       } finally {
         put.mockRestore();
       }
@@ -140,9 +142,10 @@ describe('SignerKeys entrypoint reads', () => {
           } finally {
             clock.mockRestore();
           }
-          expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
-            'held-keys',
-          ]);
+          expect(put.mock.calls).toHaveLength(1);
+          expect(Object.keys(put.mock.calls[0]?.[0] as Record<string, unknown>)).toContain(
+            'held-keys:0'
+          );
         } finally {
           put.mockRestore();
         }

@@ -1,4 +1,7 @@
-import { type NamedPolicyV2Document } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import {
+  CLIENT_CONFIGURATION_FLAG_KEYS,
+  type NamedPolicyV2Document,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
@@ -38,29 +41,33 @@ export function newNamedPolicy(
       };
 }
 
-export const clientConfigurationFields = [
-  {
-    key: 'disable_auto_approve',
+const clientConfigurationFlagCopy = {
+  disable_auto_approve: {
     label: 'Disable auto-approve',
     description:
       'Members can still turn auto-approve on locally, but it cannot loosen the enforced permission settings.',
   },
-  {
-    key: 'disable_telemetry',
+  disable_telemetry: {
     label: 'Disable telemetry',
     description: 'Stop the client from sending usage and diagnostic telemetry.',
   },
-  {
-    key: 'hide_session_dollar_values',
+  hide_session_dollar_values: {
     label: 'Hide session costs',
     description: 'Hide dollar amounts in sessions.',
   },
-  {
-    key: 'disable_client_byok',
+  disable_client_byok: {
     label: 'Disable client BYOK',
     description: 'Disallow bring-your-own-key (BYOK) use in Kilo clients.',
   },
-] as const;
+} satisfies Record<
+  (typeof CLIENT_CONFIGURATION_FLAG_KEYS)[number],
+  { label: string; description: string }
+>;
+
+export const clientConfigurationFields = CLIENT_CONFIGURATION_FLAG_KEYS.map(key => ({
+  key,
+  ...clientConfigurationFlagCopy[key],
+}));
 
 export const organizationLockField = {
   key: 'restrictToOrganization',

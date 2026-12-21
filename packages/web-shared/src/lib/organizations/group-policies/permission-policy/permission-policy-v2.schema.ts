@@ -1,32 +1,29 @@
 import * as z from 'zod';
-import { MAX_PERMISSION_POLICY_BYTES } from './permission-policy.schema';
+import {
+  compactJsonByteLength,
+  MAX_PERMISSION_POLICY_BYTES,
+  MAX_PERMISSION_POLICY_LAYERS,
+  MAX_PERMISSION_POLICY_RULES,
+  MAX_PERMISSION_POLICY_TOOLS,
+  PERMISSION_POLICY_EXECUTION_OSES,
+  PermissionPolicyActionSchema,
+  PermissionPolicyPatternSchema,
+  PermissionPolicyRuleSchema,
+  PermissionPolicyRulesSchema,
+  PermissionPolicyToolKeySchema,
+  PermissionPolicyToolRuleSchema,
+} from './permission-policy.schema';
 
 export const NAMED_POLICY_V2_SCHEMA_VERSION = 2;
 
-const MAX_RULES = 100;
-const MAX_TOOLS = 100;
-const MAX_LAYERS = 202;
-const utf8 = new TextEncoder();
+const MAX_LAYERS = 2 * MAX_PERMISSION_POLICY_LAYERS;
 
-const action = z.enum(['allow', 'ask', 'deny']);
-const pattern = z
-  .string()
-  .refine(
-    value => value.length <= 512 && /\S/.test(value) && !/\p{Cc}/u.test(value),
-    'Expected a nonblank pattern of up to 512 UTF-16 code units without control characters'
-  );
-const basicRule = z.strictObject({ pattern, action });
-const basicRules = z.array(basicRule).max(MAX_RULES);
-
-const toolKey = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z0-9_.*:-]+$/);
-const toolEntry = z.union([
-  action,
-  z.strictObject({ rules: basicRules, fallback: action.optional() }),
-]);
+const action = PermissionPolicyActionSchema;
+const pattern = PermissionPolicyPatternSchema;
+const basicRule = PermissionPolicyRuleSchema;
+const basicRules = PermissionPolicyRulesSchema;
+const toolKey = PermissionPolicyToolKeySchema;
+const toolEntry = PermissionPolicyToolRuleSchema;
 const tools = z
   .unknown()
   // Zod records skip __proto__ before validating the key.
@@ -35,7 +32,7 @@ const tools = z
       value !== null &&
       typeof value === 'object' &&
       !Object.hasOwn(value, '__proto__') &&
-      Object.keys(value).length <= MAX_TOOLS,
+      Object.keys(value).length <= MAX_PERMISSION_POLICY_TOOLS,
     'Invalid tool map or too many tool permissions'
   )
   .pipe(z.record(toolKey, toolEntry))
@@ -62,7 +59,7 @@ const permissionFields = {
       fallback: action,
       rules: z
         .array(basicRule.extend({ server: z.strictObject({ url: remoteUrlPattern }).optional() }))
-        .max(MAX_RULES),
+        .max(MAX_PERMISSION_POLICY_RULES),
     })
     .optional(),
   custom_tools: z
@@ -70,7 +67,7 @@ const permissionFields = {
       fallback: action,
       rules: z
         .array(basicRule.extend({ source: z.enum(['plugin', 'project']).optional() }))
-        .max(MAX_RULES),
+        .max(MAX_PERMISSION_POLICY_RULES),
     })
     .optional(),
 };
@@ -87,7 +84,7 @@ function shellBlock<T extends z.ZodType<string>>(identifier: T, max: number) {
 }
 
 function fitsPolicySize(value: object) {
-  return utf8.encode(JSON.stringify(value)).length <= MAX_PERMISSION_POLICY_BYTES;
+  return compactJsonByteLength(value) <= MAX_PERMISSION_POLICY_BYTES;
 }
 
 const authoredPermissionSet = z.strictObject({
@@ -95,16 +92,15 @@ const authoredPermissionSet = z.strictObject({
   shell: shellBlock(z.enum(['bash', 'powershell', 'zsh']), 3).optional(),
 });
 
+const byOsFields = Object.fromEntries(
+  PERMISSION_POLICY_EXECUTION_OSES.map(os => [os, authoredPermissionSet.optional()])
+) as Record<
+  (typeof PERMISSION_POLICY_EXECUTION_OSES)[number],
+  z.ZodOptional<typeof authoredPermissionSet>
+>;
+
 export const AgentPermissionsV2DocumentSchema = authoredPermissionSet
-  .extend({
-    by_os: z
-      .strictObject({
-        linux: authoredPermissionSet.optional(),
-        macos: authoredPermissionSet.optional(),
-        windows: authoredPermissionSet.optional(),
-      })
-      .optional(),
-  })
+  .extend({ by_os: z.strictObject(byOsFields).optional() })
   .refine(fitsPolicySize, 'Policy too large');
 
 const selectedPermissionLayer = z

@@ -1,25 +1,26 @@
-const STATUS_FILTERS = ['open', 'fixed', 'ignored', 'closed', 'all'] as const;
-const SEVERITY_FILTERS = ['all', 'critical', 'high', 'medium', 'low'] as const;
-const OUTCOME_FILTERS = [
+import {
+  SECURITY_FINDING_SORT_OPTIONS,
+  SECURITY_FINDING_STATUS_FILTER_VALUES,
+  SECURITY_OUTCOME_FILTERS,
+  SECURITY_SEVERITIES,
+  STATUS_IMPLYING_OUTCOMES,
+  type SecurityFindingSortBy,
+  type SecurityOutcomeFilter,
+} from './contracts';
+
+const STATUS_FILTERS: readonly [...typeof SECURITY_FINDING_STATUS_FILTER_VALUES, 'all'] = [
+  ...SECURITY_FINDING_STATUS_FILTER_VALUES,
   'all',
-  'not_analyzed',
-  'analyzing',
-  'failed',
-  'exploitable',
-  'not_exploitable',
-  'safe_to_dismiss',
-  'needs_review',
-  'triage_complete',
-  'fixed',
-  'dismissed',
-] as const;
-const SORT_OPTIONS = ['severity_desc', 'severity_asc', 'sla_due_at_asc'] as const;
-const STATUS_IMPLYING_OUTCOMES = new Set<SecurityOutcomeFilter>(['fixed', 'dismissed']);
+];
+const SEVERITY_FILTERS: readonly ['all', ...typeof SECURITY_SEVERITIES] = [
+  'all',
+  ...SECURITY_SEVERITIES,
+];
+const OUTCOME_FILTERS = SECURITY_OUTCOME_FILTERS;
+const SORT_OPTIONS = SECURITY_FINDING_SORT_OPTIONS;
 
 export type SecurityFindingStatusFilter = (typeof STATUS_FILTERS)[number];
 export type SecuritySeverityFilter = (typeof SEVERITY_FILTERS)[number];
-export type SecurityOutcomeFilter = (typeof OUTCOME_FILTERS)[number];
-export type SecurityFindingSortBy = (typeof SORT_OPTIONS)[number];
 
 export type SecurityFindingFilters = {
   status: SecurityFindingStatusFilter;

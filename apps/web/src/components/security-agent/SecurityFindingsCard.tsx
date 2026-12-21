@@ -26,6 +26,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  outcomeClearsStatusFilter,
+  type SecurityFindingSortBy,
+} from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { cn } from '@/lib/utils';
 import { RepositoryFilter } from './RepositoryFilter';
@@ -100,19 +104,9 @@ type SecurityFindingsCardProps = {
   runningCount?: number;
   concurrencyLimit?: number;
   showSla?: boolean;
-  sortBy: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
-  onSortByChange: (sortBy: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc') => void;
+  sortBy: SecurityFindingSortBy;
+  onSortByChange: (sortBy: SecurityFindingSortBy) => void;
 };
-
-const STATUS_IMPLYING_OUTCOMES = new Set([
-  'exploitable',
-  'not_exploitable',
-  'safe_to_dismiss',
-  'needs_review',
-  'triage_complete',
-  'fixed',
-  'dismissed',
-]);
 
 const skeletonRowKeys = ['skeleton-1', 'skeleton-2', 'skeleton-3', 'skeleton-4', 'skeleton-5'];
 
@@ -161,7 +155,7 @@ export function SecurityFindingsCard({
       ...filters,
       status,
       outcomeFilter:
-        status && filters.outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(filters.outcomeFilter)
+        status && outcomeClearsStatusFilter(filters.outcomeFilter)
           ? undefined
           : filters.outcomeFilter,
     });
@@ -172,8 +166,7 @@ export function SecurityFindingsCard({
     onFiltersChange({
       ...filters,
       outcomeFilter,
-      status:
-        outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(outcomeFilter) ? undefined : filters.status,
+      status: outcomeClearsStatusFilter(outcomeFilter) ? undefined : filters.status,
     });
   };
 

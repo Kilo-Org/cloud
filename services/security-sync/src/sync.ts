@@ -49,9 +49,14 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  DependabotAlertStateSchema,
+  SecurityFindingStatus,
+  SecuritySeveritySchema,
+  mapDependabotStateToStatus,
+} from '@kilocode/worker-utils/security-severity';
+import {
   findingOwnerPredicate,
   ownerAuditKeyPart,
-  securitySeveritySchema,
   supersedeDuplicateFindingsInRepositories,
   toAuditEventFinding,
   toSecurityFindingAuditOwner,
@@ -71,21 +76,13 @@ const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 const AUTH_INVALID_SHORT_CIRCUIT_MS = 60 * 60 * 1000;
 const AUTH_INVALID_WRITE_THROTTLE_MS = AUTH_INVALID_SHORT_CIRCUIT_MS;
 
-const SecurityFindingStatus = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  IGNORED: 'ignored',
-} as const;
-type SecurityFindingStatus = (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
+type SecuritySeverity = z.infer<typeof SecuritySeveritySchema>;
 
-type SecuritySeverity = z.infer<typeof securitySeveritySchema>;
-
-const dependabotAlertStateSchema = z.enum(['open', 'fixed', 'dismissed', 'auto_dismissed']);
-type DependabotAlertState = z.infer<typeof dependabotAlertStateSchema>;
+type DependabotAlertState = z.infer<typeof DependabotAlertStateSchema>;
 
 const dependabotAlertRawSchema = z.object({
   number: z.number(),
-  state: dependabotAlertStateSchema,
+  state: DependabotAlertStateSchema,
   dependency: z.object({
     package: z.object({ ecosystem: z.string(), name: z.string() }),
     manifest_path: z.string(),
@@ -96,7 +93,7 @@ const dependabotAlertRawSchema = z.object({
     cve_id: z.string().nullable(),
     summary: z.string(),
     description: z.string(),
-    severity: securitySeveritySchema,
+    severity: SecuritySeveritySchema,
     cvss: z.object({ score: z.number(), vector_string: z.string().nullable() }).optional(),
     cwes: z.array(z.object({ cwe_id: z.string(), name: z.string() })).optional(),
   }),
@@ -1124,18 +1121,6 @@ function parseLinkNext(linkHeader: string | null): string | null {
   if (!linkHeader) return null;
   const match = linkHeader.match(/<([^>]+)>;\s*rel="next"/);
   return match ? match[1] : null;
-}
-
-function mapDependabotStateToStatus(state: DependabotAlertState): SecurityFindingStatus {
-  switch (state) {
-    case 'open':
-      return SecurityFindingStatus.OPEN;
-    case 'fixed':
-      return SecurityFindingStatus.FIXED;
-    case 'dismissed':
-    case 'auto_dismissed':
-      return SecurityFindingStatus.IGNORED;
-  }
 }
 
 function parseDependabotAlert(alert: DependabotAlertRaw): ParsedSecurityFinding {

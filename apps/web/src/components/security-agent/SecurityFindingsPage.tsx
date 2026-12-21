@@ -9,10 +9,12 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
+  isStatusImplyingOutcome,
   OutcomeFilterSchema,
   SecurityFindingStatusSchema,
   SecuritySeveritySchema,
-} from '@/lib/security-agent/core/schemas';
+  type SecurityFindingSortBy,
+} from '@kilocode/app-shared/security-agent';
 import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog';
 import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
@@ -31,7 +33,7 @@ type Filters = {
   overdue?: boolean;
 };
 
-type SortBy = 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
+type SortBy = SecurityFindingSortBy;
 
 type PageState = {
   page: number;
@@ -63,7 +65,7 @@ function createInitialPageState(searchParams: SearchParamsReader): PageState {
   const statusParam = searchParams.get('status') ?? undefined;
   const outcomeFilter = searchParams.get('outcomeFilter') ?? undefined;
   const overdue = searchParams.get('overdue') === 'true';
-  const outcomeImpliesStatus = outcomeFilter === 'fixed' || outcomeFilter === 'dismissed';
+  const outcomeImpliesStatus = isStatusImplyingOutcome(outcomeFilter);
 
   return {
     page: 1,

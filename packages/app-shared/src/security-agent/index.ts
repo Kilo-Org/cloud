@@ -1,5 +1,6 @@
 export * from './presentation';
 export * from './filters';
+export * from './contracts';
 export * from './dashboard';
 export * from './commands';
 export * from './settings';

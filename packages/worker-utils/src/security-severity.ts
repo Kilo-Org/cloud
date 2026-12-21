@@ -1,11 +1,31 @@
 import { SecuritySeverity } from '@kilocode/db/schema-types';
+import { SECURITY_SEVERITIES as CANONICAL_SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
 
-export const SECURITY_SEVERITIES = [
-  SecuritySeverity.CRITICAL,
-  SecuritySeverity.HIGH,
-  SecuritySeverity.MEDIUM,
-  SecuritySeverity.LOW,
-] as const;
+export const SECURITY_SEVERITIES = CANONICAL_SECURITY_SEVERITIES;
+
+export {
+  DEPENDABOT_ALERT_STATES,
+  DependabotAlertStateSchema,
+  DismissReasonSchema,
+  OutcomeFilterSchema,
+  SECURITY_DISMISS_REASONS,
+  SECURITY_FINDING_SORT_OPTIONS,
+  SECURITY_OUTCOME_FILTERS,
+  SecurityFindingLifecycleStatusSchema,
+  SecurityFindingSortBySchema,
+  SecurityFindingStatus,
+  SecurityFindingStatusSchema,
+  SecuritySeveritySchema,
+  isStatusImplyingOutcome,
+  mapDependabotStateToStatus,
+  outcomeClearsStatusFilter,
+} from '@kilocode/app-shared/security-agent';
+export type {
+  DependabotAlertStateValue,
+  DismissReason,
+  SecurityFindingSortBy,
+  SecurityOutcomeFilter,
+} from '@kilocode/app-shared/security-agent';
 
 export type SecuritySeverityRank = 0 | 1 | 2 | 3;
 

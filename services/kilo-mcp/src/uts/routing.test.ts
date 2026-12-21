@@ -236,7 +236,9 @@ describe('UTS MCP route authority', () => {
     );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })
-    ).rejects.toThrow('personal-account endpoint, but this connection is scoped to an organization');
+    ).rejects.toThrow(
+      'personal-account endpoint, but this connection is scoped to an organization'
+    );
     await expect(
       fetchCatalogCall({
         row: row('activeSessions.list'),

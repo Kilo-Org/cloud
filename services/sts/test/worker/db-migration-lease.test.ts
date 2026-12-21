@@ -2222,6 +2222,28 @@ describe('db migration lease grant withdrawal revocation', () => {
     await expectGrantWithdrawn(issued.roleName);
   });
 
+  it('judges per-workflow event overrides by the events the issued workflow still admits', async () => {
+    const issued = await issueAppLease('990012');
+    // The base events no longer list `workflow_dispatch`, but the issued workflow's override does.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['push'];
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['workflow_dispatch', 'push'] };
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    // The base events still list `workflow_dispatch`, but the override replacing them does not.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['push'] };
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
   it('drops an active operator lease when its statement-timeout ceiling narrows', async () => {
     const issued = await issueLease({
       workload: 'ci-prod-operator-read-test',

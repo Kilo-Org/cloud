@@ -20,20 +20,7 @@ import {
   type SecurityFindingAuditEventFinding,
   type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
-import {
-  eq,
-  and,
-  sql,
-  count,
-  countDistinct,
-  inArray,
-  isNotNull,
-  desc,
-  or,
-  isNull,
-  not,
-  like,
-} from 'drizzle-orm';
+import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type {
   AutoAnalysisMinSeverity,
@@ -85,27 +72,6 @@ function ownerAuditKeyPart(
 function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
   return finding;
 }
-
-export type AutoAnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'failed' | 'completed';
-
-export type AutoAnalysisFailureCode =
-  | 'NETWORK_TIMEOUT'
-  | 'UPSTREAM_5XX'
-  | 'TEMP_TOKEN_FAILURE'
-  | 'SKIPPED_NO_LONGER_ELIGIBLE'
-  | 'REOPEN_LOOP_GUARD'
-  | 'SKIPPED_ALREADY_IN_PROGRESS'
-  | 'ACTOR_RESOLUTION_FAILED'
-  | 'GITHUB_TOKEN_UNAVAILABLE'
-  | 'INVALID_CONFIG'
-  | 'MISSING_OWNERSHIP'
-  | 'PERMISSION_DENIED_PERMANENT'
-  | 'UNSUPPORTED_SEVERITY'
-  | 'STATE_GUARD_REJECTED'
-  | 'REQUEUE_TEMPORARY_PRECONDITION'
-  | 'INSUFFICIENT_CREDITS'
-  | 'START_CALL_AMBIGUOUS'
-  | 'RUN_LOST';
 
 const severityRankBySeverity = {
   critical: 0,
@@ -578,35 +544,6 @@ async function acquireAnalysisStartLease(
   return Boolean(lease);
 }
 
-export async function getFindingsPendingAnalysis(
-  owner: SecurityReviewOwner,
-  limit = 10
-): Promise<string[]> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(eq(security_findings.status, 'open'));
-    conditions.push(sql`${security_findings.analysis_status} IS NULL`);
-
-    const findings = await db
-      .select({ id: security_findings.id })
-      .from(security_findings)
-      .where(and(...conditions))
-      .limit(limit);
-
-    return findings.map(f => f.id);
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'getFindingsPendingAnalysis' },
-      extra: { owner, limit },
-    });
-    throw error;
-  }
-}
-
 /** Clean up stale "running" analyses from crashed sessions. */
 export async function cleanupStaleAnalyses(maxAgeMinutes = 30): Promise<number> {
   try {
@@ -671,64 +608,6 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
     captureException(error, {
       tags: { operation: 'cleanupStaleStartReservations' },
       extra: { maxAgeMinutes },
-    });
-    throw error;
-  }
-}
-
-export async function listSecurityFindingsWithAnalysis(params: {
-  owner: SecurityReviewOwner;
-  limit?: number;
-  offset?: number;
-}): Promise<SecurityFinding[]> {
-  try {
-    const { owner, limit = 10, offset = 0 } = params;
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const findings = await db
-      .select()
-      .from(security_findings)
-      .where(and(...conditions))
-      .orderBy(desc(security_findings.analysis_started_at))
-      .limit(limit)
-      .offset(offset);
-
-    return findings;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'listSecurityFindingsWithAnalysis' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
-
-export async function countSecurityFindingsWithAnalysis(
-  owner: SecurityReviewOwner
-): Promise<number> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const result = await db
-      .select({ count: count() })
-      .from(security_findings)
-      .where(and(...conditions));
-
-    return result[0]?.count || 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'countSecurityFindingsWithAnalysis' },
-      extra: { owner },
     });
     throw error;
   }
@@ -880,40 +759,4 @@ export async function enqueueBacklogFindings(params: {
   `);
 
   return result.rows.length;
-}
-
-export async function transitionAutoAnalysisQueueFromCallback(params: {
-  findingId: string;
-  attemptToken?: string;
-  toStatus: 'completed' | 'failed';
-  failureCode?: AutoAnalysisFailureCode;
-  errorMessage?: string;
-}): Promise<void> {
-  const values: {
-    queue_status: AutoAnalysisQueueStatus;
-    failure_code: string | null;
-    last_error_redacted: string | null;
-    updated_at: ReturnType<typeof sql>;
-  } = {
-    queue_status: params.toStatus,
-    failure_code: params.failureCode ?? null,
-    last_error_redacted: params.errorMessage ?? null,
-    updated_at: sql`now()`,
-  };
-
-  await db
-    .update(security_analysis_queue)
-    .set(values)
-    .where(
-      and(
-        eq(security_analysis_queue.finding_id, params.findingId),
-        params.attemptToken
-          ? eq(security_analysis_queue.claim_token, params.attemptToken)
-          : undefined,
-        or(
-          eq(security_analysis_queue.queue_status, 'running'),
-          eq(security_analysis_queue.queue_status, 'pending')
-        )
-      )
-    );
 }

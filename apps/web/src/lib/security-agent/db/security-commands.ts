@@ -1,6 +1,5 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  createSecurityAgentCommand,
   getSecurityAgentCommandForOwner,
   getSecurityAgentCommandsForOwner,
   listActiveSecurityAgentCommandsForOwner,
@@ -8,7 +7,6 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { SecurityAgentCommand } from '@kilocode/db/schema';
-import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 import type { SecurityReviewOwner } from '../core/types';
 
 function toCommandOwner(owner: SecurityReviewOwner): SecurityAgentCommandOwner {
@@ -66,15 +64,6 @@ export async function listActiveSecurityAgentCommands(
 ): Promise<SecurityAgentCommandStatusResponse[]> {
   const commands = await listActiveSecurityAgentCommandsForOwner(db, toCommandOwner(owner));
   return commands.map(serializeSecurityAgentCommand);
-}
-
-export async function createApplyAutoRemediationCommand(owner: SecurityReviewOwner) {
-  const command = await createSecurityAgentCommand(db, {
-    commandType: 'apply_auto_remediation' satisfies SecurityCommandType,
-    origin: 'settings_include_existing',
-    owner: toCommandOwner(owner),
-  });
-  return serializeSecurityAgentCommand(command);
 }
 
 export async function markApplyAutoRemediationCommandAdmissionFailed(

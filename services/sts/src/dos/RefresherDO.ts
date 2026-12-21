@@ -33,7 +33,6 @@ import {
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
 import { createEncryptionKey, importSealKey } from '../crypto/aes';
-import { sha256Base64Url } from '../crypto/hash';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -87,7 +86,6 @@ const MAX_PUSH_CACHE_ENTRIES = 512;
 type PushedBundleCacheEntry = {
   policyHash: string;
   etag: string;
-  contentSignature: string;
   /** Per-secret retention stamps the last full push sent. */
   retainedSince: RetainedSinceMap;
   /** The folder retention sidecar the last full push was resolved against. */
@@ -283,8 +281,8 @@ export class RefresherDO extends DurableObject<Env> {
   #cachedDuplicateCount: number | null = null;
   /**
    * The last successful push per workload: its policy hash, the ETag the bundle object
-   * stored for it, and a signature of the resolved content. An unchanged next push
-   * touches the row instead of resolving secrets or transferring them again.
+   * stored for it, and the folder/policy identities it was resolved from. An unchanged
+   * next push touches the row instead of resolving secrets or transferring them again.
    */
   readonly #lastPushedBundle = new Map<string, PushedBundleCacheEntry>();
   /** The historical index's floor, read or stamped once per object lifetime. */
@@ -816,7 +814,6 @@ export class RefresherDO extends DurableObject<Env> {
       snapshots.pairSharedSidecar(this.ctx.storage.kv, schema.CI_SHARED_SNAPSHOT);
       snapshots.pairSharedRetainedSince(this.ctx.storage.kv, schema.CI_SHARED_SNAPSHOT);
       this.#folderCacheGeneration += 1;
-      this.#invalidatePushedBundles();
       this.#cachedFolders.delete(schema.CI_SHARED_SNAPSHOT);
     }
   }
@@ -983,14 +980,6 @@ export class RefresherDO extends DurableObject<Env> {
             // A policy that grew secrets must push its empty bundle again if it later shrinks to none.
             this.ctx.storage.kv.delete(emptyPushedKey);
           }
-          // Store only a SHA-256 digest of the resolved content — never retain plaintext secret
-          // values in memory across refresh cycles.
-          const contentSignature = await sha256Base64Url(
-            JSON.stringify({
-              secrets: bundle.secrets,
-              missing: bundle.missing,
-            })
-          );
           const pushStub = touchFailed
             ? getBundleStub(this.env, this.#config, policy.workload, {
                 retry: stubRetryForDeadline(deadlineAt),
@@ -1009,7 +998,6 @@ export class RefresherDO extends DurableObject<Env> {
             this.#setLastPushedBundle(policy.workload, {
               policyHash: bundle.policyHash,
               etag: pushed.etag,
-              contentSignature,
               retainedSince: { ...built.retainedSince },
               folderRetainedSince: { ...own.retainedSince },
               folderContentGeneration,

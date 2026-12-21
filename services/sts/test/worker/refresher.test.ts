@@ -765,7 +765,7 @@ secrets: [CI_RELEASE_KEY]
     });
   });
 
-  it('touches every unchanged bundle without resolving secrets or hashing content again', async () => {
+  it('touches every unchanged bundle without resolving secrets again', async () => {
     installManager({ secrets: MANAGER });
     const counts = { put: 0, touch: 0 };
     await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
@@ -1711,6 +1711,47 @@ environmentGrants:
       [],
     ]);
     expect((await o11yBundle()).secrets[first.name]).toEqual({ value: first.value, version: 1 });
+  });
+
+  it('touches unchanged CI bundles instead of rebuilding them on every refresh', async () => {
+    installManager({ secrets: CI_MANAGER });
+    const counts = { put: 0, touch: 0 };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            if (name !== 'development:ci-release') return stub;
+            return new Proxy(stub, {
+              get(inner, method) {
+                if (method === 'putBundleV2') {
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    counts.put += 1;
+                    return await inner.putBundleV2(bundle);
+                  };
+                }
+                if (method === 'touchBundleV2') {
+                  return async (input: Parameters<(typeof inner)['touchBundleV2']>[0]) => {
+                    counts.touch += 1;
+                    return await inner.touchBundleV2(input);
+                  };
+                }
+                return Reflect.get(inner, method);
+              },
+            });
+          };
+        },
+      });
+      class CiPolicyRefresherDO extends RefresherDO {
+        static override readonly policies = ciPolicies;
+      }
+      const refresher = new CiPolicyRefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 1, touch: 0 });
+      await refresher.refreshAll();
+      expect(counts).toEqual({ put: 1, touch: 1 });
+    });
   });
 
   it('keeps refreshing /workloads and /shared while /ci reads fail, and marks CI bundles stale', async () => {

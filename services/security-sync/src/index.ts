@@ -7,6 +7,7 @@ import {
   createInternalServiceReceiver,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { SecurityDismissalReasonSchema } from '@kilocode/worker-utils/dependabot-dismissal-target';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -84,21 +85,13 @@ const ManualSecuritySyncCommandSchema = z.object({
   operationKey: z.string().min(1).max(128).optional(),
 });
 
-const DependabotDismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
-
 const ManualFindingDismissalCommandSchema = z.object({
   schemaVersion: z.literal(1),
   owner: SecuritySyncOwnerSchema,
   actor: SecuritySyncActorSchema,
   findingId: z.string().uuid(),
   installationId: z.string().min(1),
-  reason: DependabotDismissReasonSchema,
+  reason: SecurityDismissalReasonSchema,
   comment: z.string().optional(),
   /** Stable web operation key (P1-A-08e); same-key retries reuse the original command. */
   operationKey: z.string().min(1).max(128).optional(),

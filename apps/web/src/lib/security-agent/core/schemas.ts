@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { SecurityDismissalReasonSchema } from '@kilocode/app-shared/security-agent';
 import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
@@ -10,13 +11,7 @@ export const SecurityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored', '
 export const SecuritySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 
 /** Matches GitHub API dismiss reasons. */
-export const DismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
+export const DismissReasonSchema = SecurityDismissalReasonSchema;
 export type DismissReason = z.infer<typeof DismissReasonSchema>;
 
 export const RepositorySelectionModeSchema = z.enum(['all', 'selected']);

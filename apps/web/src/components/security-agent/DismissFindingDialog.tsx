@@ -16,18 +16,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { AlertTriangle } from 'lucide-react';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import { securityAgentCommandAdmissionCopy } from './security-agent-command-copy';
+import { isSecurityDismissalReason } from '@kilocode/app-shared/security-agent';
 import {
   DISMISS_REASONS,
   getDismissFindingFormDefaults,
   MAX_DISMISS_COMMENT_LENGTH,
   type DismissReason,
 } from './dismiss-finding-form';
-
-const DISMISS_REASON_VALUES = new Set<string>(DISMISS_REASONS.map(reason => reason.value));
-
-function isDismissReason(value: string): value is DismissReason {
-  return DISMISS_REASON_VALUES.has(value);
-}
 
 type DismissFindingDialogProps = {
   finding: SecurityFinding | null;
@@ -91,7 +86,7 @@ export function DismissFindingDialog({
             <RadioGroup
               value={reason}
               onValueChange={value => {
-                if (isDismissReason(value)) {
+                if (isSecurityDismissalReason(value)) {
                   setReason(value);
                 }
               }}

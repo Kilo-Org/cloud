@@ -1,19 +1,21 @@
-// The five GitHub dismissal reasons the backend's DismissReasonSchema accepts
-// (apps/web/src/lib/security-agent/core/schemas.ts) — exact value/label pairs,
-// matching web's dismissal reason picker. The sheet renders them as one pill
-// group and reads the stored draft's reason back through `isDismissReason`, so
-// the table has one owner.
-export const DISMISS_REASONS = [
-  { value: 'fix_started', labelKey: 'securityAgent.dismiss.reasonFixStarted' },
-  { value: 'no_bandwidth', labelKey: 'securityAgent.dismiss.reasonNoBandwidth' },
-  { value: 'tolerable_risk', labelKey: 'securityAgent.dismiss.reasonTolerableRisk' },
-  { value: 'inaccurate', labelKey: 'securityAgent.dismiss.reasonInaccurate' },
-  { value: 'not_used', labelKey: 'securityAgent.dismiss.reasonNotUsed' },
-] as const;
+// The shared GitHub dismissal reasons, paired with this app's catalog keys.
+// The sheet renders them as one pill group and reads the stored draft's reason
+// back through `isDismissReason`, so the canonical contract has one owner.
+import {
+  isSecurityDismissalReason,
+  SECURITY_DISMISSAL_REASONS,
+  type SecurityDismissalReason,
+} from '@kilocode/app-shared/security-agent';
+import { DISMISSAL_REASON_LABEL_KEYS } from '@/components/security-agent/dismissal-reason-keys';
 
-export type DismissReason = (typeof DISMISS_REASONS)[number]['value'];
+export const DISMISS_REASONS = SECURITY_DISMISSAL_REASONS.map(value => ({
+  value,
+  labelKey: DISMISSAL_REASON_LABEL_KEYS[value],
+}));
+
+export type DismissReason = SecurityDismissalReason;
 
 /** Narrows a stored draft's reason to one this backend accepts. */
 export function isDismissReason(value: string): value is DismissReason {
-  return DISMISS_REASONS.some(reason => reason.value === value);
+  return isSecurityDismissalReason(value);
 }

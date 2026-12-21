@@ -2,6 +2,7 @@
    whole security-agent surface (list/deadline + details/analysis/remediation);
    splitting it would scatter one ported semantic mapping across files. */
 import { firstNonEmpty, parseTimestamp } from '../utils';
+import type { SecurityDismissalReason } from './dismissal-reasons';
 
 // Ported from apps/web/src/components/security-agent/security-finding-list-presentation.ts,
 // FindingDetailDialog.tsx, and remediation-unavailable-copy.ts. The web
@@ -478,7 +479,7 @@ const DISMISSAL_REASON_LABELS = {
   tolerable_risk: 'the risk is tolerable',
   inaccurate: 'the finding is inaccurate',
   not_used: 'vulnerable code is not used',
-} as const;
+} as const satisfies Record<SecurityDismissalReason, string>;
 
 /** Own-property lookup so inherited names such as 'constructor' cannot leak. */
 function ownLabel<T extends Record<string, string>>(table: T, key: string): string | undefined {

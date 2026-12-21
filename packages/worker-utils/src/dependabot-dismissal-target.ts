@@ -1,3 +1,10 @@
+export {
+  isSecurityDismissalReason,
+  SECURITY_DISMISSAL_REASONS,
+  SecurityDismissalReasonSchema,
+  type SecurityDismissalReason,
+} from '@kilocode/app-shared/security-agent';
+
 export type DependabotDismissalTarget = {
   alertNumber: number;
   repoOwner: string;

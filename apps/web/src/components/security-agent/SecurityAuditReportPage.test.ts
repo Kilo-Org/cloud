@@ -460,6 +460,18 @@ describe('audit report event presentation', () => {
     ]);
   });
 
+  it('labels fix_started dismissals with their reason instead of an internal fallback', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: 'security.finding.dismissed' as SecurityAgentAuditReportEvent['action'],
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'fix_started' },
+      })
+    );
+
+    expect(details).toContainEqual({ label: 'Reason', value: 'Fix started' });
+  });
+
   it('presents successful structured analysis without unrelated triage confidence', () => {
     const details = getAuditEventDetails(
       event({

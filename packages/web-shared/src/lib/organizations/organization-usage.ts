@@ -11,7 +11,7 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, sql, gte, lte, not, inArray, count, exists } from 'drizzle-orm';
 import type { AnyColumn } from 'drizzle-orm';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -34,8 +34,46 @@ import {
 import {
   accountBalanceMicrodollars,
   findOrganizationMemberBalanceRow,
+  findOrganizationMemberSlimBalanceRow,
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
+
+/**
+ * The organization member's spendable balance for lightweight polls such as /api/profile/balance.
+ * Reads only the columns needed for the totals, expiry, and allowance rules, defaulting to the
+ * read replica.
+ */
+export async function getOrganizationMemberBalance(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  options: {
+    /** Database instance to use (defaults to the read replica) */
+    fromDb?: typeof db;
+    /** Instant the expiry cut-off is measured from. Defaults to the current time. */
+    now?: Date;
+    /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
+    expiryJitterHours?: number;
+  } = {}
+): Promise<{ balance: number }> {
+  const { fromDb = readDb, now = new Date(), expiryJitterHours = 0 } = options;
+  const row = await findOrganizationMemberSlimBalanceRow(fromDb, organizationId, userId);
+  if (!row) return { balance: 0 };
+
+  let { microdollars_used, total_microdollars_acquired } = row;
+  const expireBefore = subHours(now, expiryJitterHours);
+  if (row.next_credit_expiration_at && expireBefore >= new Date(row.next_credit_expiration_at)) {
+    const expiryResult = await processOrganizationExpirations(organizationId, expireBefore);
+    microdollars_used = expiryResult.microdollars_used;
+    total_microdollars_acquired = expiryResult.total_microdollars_acquired;
+  }
+
+  const { balanceMicrodollars } = organizationMemberBalance({
+    ...row,
+    microdollars_used,
+    total_microdollars_acquired,
+  });
+  return { balance: fromMicrodollars(balanceMicrodollars) };
+}
 
 /**
  * The paying account's row as the balance check read it: the user for a personal request, the

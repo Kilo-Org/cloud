@@ -223,6 +223,98 @@ export type OrganizationMemberBalanceRow = Pick<
     is_bot?: boolean;
   };
 
+export type OrganizationMemberSlimBalanceRow = Pick<
+  Organization,
+  | 'total_microdollars_acquired'
+  | 'microdollars_used'
+  | 'require_seats'
+  | 'next_credit_expiration_at'
+> & {
+  microdollar_limit: number | null;
+  microdollar_usage: number | null;
+  monthly_microdollar_limit?: number | null;
+  monthly_microdollar_usage?: number | null;
+  is_bot?: boolean;
+};
+
+// Spendable-balance reads need only the organization totals and the member's limits: no payer
+// family, paid-evidence probes, SSO domains, or organization settings.
+export async function findOrganizationMemberSlimBalanceRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string
+): Promise<OrganizationMemberSlimBalanceRow | null> {
+  const [row] = await db
+    .select({
+      microdollar_limit: organization_user_limits.microdollar_limit,
+      microdollar_usage: organization_user_usage.microdollar_usage,
+      monthly_microdollar_limit: monthlyUserLimits.microdollar_limit,
+      monthly_microdollar_usage: monthlyUserUsage.microdollar_usage,
+      is_bot: kilocode_users.is_bot,
+      total_microdollars_acquired: organizations.total_microdollars_acquired,
+      microdollars_used: organizations.microdollars_used,
+      require_seats: organizations.require_seats,
+      next_credit_expiration_at: organizations.next_credit_expiration_at,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.kilo_user_id, organization_memberships.kilo_user_id),
+        eq(organization_service_accounts.organization_id, organization_memberships.organization_id)
+      )
+    )
+    .leftJoin(
+      organization_user_limits,
+      and(
+        eq(organization_user_limits.organization_id, organizations.id),
+        eq(organization_user_limits.kilo_user_id, userId),
+        eq(organization_user_limits.limit_type, 'daily')
+      )
+    )
+    .leftJoin(
+      organization_user_usage,
+      and(
+        eq(organization_user_usage.organization_id, organizations.id),
+        eq(organization_user_usage.kilo_user_id, userId),
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .leftJoin(
+      monthlyUserLimits,
+      and(
+        eq(monthlyUserLimits.organization_id, organizations.id),
+        eq(monthlyUserLimits.kilo_user_id, userId),
+        eq(monthlyUserLimits.limit_type, 'monthly')
+      )
+    )
+    .leftJoin(
+      monthlyUserUsage,
+      and(
+        eq(monthlyUserUsage.organization_id, organizations.id),
+        eq(monthlyUserUsage.kilo_user_id, userId),
+        eq(monthlyUserUsage.limit_type, 'monthly'),
+        eq(monthlyUserUsage.usage_date, sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .where(
+      and(
+        directOrganizationMembershipCondition({ organizationId, kiloUserId: userId }),
+        isNull(organizations.deleted_at),
+        not(eq(organization_memberships.role, 'billing_manager')),
+        sql`(${organization_service_accounts.id} IS NULL OR (${organization_service_accounts.status} = 'active' AND ${organization_service_accounts.deleted_at} IS NULL))`
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 // Billing managers manage credits but cannot spend them, so they have no member balance.
 export async function findOrganizationMemberBalanceRow(
   db: AccountDb,

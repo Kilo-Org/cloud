@@ -1,4 +1,4 @@
-import type { SQL } from 'drizzle-orm';
+import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,6 +8,7 @@ import {
   emailDomainSuffixes,
   findBlacklistedDomains,
   findOrganizationMemberBalanceRow,
+  findOrganizationMemberSlimBalanceRow,
   findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
@@ -194,6 +195,52 @@ describe('organization payer family query', () => {
 
   it('findOrganizationMemberBalanceRow reads canonical organization_sso_domains', () =>
     expectCanonicalSsoDomainQuery(db => findOrganizationMemberBalanceRow(db, 'org', 'user')));
+
+  it('findOrganizationMemberSlimBalanceRow skips payer family, probes, SSO domains, and settings', async () => {
+    let selection: Record<string, unknown> | undefined;
+    let whereCondition: SQL | undefined;
+    const joinTables: string[] = [];
+    let lateralCalls = 0;
+    const chain: Record<string, unknown> = {};
+    const returnChain = () => chain;
+    Object.assign(chain, {
+      from: returnChain,
+      innerJoinLateral: () => {
+        lateralCalls += 1;
+        return chain;
+      },
+      innerJoin: (table: unknown) => {
+        joinTables.push(getTableName(table as never));
+        return chain;
+      },
+      leftJoin: (table: unknown) => {
+        joinTables.push(getTableName(table as never));
+        return chain;
+      },
+      where: (condition: SQL) => {
+        whereCondition = condition;
+        return chain;
+      },
+      limit: async () => [],
+    });
+    const db = {
+      select: (fields: Record<string, unknown>) => {
+        selection = fields;
+        return chain;
+      },
+    } as never;
+
+    await findOrganizationMemberSlimBalanceRow(db, 'org', 'user');
+
+    expect(lateralCalls).toBe(0);
+    expect(joinTables).not.toContain('organization_seats_purchases');
+    expect(joinTables).not.toContain('credit_transactions');
+    expect(joinTables).not.toContain('organization_sso_domains');
+    expect(selection).toBeDefined();
+    expect(selection).not.toHaveProperty('settings');
+    expect(Object.keys(selection!).some(key => key.startsWith('payer'))).toBe(false);
+    expect(dialect.sqlToQuery(whereCondition!).sql).not.toContain('EXISTS');
+  });
 });
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
